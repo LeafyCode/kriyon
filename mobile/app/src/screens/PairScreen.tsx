@@ -19,15 +19,16 @@ function left(expiresAtMs: number, nowMs: number): string {
 }
 
 /** The two steps, the second lit once the phone shows its code. */
-function Steps({ second }: { second: boolean }) {
+function Steps({ byAccount, second }: { byAccount: boolean; second: boolean }) {
   const { t, text } = useLook();
-  const steps = ["1 · Scan the code", "2 · Confirm on the computer"];
+  const first = byAccount ? "Ask the computer" : "Scan the code";
+  const steps = [`1 · ${first}`, "2 · Confirm on the computer"];
   return (
     <View
       accessibilityLabel={
         second
           ? "Step 2 of 2: Confirm on the computer"
-          : "Step 1 of 2: Scan the code"
+          : `Step 1 of 2: ${first}`
       }
       accessible
       style={{
@@ -224,8 +225,9 @@ function CodeStep({
             { fontSize: 15, lineHeight: 22, textAlign: "center" },
           ]}
         >
-          The computer asks for it under Settings › Remote access. It proves
-          this phone is the one you scanned with.
+          {pairing.byAccount
+            ? "The computer asks for it now, in front of whatever is open. It proves this phone is the one asking."
+            : "The computer asks for it under Settings › Remote access. It proves this phone is the one you scanned with."}
         </Text>
       </View>
       <Digits code={pairing.code} />
@@ -338,7 +340,10 @@ export function PairScreen() {
           title="Pair a computer"
         />
       </View>
-      <Steps second={second} />
+      <Steps
+        byAccount={pairing.phase === "code" && pairing.byAccount === true}
+        second={second}
+      />
       <ScrollView
         contentContainerStyle={{
           alignItems: "center",

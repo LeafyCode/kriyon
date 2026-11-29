@@ -48,6 +48,8 @@ export type Pairing =
       /** When the code stops working (Unix ms), if the computer said. */
       expiresAtMs?: number | null;
       phase: "code";
+      /** Asked through the relay account, with no QR code (ADR-0067). */
+      byAccount?: boolean;
       /** The role the computer offers this phone, if it said. */
       role?: "viewer" | "controller" | null;
     }
@@ -409,7 +411,12 @@ export const usePhone = create<PhoneStore>((set, get) => ({
   pairByAccount: async (hostId) => {
     set({ pairing: { phase: "working" }, screen: { kind: "pair" } });
     try {
-      set({ pairing: codeStep(await KriyonNative.pairByAccount(hostId)) });
+      set({
+        pairing: {
+          ...codeStep(await KriyonNative.pairByAccount(hostId)),
+          byAccount: true,
+        },
+      });
       const host = await KriyonNative.finishPairing();
       set({
         hosts: await KriyonNative.hosts(),

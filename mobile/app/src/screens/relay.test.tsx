@@ -355,3 +355,24 @@ test("a computer already paired here isn't offered again", async () => {
   await screen.findByText("Subscription");
   expect(screen.queryByRole("button", { name: "Pair with Studio" })).toBeNull();
 });
+
+test("while the computer is asked, the phone shows the code the computer asks to check", async () => {
+  connectedTo("controller");
+  const waiting = view({
+    signIn: {
+      userCode: "53QL9ACT",
+      verificationUri: "https://web.test/device",
+      verificationUriComplete: "https://web.test/device?code=53QL9ACT",
+    },
+  });
+  native.relay.mockResolvedValueOnce(view()).mockResolvedValue(waiting);
+  native.relaySignInThrough.mockReturnValue(new Promise(() => undefined));
+  await render(<RelaySection />);
+  await fireEvent.press(
+    await screen.findByRole("button", { name: "Sign in with Studio" })
+  );
+  expect(
+    await screen.findByText("Say yes on Studio. Check it shows this code:")
+  ).toBeOnTheScreen();
+  expect(await screen.findByText("53QL9ACT")).toBeOnTheScreen();
+});

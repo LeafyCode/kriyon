@@ -54,6 +54,21 @@ export const useRelay = create<RelayStore>((set, get) => {
     }
   }
 
+  /** Read the relay until the sign-in in progress shows its code (a few
+   * tries, half a second apart), so the waiting screen can show it. */
+  async function showCodeWhenStarted(triesLeft = 10): Promise<void> {
+    if (triesLeft === 0 || !get().through) {
+      return;
+    }
+    const view = await KriyonNative.relay();
+    if (view.signIn) {
+      set({ view });
+      return;
+    }
+    await new Promise((resolve) => setTimeout(resolve, 500));
+    await showCodeWhenStarted(triesLeft - 1);
+  }
+
   return {
     account: null,
     cancelSignIn: () =>
@@ -89,7 +104,11 @@ export const useRelay = create<RelayStore>((set, get) => {
     signInThrough: async (hostId, hostName) => {
       set({ error: null, through: hostName });
       try {
-        const ended = await KriyonNative.relaySignInThrough(hostId);
+        const asking = KriyonNative.relaySignInThrough(hostId);
+        // The computer shows this phone's code to check: show it here too,
+        // once Rust has started the sign-in.
+        showCodeWhenStarted().catch(() => undefined);
+        const ended = await asking;
         await get().load();
         set({ error: sharedWords(ended, hostName) });
       } catch (error) {

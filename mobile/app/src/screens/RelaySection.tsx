@@ -17,6 +17,7 @@ export function RelaySection() {
   const view = useRelay((state) => state.view);
   const account = useRelay((state) => state.account);
   const error = useRelay((state) => state.error);
+  const through = useRelay((state) => state.through);
   useEffect(() => {
     useRelay
       .getState()
@@ -113,7 +114,7 @@ export function RelaySection() {
               When no direct path works, this phone can reach your computer
               through our relay. Sign in with the same account on your computer.
             </Text>
-            {view.signIn ? (
+            {view.signIn && !through ? (
               <View style={{ gap: 8 }}>
                 <Text style={text.caption}>
                   Check the browser shows this code, then approve:
@@ -194,7 +195,6 @@ function useSigningComputer(): { hostId: string; name: string } | null {
 /** Signed out: sign in through a connected computer (one tap there), or in
  * the browser. */
 function SignInChoices() {
-  const { text } = useLook();
   const computer = useSigningComputer();
   const through = useRelay((state) => state.through);
   const { signIn, signInThrough } = useRelay.getState();
@@ -211,11 +211,7 @@ function SignInChoices() {
     return browser;
   }
   if (through) {
-    return (
-      <Text style={text.caption}>
-        Say yes on {through} to sign this phone in.
-      </Text>
-    );
+    return <AskedComputer name={through} />;
   }
   return (
     <View style={{ gap: 8 }}>
@@ -291,6 +287,35 @@ function AccountComputers() {
           }}
         />
       ))}
+    </View>
+  );
+}
+
+/** Waiting for the computer's yes: the code it asks the person to check. */
+function AskedComputer({ name }: { name: string }) {
+  const { t, text } = useLook();
+  const code = useRelay((state) => state.view?.signIn?.userCode ?? null);
+  if (!code) {
+    return (
+      <Text style={text.caption}>Say yes on {name} to sign this phone in.</Text>
+    );
+  }
+  return (
+    <View style={{ gap: 6 }}>
+      <Text style={text.caption}>
+        Say yes on {name}. Check it shows this code:
+      </Text>
+      <Text
+        accessibilityLabel={`Code ${code.split("").join(" ")}`}
+        style={{
+          color: t.ink,
+          fontFamily: fonts.mono,
+          fontSize: 22,
+          letterSpacing: 4,
+        }}
+      >
+        {code}
+      </Text>
     </View>
   );
 }

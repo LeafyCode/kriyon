@@ -21,6 +21,7 @@ jest.mock("../../modules/kriyon-native/index.ts", () => ({
     forget: jest.fn(() => Promise.resolve()),
     hosts: jest.fn(() => Promise.resolve([])),
     pair: jest.fn(),
+    pairByAccount: jest.fn(),
     setAlerts: jest.fn(),
     setAppLock: jest.fn(() => Promise.resolve()),
     setPrivateInSwitcher: jest.fn(() => Promise.resolve()),
@@ -35,6 +36,7 @@ const native = jest.mocked(KriyonNative);
 const MORE = /\+1 more/;
 const ASKING = /^Asking/;
 const MAC = "ab".repeat(32);
+const SCANNED = /scan/i;
 
 const paired: PairedHost = {
   addrs: [],
@@ -389,4 +391,29 @@ test("a finished turn from Rust's fixture shows its summary and diff", async () 
   expect(
     screen.getByLabelText("2 files changed, 10 lines added, 3 removed")
   ).toBeOnTheScreen();
+});
+
+test("a pairing asked through the relay account says nothing of a QR code", async () => {
+  native.pairByAccount.mockResolvedValue(
+    JSON.stringify({ code: "295463", expiresAtMs: null, role: "controller" })
+  );
+  native.finishPairing.mockReturnValue(new Promise(() => undefined));
+  usePhone
+    .getState()
+    .pairByAccount(MAC)
+    .catch(() => undefined);
+  await render(<PairScreen />);
+  expect(
+    await screen.findByLabelText("Pairing code 2 9 5 4 6 3")
+  ).toBeOnTheScreen();
+  expect(
+    screen.getByText(
+      "The computer asks for it now, in front of whatever is open. It proves this phone is the one asking."
+    )
+  ).toBeOnTheScreen();
+  expect(screen.queryByText(SCANNED)).toBeNull();
+  expect(
+    screen.getByLabelText("Step 2 of 2: Confirm on the computer")
+  ).toBeOnTheScreen();
+  expect(screen.getByText("1 · Ask the computer")).toBeOnTheScreen();
 });
