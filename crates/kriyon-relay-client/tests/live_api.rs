@@ -1,33 +1,43 @@
-//! Our relay client against a real `BisBig` API running on this computer, for a
-//! developer to run by hand. Off by default: it needs a local API, test
-//! accounts and an approval helper, none of which CI has.
+//! Our relay client against a real `BisBig` API and relay (a developer's own,
+//! or a staging one), for a developer to run by hand. Off by default: it
+//! needs an API, a subscribed test account and a way to sign in, none of
+//! which CI has. Nothing here names a real address; they come from the
+//! environment.
 //!
 //! Run with:
 //!
 //! ```text
-//! KRIYON_RELAY_LOCAL_API=http://localhost:4001 \
-//! KRIYON_RELAY_LOCAL_APPROVE=/path/to/dev-approve.sh \
-//! cargo test -p kriyon-relay-client --test local_api -- --ignored --test-threads=1
+//! KRIYON_RELAY_LIVE_API=<API base> \
+//! KRIYON_RELAY_LIVE_TOKEN=<an access token from a device sign-in> \
+//! cargo test -p kriyon-relay-client --test live_api -- --ignored --test-threads=1
 //! ```
 //!
-//! `KRIYON_RELAY_LOCAL_APPROVE` is a script that approves a sign-in code:
-//! `<script> <user code> [email] [password]`. The subscribed account is the
-//! script's default; `KRIYON_RELAY_LOCAL_FREE` names an account with no
-//! active subscription, as `email:password`.
+//! Instead of a token, `KRIYON_RELAY_LIVE_APPROVE` may name a script that
+//! approves a sign-in code: `<script> <user code> [email] [password]` (a
+//! local API's helper). `KRIYON_RELAY_LIVE_FREE` names an account with no
+//! active subscription, as `email:password`, and needs the script.
+//!
+//! Every test registers fresh device keys and removes them at the end, so the
+//! account's devices are left as they were. The relay tests reach the relay
+//! named in the pass reply; a removed device is dropped by it within about a
+//! minute, so that test waits up to two.
 
 use std::process::Command;
 use std::time::Duration;
 
-use kriyon_relay_client::api::{ApiError, RelayApi, DESKTOP_CLIENT_ID};
-use kriyon_remote::relay::{ApiRefusal, SignInPoll};
+use iroh::endpoint::presets;
+use iroh::{Endpoint, EndpointAddr, RelayConfig, RelayMode, RelayUrl, SecretKey, TransportAddr};
+use kriyon_relay_client::api::{ApiError, PassReply, RelayApi, DESKTOP_CLIENT_ID};
+use kriyon_remote::message::hex;
+use kriyon_remote::relay::{ApiRefusal, RelayAction, SignInPoll};
+use kriyon_remote_link::endpoint::{bind, generate_secret_key, public_id, LinkConfig};
+use kriyon_remote_link::RelayAccess;
+
+/// What the two test devices speak: nothing of the app's.
+const ALPN_TEST: &[u8] = b"kriyon/live-test/1";
 
 fn env(name: &str) -> Option<String> {
     std::env::var(name).ok().filter(|v| !v.is_empty())
-}
-
-/// A device key no real device has: 64 hex, fixed per test so a rerun reuses it.
-fn test_key(n: u8) -> String {
-    format!("{:02x}", 0xf0 | n).repeat(32)
 }
 
 /// Sign in by device code, approving the code with the helper as `account`
@@ -63,6 +73,27 @@ async fn sign_in(base: &str, approve: &str, account: Option<(&str, &str)>) -> Re
     panic!("never signed in");
 }
 
+/// The API base and the subscribed account, signed in by token or by the
+/// helper; none (the test is skipped) when neither is set.
+async fn subscribed() -> Option<(String, RelayApi)> {
+    let Some(base) = env("KRIYON_RELAY_LIVE_API") else {
+        eprintln!("skipped: KRIYON_RELAY_LIVE_API not set");
+        return None;
+    };
+    if let Some(token) = env("KRIYON_RELAY_LIVE_TOKEN") {
+        let api = RelayApi::new(&base, DESKTOP_CLIENT_ID)
+            .expect("client")
+            .signed_in(&token);
+        return Some((base, api));
+    }
+    let Some(approve) = env("KRIYON_RELAY_LIVE_APPROVE") else {
+        eprintln!("skipped: neither KRIYON_RELAY_LIVE_TOKEN nor _APPROVE set");
+        return None;
+    };
+    let api = sign_in(&base, &approve, None).await;
+    Some((base, api))
+}
+
 fn refused(result: Result<impl std::fmt::Debug, ApiError>) -> ApiRefusal {
     match result {
         Err(ApiError::Refused(why)) => why,
@@ -70,17 +101,166 @@ fn refused(result: Result<impl std::fmt::Debug, ApiError>) -> ApiRefusal {
     }
 }
 
+/// A test device: a fresh device key, registered under the account.
+struct Device {
+    secret: [u8; 32],
+    key: String,
+    id: String,
+}
+
+async fn register(api: &RelayApi, name: &str) -> Device {
+    let secret = generate_secret_key();
+    let key = hex(&public_id(&secret));
+    let device = api.register(&key, name, "macos").await.expect("register");
+    assert_eq!(device.device_key, key);
+    Device {
+        secret,
+        key,
+        id: device.device_id,
+    }
+}
+
+async fn remove(api: &RelayApi, devices: &[&Device]) {
+    for device in devices {
+        api.remove_device(&device.id).await.expect("remove");
+    }
+}
+
+fn relay_url(pass: &PassReply) -> RelayUrl {
+    pass.relay_url.parse().expect("the pass names a relay url")
+}
+
+/// An endpoint the app's way (`bind`), with `pass` for its relay.
+async fn app_endpoint(device: &Device, pass: &PassReply) -> Endpoint {
+    let mut config = LinkConfig::new(device.secret);
+    config.relay = Some(RelayAccess {
+        url: relay_url(pass),
+        pass: pass.pass.clone(),
+    });
+    bind(&config, vec![ALPN_TEST.to_vec()])
+        .await
+        .expect("binds")
+}
+
+/// An endpoint with no UDP and no LAN at all: it reaches others only through
+/// the relay at `url`, with `pass` (none: no pass sent).
+async fn relay_only(secret: [u8; 32], url: &RelayUrl, pass: Option<&str>) -> Endpoint {
+    let relay = RelayConfig::from(url.clone());
+    let relay = match pass {
+        Some(pass) => relay.with_auth_token(pass.to_string()),
+        None => relay,
+    };
+    Endpoint::builder(presets::Minimal)
+        .secret_key(SecretKey::from_bytes(&secret))
+        .alpns(vec![ALPN_TEST.to_vec()])
+        .relay_mode(RelayMode::Custom(relay.into()))
+        .clear_ip_transports()
+        .bind()
+        .await
+        .expect("binds")
+}
+
+/// What the relay says of `endpoint`, as the apps read it, once it says
+/// something: connected, or the action its refusal calls for.
+async fn relay_word(endpoint: &Endpoint, within: Duration) -> Result<(), RelayAction> {
+    use iroh::Watcher as _;
+    let mut status = endpoint.home_relay_status();
+    tokio::time::timeout(within, async {
+        loop {
+            let relays = status.get();
+            for one in &relays {
+                let error = one.last_error().map(|e| format!("{e:#}"));
+                if let Some(action) =
+                    RelayAction::from_status(one.auth_denied_reason(), error.as_deref())
+                {
+                    return Err(action);
+                }
+                if one.is_connected() {
+                    return Ok(());
+                }
+            }
+            status.updated().await.expect("the endpoint is open");
+        }
+    })
+    .await
+    .expect("the relay said something in time")
+}
+
+/// The relay's refusal for `endpoint`, once it gives one within `within`.
+async fn relay_refusal(endpoint: &Endpoint, within: Duration) -> RelayAction {
+    use iroh::Watcher as _;
+    let mut status = endpoint.home_relay_status();
+    tokio::time::timeout(within, async {
+        loop {
+            let relays = status.get();
+            let action = relays.iter().find_map(|one| {
+                let error = one.last_error().map(|e| format!("{e:#}"));
+                RelayAction::from_status(one.auth_denied_reason(), error.as_deref())
+            });
+            if let Some(action) = action {
+                return action;
+            }
+            for one in &relays {
+                eprintln!(
+                    "relay: connected {} reason {:?} error {:?}",
+                    one.is_connected(),
+                    one.auth_denied_reason(),
+                    one.last_error().map(|e| format!("{e:#}"))
+                );
+            }
+            status.updated().await.expect("the endpoint is open");
+        }
+    })
+    .await
+    .expect("the relay refused in time")
+}
+
+/// `host` answers one stream on [`ALPN_TEST`] with what it read, reversed.
+fn echo(host: &Endpoint) -> tokio::task::JoinHandle<()> {
+    let host = host.clone();
+    tokio::spawn(async move {
+        let incoming = host.accept().await.expect("a connection");
+        let connection = incoming.await.expect("accepted");
+        let (mut send, mut recv) = connection.accept_bi().await.expect("a stream");
+        let mut got = recv.read_to_end(1024).await.expect("read");
+        got.reverse();
+        send.write_all(&got).await.expect("write");
+        send.finish().expect("finish");
+        connection.closed().await;
+    })
+}
+
+/// Dial `host_id` through the relay at `url` alone, send `ping`, and check the
+/// answer and that the path is the relay's.
+async fn ping_through(phone: &Endpoint, host_id: [u8; 32], url: &RelayUrl) {
+    let to = EndpointAddr::from_parts(
+        iroh::PublicKey::from_bytes(&host_id).expect("a key"),
+        [TransportAddr::Relay(url.clone())],
+    );
+    let connection = tokio::time::timeout(Duration::from_secs(20), phone.connect(to, ALPN_TEST))
+        .await
+        .expect("connected in time")
+        .expect("connects");
+    let (mut send, mut recv) = connection.open_bi().await.expect("a stream");
+    send.write_all(b"ping").await.expect("write");
+    send.finish().expect("finish");
+    let back = recv.read_to_end(1024).await.expect("read");
+    assert_eq!(back, b"gnip");
+    let paths = connection.paths();
+    let selected = paths
+        .iter()
+        .find(iroh::endpoint::Path::is_selected)
+        .expect("a selected path");
+    assert!(selected.is_relay(), "the only path is the relay's");
+    connection.close(0u32.into(), b"done");
+}
+
 #[tokio::test]
-#[ignore = "needs a local BisBig API: see the file's header"]
+#[ignore = "needs a BisBig API: see the file's header"]
 async fn a_subscribed_account_signs_in_registers_gets_a_pass_and_removes_the_device() {
-    let (Some(base), Some(approve)) = (
-        env("KRIYON_RELAY_LOCAL_API"),
-        env("KRIYON_RELAY_LOCAL_APPROVE"),
-    ) else {
-        eprintln!("skipped: KRIYON_RELAY_LOCAL_API / _APPROVE not set");
+    let Some((_, api)) = subscribed().await else {
         return;
     };
-    let api = sign_in(&base, &approve, None).await;
 
     let status = api.status().await.expect("status");
     let sub = status
@@ -90,42 +270,34 @@ async fn a_subscribed_account_signs_in_registers_gets_a_pass_and_removes_the_dev
     assert_eq!(status.device_limit, 10);
     assert!(!status.blocked);
 
-    let key = test_key(1);
-    let device = api
-        .register(&key, "Kriyon test", "macos")
-        .await
-        .expect("register");
-    assert_eq!(device.device_key, key);
+    let device = register(&api, "Kriyon test").await;
     // Registering again is safe.
     let again = api
-        .register(&key, "Kriyon test", "macos")
+        .register(&device.key, "Kriyon test", "macos")
         .await
         .expect("register again");
-    assert_eq!(again.device_id, device.device_id);
+    assert_eq!(again.device_id, device.id);
 
-    let pass = api.pass(&key).await.expect("pass");
+    let pass = api.pass(&device.key).await.expect("pass");
     assert!(pass.pass.starts_with("kp1."), "a kp1 pass");
     assert!(pass.pass.len() <= 512, "within the relay's size limit");
     assert!(pass.relay_url.starts_with("https://"));
     assert!(pass.renew_after < pass.expires_at);
 
     let listed = api.status().await.expect("status");
-    assert!(listed.devices.iter().any(|d| d.device_key == key));
+    assert!(listed.devices.iter().any(|d| d.device_key == device.key));
 
-    api.remove_device(&device.device_id)
-        .await
-        .expect("remove the device");
-    assert_eq!(refused(api.pass(&key).await), ApiRefusal::DeviceRemoved);
+    remove(&api, &[&device]).await;
+    assert_eq!(
+        refused(api.pass(&device.key).await),
+        ApiRefusal::DeviceRemoved
+    );
 }
 
 #[tokio::test]
-#[ignore = "needs a local BisBig API: see the file's header"]
+#[ignore = "needs a BisBig API: see the file's header"]
 async fn the_contract_refusals_reach_the_app_as_named() {
-    let (Some(base), Some(approve)) = (
-        env("KRIYON_RELAY_LOCAL_API"),
-        env("KRIYON_RELAY_LOCAL_APPROVE"),
-    ) else {
-        eprintln!("skipped: KRIYON_RELAY_LOCAL_API / _APPROVE not set");
+    let Some((base, api)) = subscribed().await else {
         return;
     };
 
@@ -136,14 +308,14 @@ async fn the_contract_refusals_reach_the_app_as_named() {
     assert_eq!(refused(bad.status().await), ApiRefusal::SignedOut);
 
     // A key never registered.
-    let api = sign_in(&base, &approve, None).await;
-    assert_eq!(
-        refused(api.pass(&test_key(2)).await),
-        ApiRefusal::DeviceUnknown
-    );
+    let never = hex(&public_id(&generate_secret_key()));
+    assert_eq!(refused(api.pass(&never).await), ApiRefusal::DeviceUnknown);
 
     // An account without a subscription.
-    if let Some(free) = env("KRIYON_RELAY_LOCAL_FREE") {
+    if let (Some(free), Some(approve)) = (
+        env("KRIYON_RELAY_LIVE_FREE"),
+        env("KRIYON_RELAY_LIVE_APPROVE"),
+    ) {
         let (email, password) = free.split_once(':').expect("email:password");
         let free_api = sign_in(&base, &approve, Some((email, password))).await;
         // Never subscribed, or a first payment still pending: no pass either way.
@@ -152,18 +324,120 @@ async fn the_contract_refusals_reach_the_app_as_named() {
             .subscription
             .as_ref()
             .is_none_or(|sub| sub.state != "active"));
-        let key = test_key(3);
-        let device = free_api
-            .register(&key, "Kriyon test", "ios")
-            .await
-            .expect("register without a subscription");
+        let device = register(&free_api, "Kriyon test").await;
         assert_eq!(
-            refused(free_api.pass(&key).await),
+            refused(free_api.pass(&device.key).await),
             ApiRefusal::NoSubscription
         );
-        free_api
-            .remove_device(&device.device_id)
-            .await
-            .expect("remove");
+        remove(&free_api, &[&device]).await;
     }
+}
+
+#[tokio::test]
+#[ignore = "needs a BisBig API: see the file's header"]
+async fn the_device_limit_is_refused_as_named() {
+    let Some((_, api)) = subscribed().await else {
+        return;
+    };
+    let status = api.status().await.expect("status");
+    let room = status.device_limit as usize - status.devices.len();
+    let mut added = Vec::new();
+    for _ in 0..room {
+        added.push(register(&api, "Kriyon limit test").await);
+    }
+    let over = hex(&public_id(&generate_secret_key()));
+    let result = api.register(&over, "Kriyon limit test", "macos").await;
+    remove(&api, &added.iter().collect::<Vec<_>>()).await;
+    assert_eq!(refused(result), ApiRefusal::DeviceLimit);
+}
+
+#[tokio::test]
+#[ignore = "needs a BisBig API and its relay: see the file's header"]
+async fn two_devices_reach_each_other_through_the_relay_alone() {
+    let Some((_, api)) = subscribed().await else {
+        return;
+    };
+    let host = register(&api, "Kriyon test host").await;
+    let phone = register(&api, "Kriyon test phone").await;
+    let host_pass = api.pass(&host.key).await.expect("host pass");
+    let phone_pass = api.pass(&phone.key).await.expect("phone pass");
+    let url = relay_url(&host_pass);
+
+    // The host as the app binds it; the phone with no UDP or LAN at all, so
+    // the only way between them is the relay.
+    let host_end = app_endpoint(&host, &host_pass).await;
+    assert_eq!(relay_word(&host_end, Duration::from_secs(20)).await, Ok(()));
+    let phone_end = relay_only(phone.secret, &url, Some(&phone_pass.pass)).await;
+    assert_eq!(
+        relay_word(&phone_end, Duration::from_secs(20)).await,
+        Ok(())
+    );
+
+    let answered = echo(&host_end);
+    ping_through(&phone_end, public_id(&host.secret), &url).await;
+    answered.await.expect("the host answered");
+
+    // Renewal: a new pass, and a rebuilt endpoint with it, reaches the host
+    // again (iroh reads the token only when the endpoint starts).
+    phone_end.close().await;
+    let renewed = api.pass(&phone.key).await.expect("a new pass");
+    let phone_end = relay_only(phone.secret, &url, Some(&renewed.pass)).await;
+    assert_eq!(
+        relay_word(&phone_end, Duration::from_secs(20)).await,
+        Ok(())
+    );
+    let answered = echo(&host_end);
+    ping_through(&phone_end, public_id(&host.secret), &url).await;
+    answered.await.expect("the host answered again");
+
+    phone_end.close().await;
+    host_end.close().await;
+    remove(&api, &[&host, &phone]).await;
+}
+
+#[tokio::test]
+#[ignore = "needs a BisBig API and its relay: see the file's header"]
+async fn the_relay_refuses_as_the_contract_says() {
+    let Some((_, api)) = subscribed().await else {
+        return;
+    };
+    let one = register(&api, "Kriyon test one").await;
+    let other = register(&api, "Kriyon test other").await;
+    let pass = api.pass(&one.key).await.expect("pass");
+    let url = relay_url(&pass);
+
+    // Another device's pass: refused with pass-wrong-device, which calls for
+    // fetching this device's own.
+    let wrong = relay_only(other.secret, &url, Some(&pass.pass)).await;
+    assert_eq!(
+        relay_refusal(&wrong, Duration::from_secs(20)).await,
+        RelayAction::Renew
+    );
+    wrong.close().await;
+
+    // No pass at all: HTTP 401 before the handshake, which is reported.
+    let none = relay_only(other.secret, &url, None).await;
+    assert_eq!(
+        relay_refusal(&none, Duration::from_secs(20)).await,
+        RelayAction::Report
+    );
+    none.close().await;
+
+    // A device removed while connected: the relay drops it within about a
+    // minute, and then refuses it as removed; a new connection is refused too.
+    let connected = relay_only(one.secret, &url, Some(&pass.pass)).await;
+    assert_eq!(
+        relay_word(&connected, Duration::from_secs(20)).await,
+        Ok(())
+    );
+    remove(&api, &[&one, &other]).await;
+    assert_eq!(refused(api.pass(&one.key).await), ApiRefusal::DeviceRemoved);
+    tokio::time::sleep(Duration::from_secs(75)).await;
+    let fresh = relay_only(one.secret, &url, Some(&pass.pass)).await;
+    let fresh_word = relay_word(&fresh, Duration::from_secs(20)).await;
+    fresh.close().await;
+    assert_eq!(fresh_word, Err(RelayAction::Removed), "a new connection");
+    let dropped = relay_refusal(&connected, Duration::from_secs(60)).await;
+    connected.close().await;
+    assert_eq!(dropped, RelayAction::Removed, "the live connection");
 }
