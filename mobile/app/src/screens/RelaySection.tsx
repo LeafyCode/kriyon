@@ -8,6 +8,7 @@ import { useEffect } from "react";
 import { Linking, Switch, Text, View } from "react-native";
 import { subscriptionWords } from "../../../../src/remote/relayWords.ts";
 import { Button, useLook } from "../kit.tsx";
+import { usePhone } from "../state/phone.ts";
 import { useRelay } from "../state/relay.ts";
 import { fonts } from "../theme.ts";
 
@@ -25,7 +26,7 @@ export function RelaySection() {
   if (!view?.available) {
     return null;
   }
-  const { cancelSignIn, setOn, signIn, signOut } = useRelay.getState();
+  const { cancelSignIn, setOn, signOut } = useRelay.getState();
   const problems = [error, view.problem].filter(
     (line, index, all): line is string =>
       line !== null && all.indexOf(line) === index
@@ -150,13 +151,7 @@ export function RelaySection() {
                 </View>
               </View>
             ) : (
-              <Button
-                kind="soft"
-                label="Sign in"
-                onPress={() => {
-                  signIn().catch(() => undefined);
-                }}
-              />
+              <SignInChoices />
             )}
           </View>
         )}
@@ -172,6 +167,92 @@ export function RelaySection() {
           {line}
         </Text>
       ))}
+    </View>
+  );
+}
+
+/** A paired computer this phone controls, connected now: it can sign the
+ * phone in (ADR-0067). */
+function useSigningComputer(): { hostId: string; name: string } | null {
+  // Plain values out of the store: an object made here would be new on
+  // every read and render forever.
+  const hostId = usePhone(
+    (state) =>
+      state.hosts.find(
+        (one) =>
+          state.states[one.hostId]?.link === "connected" &&
+          state.states[one.hostId]?.role === "controller"
+      )?.hostId ?? null
+  );
+  const name = usePhone(
+    (state) => state.hosts.find((one) => one.hostId === hostId)?.name ?? null
+  );
+  return hostId && name ? { hostId, name } : null;
+}
+
+/** Signed out: sign in through a connected computer (one tap there), or in
+ * the browser. */
+function SignInChoices() {
+  const { text } = useLook();
+  const computer = useSigningComputer();
+  const through = useRelay((state) => state.through);
+  const { signIn, signInThrough } = useRelay.getState();
+  const browser = (
+    <Button
+      kind={computer ? "ghost" : "soft"}
+      label={computer ? "Use the browser instead" : "Sign in"}
+      onPress={() => {
+        signIn().catch(() => undefined);
+      }}
+    />
+  );
+  if (!computer) {
+    return browser;
+  }
+  if (through) {
+    return (
+      <Text style={text.caption}>
+        Say yes on {through} to sign this phone in.
+      </Text>
+    );
+  }
+  return (
+    <View style={{ gap: 8 }}>
+      <Button
+        kind="primary"
+        label={`Sign in with ${computer.name}`}
+        onPress={() => {
+          signInThrough(computer.hostId, computer.name).catch(() => undefined);
+        }}
+      />
+      {browser}
+    </View>
+  );
+}
+
+/** After pairing: a signed-out phone is offered our relay through the
+ * computer it just paired with. Nothing otherwise. */
+export function RelayOffer() {
+  const { text } = useLook();
+  const view = useRelay((state) => state.view);
+  const error = useRelay((state) => state.error);
+  useEffect(() => {
+    useRelay
+      .getState()
+      .load()
+      .catch(() => undefined);
+  }, []);
+  if (!view?.available || view.signedIn || view.signIn) {
+    return null;
+  }
+  return (
+    <View style={{ alignSelf: "stretch", gap: 8 }}>
+      <Text style={[text.caption, { textAlign: "center" }]}>
+        Reach it from anywhere: sign this phone in to our relay with the same
+        account.
+      </Text>
+      <SignInChoices />
+      {error ? <Text style={text.caption}>{error}</Text> : null}
     </View>
   );
 }

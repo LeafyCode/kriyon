@@ -29,6 +29,14 @@ pub const MAX_TITLE: usize = 200;
 /// The longest sealed push token the host keeps.
 pub const MAX_SEALED_PUSH_TOKEN: usize = 2 * 1024;
 
+/// A [Device sign-in] user code a device may ask its host to approve: 4 to
+/// 16 ASCII letters, digits or dashes (`BisBig`'s are 8 letters and digits).
+/// It is shown to the person and sent to the API, so nothing else passes.
+#[must_use]
+pub fn sign_in_code_ok(code: &str) -> bool {
+    (4..=16).contains(&code.len()) && code.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+}
+
 /// The stream a message arrived on.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Stream<'a> {
@@ -285,6 +293,15 @@ pub fn authorize(
         // the same bound on the token itself, so the check doesn't rely on it.
         (FromDevice::PushToken { sealed, .. }, Stream::Control) => {
             if sealed.len() > MAX_SEALED_PUSH_TOKEN {
+                return Err(RefuseReason::OutOfRange);
+            }
+            Ok(())
+        }
+        // Signing a device in to the host's relay account is the person's
+        // own say on the host; a Viewer never asks it (ADR-0067).
+        (FromDevice::RelaySignInAsk { user_code }, Stream::Control) => {
+            controller()?;
+            if !sign_in_code_ok(user_code) {
                 return Err(RefuseReason::OutOfRange);
             }
             Ok(())
@@ -651,6 +668,46 @@ mod tests {
             Err(RefuseReason::NotAllowed),
             "only on the control stream"
         );
+    }
+
+    // Row: RelaySignInAsk — role, the code's shape (ADR-0067).
+
+    #[test]
+    fn only_a_controller_may_ask_its_host_to_sign_it_in() {
+        let (h, _) = host();
+        let ask = |code: &str| FromDevice::RelaySignInAsk {
+            user_code: code.into(),
+        };
+        assert_eq!(check(&h, PHONE, Stream::Control, ask("ABCD1234")), Ok(()));
+        assert_eq!(
+            check(&h, VIEWER, Stream::Control, ask("ABCD1234")),
+            Err(RefuseReason::NotAllowed)
+        );
+        assert_eq!(
+            check(&h, STRANGER, Stream::Control, ask("ABCD1234")),
+            Err(RefuseReason::NotPaired)
+        );
+        assert_eq!(
+            check(&h, PHONE, SESSION, ask("ABCD1234")),
+            Err(RefuseReason::NotAllowed),
+            "only on the control stream"
+        );
+        let long = "A".repeat(17);
+        for bad in [
+            "",
+            "ABC",
+            "ABCD 1234",
+            "ABCD\u{1b}234",
+            "ÄBCD1234",
+            long.as_str(),
+        ] {
+            assert_eq!(
+                check(&h, PHONE, Stream::Control, ask(bad)),
+                Err(RefuseReason::OutOfRange),
+                "{bad:?}"
+            );
+        }
+        assert_eq!(check(&h, PHONE, Stream::Control, ask("ABCD-1234")), Ok(()));
     }
 
     #[test]

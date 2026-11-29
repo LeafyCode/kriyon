@@ -238,6 +238,30 @@ impl RelayApi {
         ))
     }
 
+    /// Approve another device's [Device sign-in] code with this sign-in's
+    /// token, so it signs in to the same account ([Shared sign-in],
+    /// ADR-0067). The person already said yes on this device.
+    ///
+    /// # Errors
+    /// [`ApiError`]: signed out (401), or the code is unknown, used or out of
+    /// date (an OAuth error, read as [`ApiRefusal::Unavailable`]).
+    pub async fn approve(&self, user_code: &str) -> Result<(), ApiError> {
+        // OAuth-style replies, not the API's envelope.
+        let reply = self
+            .request(reqwest::Method::POST, &format!("{AUTH}/device/approve"))
+            .json(&serde_json::json!({ "userCode": user_code }))
+            .send()
+            .await
+            .map_err(unreachable)?;
+        if reply.status().is_success() {
+            return Ok(());
+        }
+        Err(ApiError::Refused(ApiRefusal::from_reply(
+            reply.status().as_u16(),
+            None,
+        )))
+    }
+
     /// Register this device (`device_key`: its endpoint id, hex). Safe to
     /// repeat.
     ///

@@ -10,8 +10,9 @@ import {
   KriyonNative,
   type PhoneRelay,
 } from "../../modules/kriyon-native/index.ts";
+import { usePhone } from "../state/phone.ts";
 import { useRelay } from "../state/relay.ts";
-import { RelaySection } from "./RelaySection.tsx";
+import { RelayOffer, RelaySection } from "./RelaySection.tsx";
 
 jest.mock("../../modules/kriyon-native/index.ts", () => ({
   KriyonNative: {
@@ -20,6 +21,7 @@ jest.mock("../../modules/kriyon-native/index.ts", () => ({
     relayCancelSignIn: jest.fn(() => Promise.resolve()),
     relaySetOn: jest.fn(),
     relaySignIn: jest.fn(),
+    relaySignInThrough: jest.fn(),
     relaySignOut: jest.fn(),
     relayWaitSignIn: jest.fn(),
   },
@@ -41,9 +43,82 @@ const view = (over: Partial<PhoneRelay> = {}): PhoneRelay => ({
   ...over,
 });
 
+const MAC = "ab".repeat(32);
+
+/** The phone paired with "Studio", connected there as `role`. */
+function connectedTo(role: "controller" | "viewer") {
+  usePhone.setState({
+    hosts: [
+      { addrs: [], hostId: MAC, name: "Studio", pairedAtMs: 0, relayUrl: null },
+    ],
+    states: {
+      [MAC]: {
+        hostId: MAC,
+        hostName: "Studio",
+        link: "connected",
+        mayStart: true,
+        projects: [],
+        refused: null,
+        role,
+        sessions: [],
+      },
+    },
+  });
+}
+
 beforeEach(() => {
   jest.clearAllMocks();
   useRelay.setState(useRelay.getInitialState());
+  usePhone.setState(usePhone.getInitialState());
+});
+
+test("with a computer connected, the phone signs in through it", async () => {
+  connectedTo("controller");
+  native.relay.mockResolvedValue(view());
+  native.relaySignInThrough.mockResolvedValue("signedIn");
+  await render(<RelaySection />);
+  await fireEvent.press(
+    await screen.findByRole("button", { name: "Sign in with Studio" })
+  );
+  expect(native.relaySignInThrough).toHaveBeenCalledWith(MAC);
+  expect(native.relaySignIn).not.toHaveBeenCalled();
+  expect(
+    screen.getByRole("button", { name: "Use the browser instead" })
+  ).toBeOnTheScreen();
+});
+
+test("a computer that says no, or isn't signed in, says so in plain words", async () => {
+  connectedTo("controller");
+  native.relay.mockResolvedValue(view());
+  native.relaySignInThrough.mockResolvedValue("computerSignedOut");
+  await render(<RelaySection />);
+  await fireEvent.press(
+    await screen.findByRole("button", { name: "Sign in with Studio" })
+  );
+  expect(
+    await screen.findByText(
+      "Studio isn't signed in to our relay. Set it up there first, or use the browser."
+    )
+  ).toBeOnTheScreen();
+  native.relaySignInThrough.mockResolvedValue("declined");
+  await fireEvent.press(
+    screen.getByRole("button", { name: "Sign in with Studio" })
+  );
+  expect(
+    await screen.findByText("Not signed in: it was turned down on Studio.")
+  ).toBeOnTheScreen();
+});
+
+test("a viewer can't sign in through its computer, so only the browser is offered", async () => {
+  connectedTo("viewer");
+  native.relay.mockResolvedValue(view());
+  await render(<RelaySection />);
+  expect(
+    await screen.findByRole("button", { name: "Sign in" })
+  ).toBeOnTheScreen();
+  expect(
+    screen.queryByRole("button", { name: "Sign in with Studio" })
+  ).toBeNull();
 });
 
 test("a build without a relay shows nothing of it", async () => {
@@ -188,4 +263,23 @@ test("turning the relay on reads the account again; a reload keeps the old until
   );
   await useRelay.getState().load();
   expect(screen.getByText(ACTIVE)).toBeOnTheScreen();
+});
+
+test("right after pairing, a signed-out phone is offered the computer's relay", async () => {
+  connectedTo("controller");
+  native.relay.mockResolvedValue(view());
+  await render(<RelayOffer />);
+  expect(
+    await screen.findByRole("button", { name: "Sign in with Studio" })
+  ).toBeOnTheScreen();
+});
+
+test("a phone already signed in, or a build with no relay, is offered nothing", async () => {
+  connectedTo("controller");
+  native.relay.mockResolvedValue(view({ on: true, signedIn: true }));
+  await render(<RelayOffer />);
+  await waitFor(() => expect(native.relay).toHaveBeenCalled());
+  expect(
+    screen.queryByRole("button", { name: "Sign in with Studio" })
+  ).toBeNull();
 });

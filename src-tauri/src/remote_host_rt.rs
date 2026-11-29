@@ -345,6 +345,15 @@ impl ServeHost for AppServeHost {
             .set_push_token(device, key_id, &sealed);
     }
 
+    fn relay_sign_in_ask(
+        &self,
+        device: &EndpointId,
+        user_code: String,
+        answer: kriyon_remote_link::host_runtime::SignInReply,
+    ) {
+        crate::relay_cmd::sign_in_asked(&self.0, *device, user_code, answer);
+    }
+
     fn forget_push_token(&self, device: &EndpointId) {
         // One that couldn't be deleted goes when the device is removed.
         let _ = self

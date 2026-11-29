@@ -9,6 +9,7 @@ import {
   KriyonNative,
   type PhoneRelay,
   type RelayAccount,
+  type SharedSignIn,
 } from "../../modules/kriyon-native/index.ts";
 import { wordsOf } from "./words.ts";
 
@@ -23,7 +24,14 @@ interface RelayStore {
   setOn: (on: boolean) => Promise<void>;
   /** Start a device sign-in: show the code, open the page, wait. */
   signIn: () => Promise<void>;
+  /**
+   * Sign in through paired computer `hostId` (named `hostName`): the person
+   * says yes there, no browser here (ADR-0067).
+   */
+  signInThrough: (hostId: string, hostName: string) => Promise<void>;
   signOut: () => Promise<void>;
+  /** The computer a sign-in through it waits on, by name. */
+  through: string | null;
   view: PhoneRelay | null;
 }
 
@@ -78,10 +86,37 @@ export const useRelay = create<RelayStore>((set, get) => {
         await KriyonNative.relayWaitSignIn();
         await get().load();
       }),
+    signInThrough: async (hostId, hostName) => {
+      set({ error: null, through: hostName });
+      try {
+        const ended = await KriyonNative.relaySignInThrough(hostId);
+        await get().load();
+        set({ error: sharedWords(ended, hostName) });
+      } catch (error) {
+        set({ error: wordsOf(error) });
+      } finally {
+        set({ through: null });
+      }
+    },
     signOut: () =>
       attempt(async () => {
         set({ account: null, view: await KriyonNative.relaySignOut() });
       }),
+    through: null,
     view: null,
   };
 });
+
+/** What the phone says after a sign-in through `host`; none when signed in. */
+export function sharedWords(ended: SharedSignIn, host: string): string | null {
+  switch (ended) {
+    case "signedIn":
+      return null;
+    case "declined":
+      return `Not signed in: it was turned down on ${host}.`;
+    case "computerSignedOut":
+      return `${host} isn't signed in to our relay. Set it up there first, or use the browser.`;
+    default:
+      return `${host} couldn't sign this phone in. Use the browser instead.`;
+  }
+}

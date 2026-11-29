@@ -2040,6 +2040,26 @@ export function relayOpenSubscriptions(): Promise<void> {
   return invoke("relay_open_subscriptions");
 }
 
+/** A paired device asking to be signed in to our relay with this
+ * computer's account (Shared sign-in, ADR-0067). */
+export interface RelaySignInAsk {
+  deviceName: string;
+  userCode: string;
+}
+
+/** The Shared sign-in waiting for the person, if any. */
+export function relaySignInAskWaiting(): Promise<RelaySignInAsk | null> {
+  return invoke("relay_sign_in_ask_waiting");
+}
+
+/** Answer the waiting Shared sign-in; resolves to how it ended, in words. */
+export function relayAnswerSignInAsk(yes: boolean): Promise<string> {
+  return invoke("relay_answer_sign_in_ask", { yes });
+}
+
+/** Subscribe to `relay-sign-in-ask`: a paired device asks to be signed in. */
+export const onRelaySignInAsk = subscribe<RelaySignInAsk>("relay-sign-in-ask");
+
 /** Subscribe to `relay-changed`: the relay's state changed in Rust. */
 export const onRelayChanged = subscribe<null>("relay-changed");
 

@@ -9,6 +9,7 @@ import { Button, Icon, TopBar, useLook, useNow } from "../kit.tsx";
 import { roleWord } from "../state/home.ts";
 import { type Pairing, usePhone } from "../state/phone.ts";
 import { fonts } from "../theme.ts";
+import { RelayOffer } from "./RelaySection.tsx";
 import { Scanner } from "./Scanner.tsx";
 
 /** "4:12": time left on the code. */
@@ -370,6 +371,7 @@ export function PairScreen() {
             {`Paired with ${pairing.name}.`}
           </Text>
         ) : null}
+        {pairing.phase === "paired" ? <RelayOffer /> : null}
       </ScrollView>
       <View
         style={{ paddingBottom: 24, paddingHorizontal: 24, paddingTop: 12 }}

@@ -242,6 +242,10 @@ public final class KriyonNativeModule: Module {
       parsed(try await rust { try await self.started().relaySignIn() })
     }
 
+    AsyncFunction("relaySignInThrough") { (host: String) -> Any in
+      parsed(try await rust { try await self.started().relaySignInThrough(host: host) })
+    }
+
     AsyncFunction("relayWaitSignIn") { () -> Bool in
       try await self.started().relayWaitSignIn()
     }

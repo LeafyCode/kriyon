@@ -70,6 +70,10 @@ pub struct FakeHost {
     pub started: Mutex<HashMap<[u8; 16], Result<String, RefuseReason>>>,
     /// Told every change of control, as the app's writers tell it.
     pub serve: Mutex<Option<Serve>>,
+    /// The shared sign-ins devices asked for (device, user code).
+    pub sign_in_asks: Mutex<Vec<(EndpointId, String)>>,
+    /// How the person answers them; `None`: nobody answers (dropped).
+    pub sign_in_answer: Mutex<Option<kriyon_remote::message::SignInAnswer>>,
 }
 
 impl FakeHost {
@@ -110,6 +114,8 @@ impl Default for FakeHost {
                 parked: false,
             }]),
             serve: Mutex::default(),
+            sign_in_asks: Mutex::default(),
+            sign_in_answer: Mutex::default(),
         }
     }
 }
@@ -308,6 +314,18 @@ impl ServeHost for FakeHost {
     fn forget_push_token(&self, device: &EndpointId) {
         self.called();
         self.push_tokens.lock().retain(|(kept, ..)| kept != device);
+    }
+    fn relay_sign_in_ask(
+        &self,
+        device: &EndpointId,
+        user_code: String,
+        answer: crate::host_runtime::SignInReply,
+    ) {
+        self.called();
+        self.sign_in_asks.lock().push((*device, user_code));
+        if let Some(said) = *self.sign_in_answer.lock() {
+            let _ = answer.send(said);
+        }
     }
     fn set_onlooked(&self, id: &str, onlooked: bool) {
         self.called();

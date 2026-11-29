@@ -16,6 +16,13 @@ export interface PairedHost {
   relayUrl: string | null;
 }
 
+/** How a sign-in through a paired computer ended (Rust `SharedSignIn`). */
+export type SharedSignIn =
+  | "signedIn"
+  | "declined"
+  | "computerSignedOut"
+  | "useBrowser";
+
 /** A relay sign-in in progress (Rust `RelaySignIn`). */
 export interface RelaySignIn {
   userCode: string;
@@ -139,8 +146,10 @@ interface KriyonNativeModule {
   relaySetOn: (on: boolean) => Promise<PhoneRelay>;
   /** Starts a device sign-in: the code to show and the page to open. */
   relaySignIn: () => Promise<RelaySignIn>;
-  relaySignOut: () => Promise<PhoneRelay>;
   /** Waits for the sign-in started last; whether it signed in. */
+  /** Sign in through a paired computer (64 hex id): it approves the code. */
+  relaySignInThrough: (host: string) => Promise<SharedSignIn>;
+  relaySignOut: () => Promise<PhoneRelay>;
   relayWaitSignIn: () => Promise<boolean>;
   /**
    * This phone's own terminal size for a session, in columns and rows: the

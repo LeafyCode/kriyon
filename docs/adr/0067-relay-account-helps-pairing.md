@@ -25,17 +25,19 @@ access. That has to stay true.
 - **Turning the relay on is one action.** "Set up our relay" signs in, registers this device
   and turns the relay on. With no active subscription it opens the subscribe page and turns
   the relay on by itself once `/status` says active (checked when the app comes back to the
-  front, and every 15 s while the relay section is on screen, for 10 minutes).
+  front, and every 15 s for 10 minutes after "Subscribe").
 - **Device sign-in is made easy, not replaced.** The code is filled in on the page (the
   `verification_uri_complete`), can be copied, and the page can be opened again; an expired
-  code is replaced once without asking; the app comes to the front when the sign-in is
-  approved; refusals are said in plain words.
+  code offers "Get a new code"; the app comes to the front when the sign-in is approved;
+  refusals are said in plain words.
 - **A paired phone is signed in by its computer.** Right after pairing (or later, from the
   phone), a phone that is not signed in starts a device sign-in and sends its user code to the
   host over the paired [Remote link] (`RelaySignInAsk`). A host that is signed in asks the
-  person once ("Sign Jane's iPhone in to our relay too?"; during pairing it is a ticked box)
-  and approves the code with its own token. The phone gets its own token from the normal
-  poll. No browser or password on the phone. Only a [Controller] may ask; a Viewer can't.
+  person once ("Sign Jane's iPhone in to our relay?", showing the code the phone shows, which
+  BisBig asks for too) and approves the code with its own token. The phone gets its own token
+  from the normal poll. No browser or password on the phone. Only a [Controller] may ask; a
+  Viewer can't. The phone offers it right after pairing, and in its relay settings while a
+  computer it controls is connected; the browser stays as the other way.
 - **The relay account can start pairing; the host still finishes it.** A device signed in to
   the same [Relay account] as a host sees the host in `/status` `devices` and may dial it
   through our relay with `kriyon/pair/1` and an `AccountPairAsk` instead of the QR secret.
@@ -55,6 +57,7 @@ access. That has to stay true.
 - The account can cause a pairing prompt on the host, never a pairing. A prompt from a device
   the person doesn't know is answered by not typing a code (or Deny); the host offers
   "Remove it from the relay account" beside it.
-- BisBig must let `/device/approve` accept a Kriyon device-grant token (contract draft 4).
-  Until it does, the phone falls back to its own browser sign-in.
+- `/device/approve` already accepts a Kriyon device-grant token (checked on BisBig staging,
+  29 Nov 2026), so no contract change is needed for it. A host too old to know the ask
+  refuses it as an unknown message, and the phone offers the browser.
 - The glossary's "an account can't do it" stays true: the account starts, the person trusts.

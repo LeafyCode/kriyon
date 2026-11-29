@@ -6,6 +6,7 @@
 //! Kept free of Tauri types so it is tested against a fake API; `relay_cmd`
 //! wires it to the app, its endpoint and its windows.
 
+use kriyon_remote::message::SignInAnswer;
 use kriyon_remote::relay::{parse_utc, pass_due, ApiRefusal, RelayAction, SignInPoll};
 use kriyon_remote_link::RelayAccess;
 use serde::{Deserialize, Serialize};
@@ -641,6 +642,25 @@ impl RelayRuntime {
         result.map_err(|e| error_text(&e))
     }
 
+    /// Sign a paired device in to this computer's relay account by approving
+    /// its `user_code` ([Shared sign-in], ADR-0067), once the person said yes.
+    pub async fn approve_for_device(&self, user_code: &str) -> SignInAnswer {
+        if !kriyon_remote::authorize::sign_in_code_ok(user_code) {
+            return SignInAnswer::Failed;
+        }
+        let Ok(api) = self.signed_in_api().await else {
+            return SignInAnswer::HostSignedOut;
+        };
+        match api.approve(user_code).await {
+            Ok(()) => SignInAnswer::Approved,
+            Err(error @ ApiError::Refused(ApiRefusal::SignedOut)) => {
+                self.refused(&error).await;
+                SignInAnswer::HostSignedOut
+            }
+            Err(_) => SignInAnswer::Failed,
+        }
+    }
+
     /// The relay refused this device: remember why. Returns whether a new
     /// pass would help.
     pub async fn relay_refused(&self, action: RelayAction) -> bool {
@@ -1011,6 +1031,63 @@ mod tests {
                 view.problem.as_deref(),
                 Some("Our relay needs a subscription")
             );
+        });
+    }
+
+    #[test]
+    fn a_host_signs_a_paired_device_in_with_its_own_account() {
+        let (base, seen) = fake_api(|line, body| match (line, body) {
+            ("POST /api/v1/admin/auth/device/approve", body) if body.contains("GOODCODE") => {
+                (200, r#"{"success":true}"#.into())
+            }
+            ("POST /api/v1/admin/auth/device/approve", _) => (
+                400,
+                r#"{"error":"invalid_request","error_description":"Invalid user code"}"#.into(),
+            ),
+            _ => (404, "{}".into()),
+        });
+        run(async {
+            let signed_out =
+                RelayRuntime::new(Some(setup(&base)), Box::new(Memory::default())).polling_fast();
+            assert_eq!(
+                signed_out.approve_for_device("GOODCODE").await,
+                SignInAnswer::HostSignedOut
+            );
+            let relay = signed_in(&base, &Memory::default(), true);
+            assert_eq!(
+                relay.approve_for_device("GOODCODE").await,
+                SignInAnswer::Approved
+            );
+            assert_eq!(
+                relay.approve_for_device("BADCODE1").await,
+                SignInAnswer::Failed
+            );
+            assert_eq!(
+                relay.approve_for_device("no good").await,
+                SignInAnswer::Failed,
+                "never sent"
+            );
+        });
+        let seen = seen.lock().expect("seen").clone();
+        let approvals: Vec<_> = seen
+            .iter()
+            .filter(|s| s.line == "POST /api/v1/admin/auth/device/approve")
+            .collect();
+        assert_eq!(approvals.len(), 2, "the bad-looking code never left");
+        assert_eq!(approvals[0].authorization.as_deref(), Some("Bearer tok"));
+        assert!(approvals[0].body.contains(r#""userCode":"GOODCODE""#));
+    }
+
+    #[test]
+    fn a_host_whose_sign_in_lapsed_says_so_when_asked_to_sign_a_device_in() {
+        let (base, _) = fake_api(|_, _| (401, "{}".into()));
+        run(async {
+            let relay = signed_in(&base, &Memory::default(), true);
+            assert_eq!(
+                relay.approve_for_device("GOODCODE").await,
+                SignInAnswer::HostSignedOut
+            );
+            assert!(!relay.view().await.signed_in, "the dead token is forgotten");
         });
     }
 

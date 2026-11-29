@@ -22,7 +22,7 @@ use kriyon_remote::device_view::{
 };
 use kriyon_remote::link_policy::{CloseCode, HeartbeatWatch};
 use kriyon_remote::message::{
-    EndpointId, FromDevice, RefuseReason, RequestId, SessionId, ToDevice,
+    EndpointId, FromDevice, RefuseReason, RequestId, SessionId, SignInAnswer, ToDevice,
 };
 use kriyon_remote::pairing::PairingInvite;
 use tokio::sync::{Mutex, Notify};
@@ -250,6 +250,8 @@ struct Conn {
     /// Starts asked for and not yet answered: sent again, with the same
     /// request id, on every new link until the host answers.
     starting: HashMap<RequestId, PendingStart>,
+    /// A [Shared sign-in] asked for and not yet answered.
+    sign_in: Option<tokio::sync::oneshot::Sender<SignInAnswer>>,
 }
 
 struct PendingStart {
@@ -866,6 +868,33 @@ impl DeviceRuntime {
             .await
     }
 
+    /// Ask `host` to sign this device in to our relay with the host's own
+    /// account, approving `user_code` (this device's [Device sign-in] code;
+    /// [Shared sign-in], ADR-0067), and wait for its answer. A host too old
+    /// to know the ask, or a link that drops first, answers
+    /// [`SignInAnswer::Unknown`]: sign in in the browser instead.
+    ///
+    /// # Errors
+    /// [`DeviceError::NotConnected`], or the link failed.
+    pub async fn ask_relay_sign_in(
+        &self,
+        host: &EndpointId,
+        user_code: &str,
+    ) -> Result<SignInAnswer, DeviceError> {
+        let conn = self.host(host).await?;
+        let (answer, answered) = tokio::sync::oneshot::channel();
+        // A newer ask replaces an older one, which then hears nothing.
+        conn.conn.lock().await.sign_in = Some(answer);
+        self.send_control(
+            host,
+            &FromDevice::RelaySignInAsk {
+                user_code: user_code.to_string(),
+            },
+        )
+        .await?;
+        Ok(answered.await.unwrap_or(SignInAnswer::Unknown))
+    }
+
     /// Have `host` forget this device's push token: its alerts are off.
     ///
     /// # Errors
@@ -1315,6 +1344,41 @@ async fn run_link(
     (welcomed, code)
 }
 
+/// Hand `message` to whoever waits on it here: a start's answer, or a
+/// [Shared sign-in]'s (or a host too old to know that ask: the only ask an
+/// `UnknownMessage` can be about while one waits). Returns whether it was
+/// one of those.
+fn answer_waiting(c: &mut Conn, message: &ToDevice) -> bool {
+    let start = match message {
+        ToDevice::StartResult {
+            request_id,
+            session_id,
+        } => Some((*request_id, Ok(session_id.clone()))),
+        ToDevice::StartRefused { request_id, reason } => Some((*request_id, Err(*reason))),
+        _ => None,
+    };
+    if let Some((request_id, answer)) = start {
+        if let Some(pending) = c.starting.remove(&request_id) {
+            let _ = pending.answer.send(answer);
+        }
+        return true;
+    }
+    let signed = match message {
+        ToDevice::RelaySignInAnswer { answer } => Some(*answer),
+        ToDevice::Refused {
+            reason: RefuseReason::UnknownMessage,
+        } if c.sign_in.is_some() => Some(SignInAnswer::Unknown),
+        _ => None,
+    };
+    if let Some(answer) = signed {
+        if let Some(waiting) = c.sign_in.take() {
+            let _ = waiting.send(answer);
+        }
+        return true;
+    }
+    false
+}
+
 /// Hello, then the control stream until it ends or the heartbeat is lost.
 /// Returns whether the host welcomed this device, and whether the heartbeat
 /// was lost.
@@ -1357,20 +1421,7 @@ async fn follow_control(
                 }
                 let mut c = conn.conn.lock().await;
                 c.last_seen_ms = Some(now_ms());
-                // A start's answer goes to whoever asked for it.
-                let answer = match &message {
-                    ToDevice::StartResult { request_id, session_id } => {
-                        Some((*request_id, Ok(session_id.clone())))
-                    }
-                    ToDevice::StartRefused { request_id, reason } => {
-                        Some((*request_id, Err(*reason)))
-                    }
-                    _ => None,
-                };
-                if let Some((request_id, answer)) = answer {
-                    if let Some(pending) = c.starting.remove(&request_id) {
-                        let _ = pending.answer.send(answer);
-                    }
+                if answer_waiting(&mut c, &message) {
                     continue;
                 }
                 let changed = c.view.apply(&message);
@@ -2147,6 +2198,103 @@ mod tests {
             ));
             rt.disconnect(&host.id()).await;
             assert_eq!(rt.connected_hosts().await, Vec::<EndpointId>::new());
+        });
+    }
+
+    /// A host that welcomes the device, reads one control message, and
+    /// answers it with `answer`.
+    async fn sign_in_host(
+        answer: ToDevice,
+    ) -> (
+        DeviceRuntime,
+        EndpointId,
+        tokio::task::JoinHandle<Option<FromDevice>>,
+    ) {
+        let (rt, me) = device_runtime().await;
+        let paired = Arc::new(MemoryPaired::of([(me, Role::Controller)]));
+        let host = Arc::new(
+            Host::bind(&loopback_config(1), paired, 10)
+                .await
+                .expect("host binds"),
+        );
+        let serving = Arc::clone(&host);
+        let heard = tokio::spawn(async move {
+            let Some(Accepted::Remote(link)) = serving.accept().await else {
+                panic!("a paired device");
+            };
+            let (mut out, mut control) = link.accept_stream().await.expect("control");
+            let _hello = control.next().await;
+            out.send(&ToDevice::Welcome {
+                host_name: "Studio".into(),
+                protocol_minor: 0,
+                role: Role::Controller,
+                sessions: vec![],
+            })
+            .await
+            .expect("welcome");
+            let asked = match control.next().await {
+                Ok(Some(Decoded::Message(message))) => Some(message),
+                _ => None,
+            };
+            out.send(&answer).await.expect("answer");
+            // Keep the link up until the device heard it.
+            tokio::time::sleep(Duration::from_secs(2)).await;
+            drop(serving);
+            asked
+        });
+        let seen = Arc::new(RecordingEvents::default());
+        rt.connect(
+            HostEntry {
+                id: host.id(),
+                addr: host.addr(),
+            },
+            Arc::clone(&seen) as Arc<dyn DeviceEvents>,
+        )
+        .await
+        .expect("connects");
+        wait_until("welcome", || {
+            seen.last()
+                .is_some_and(|(state, _)| state == LinkState::Connected)
+        })
+        .await;
+        (rt, host.id(), heard)
+    }
+
+    #[test]
+    fn a_device_asks_its_host_to_sign_it_in_and_hears_the_answer() {
+        use kriyon_remote::message::SignInAnswer;
+        run(async {
+            let (rt, host, heard) = sign_in_host(ToDevice::RelaySignInAnswer {
+                answer: SignInAnswer::Approved,
+            })
+            .await;
+            let answer = rt
+                .ask_relay_sign_in(&host, "ABCD1234")
+                .await
+                .expect("asked");
+            assert_eq!(answer, SignInAnswer::Approved);
+            assert_eq!(
+                heard.await.expect("host task"),
+                Some(FromDevice::RelaySignInAsk {
+                    user_code: "ABCD1234".into()
+                })
+            );
+        });
+    }
+
+    #[test]
+    fn a_host_too_old_for_a_shared_sign_in_reads_as_unknown() {
+        use kriyon_remote::message::SignInAnswer;
+        run(async {
+            let (rt, host, _heard) = sign_in_host(ToDevice::Refused {
+                reason: RefuseReason::UnknownMessage,
+            })
+            .await;
+            assert_eq!(
+                rt.ask_relay_sign_in(&host, "ABCD1234").await,
+                Ok(SignInAnswer::Unknown),
+                "sign in in the browser instead"
+            );
         });
     }
 

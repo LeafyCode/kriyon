@@ -161,6 +161,10 @@ class KriyonNativeModule : Module() {
       parsed(rust { started().relaySignIn() })
     }
 
+    AsyncFunction("relaySignInThrough") Coroutine { host: String ->
+      parsed(rust { started().relaySignInThrough(host) })
+    }
+
     AsyncFunction("relayWaitSignIn") Coroutine { ->
       started().relayWaitSignIn()
     }

@@ -185,6 +185,16 @@ shows "Removed from this computer".
    streams go. A second `Open` of a session the device has open takes over
    the older stream rather than being refused.
 
+8. **Shared sign-in** ([ADR-0067](../../adr/0067-relay-account-helps-pairing.md)). A
+   Controller that isn't signed in to our relay starts its own [Device sign-in] and sends
+   `RelaySignInAsk { user_code }` on the control stream (4 to 16 ASCII letters, digits or
+   dashes; else `OutOfRange`; a Viewer is refused `NotAllowed`). The host shows the person
+   the device's name and code; on yes it approves the code with its own sign-in. It answers
+   `RelaySignInAnswer { answer }`: `Approved`, `Declined` (no, or no answer within 10
+   minutes, or a newer ask replaced it), `HostSignedOut` or `Failed`. The device gets its own
+   token from its own poll: no token crosses the link. A host too old to know the ask refuses
+   it `UnknownMessage`, and the device signs in in the browser instead.
+
 **Back-pressure.** Every outgoing stream, the control stream included, has a
 bounded per-device queue measured in bytes. The main loop only enqueues and
 never waits on a network write. A full session queue means [Skip ahead]

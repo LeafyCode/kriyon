@@ -574,7 +574,7 @@ fn host_entry(host: &PairedHost) -> Result<HostEntry, MobileError> {
     Ok(HostEntry { id, addr })
 }
 
-fn parse_host_id(text: &str) -> Result<EndpointId, MobileError> {
+pub(crate) fn parse_host_id(text: &str) -> Result<EndpointId, MobileError> {
     parse_id_hex(text).ok_or_else(|| MobileError::Invalid {
         reason: "a computer's id is 64 lowercase hex digits".into(),
     })
@@ -711,6 +711,11 @@ impl MobileDevice {
     /// The store failed.
     pub fn hosts(&self) -> Result<Vec<PairedHost>, MobileError> {
         self.shared.hosts()
+    }
+
+    /// The device runtime the paired computers are followed on.
+    pub(crate) fn device_runtime(&self) -> Arc<DeviceRuntime> {
+        Arc::clone(&self.shared.device)
     }
 
     /// Our relay, when this build has one.

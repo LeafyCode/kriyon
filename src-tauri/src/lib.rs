@@ -499,6 +499,7 @@ pub fn run() {
                 ),
             ));
             app.manage(kriyon_relay_client::keeper::PassKeeper::default());
+            app.manage(kriyon_relay_client::share::SharedSignIn::default());
             // The chosen port before anything binds the endpoint.
             crate::remote_cmd::restore_port(app.handle());
             crate::relay_cmd::install(app.handle());
@@ -606,6 +607,8 @@ pub fn run() {
             relay_cmd::relay_remove_device,
             relay_cmd::relay_this_device,
             relay_cmd::relay_open_sign_in_page,
+            relay_cmd::relay_sign_in_ask_waiting,
+            relay_cmd::relay_answer_sign_in_ask,
             relay_cmd::relay_open_subscriptions,
             remote_cmd::remote_status,
             remote_cmd::remote_set_enabled,

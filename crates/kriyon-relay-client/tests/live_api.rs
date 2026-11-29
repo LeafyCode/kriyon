@@ -441,3 +441,37 @@ async fn the_relay_refuses_as_the_contract_says() {
     connected.close().await;
     assert_eq!(dropped, RelayAction::Removed, "the live connection");
 }
+
+#[tokio::test]
+#[ignore = "needs a BisBig API: see the file's header"]
+async fn a_computer_signs_a_phone_in_with_its_own_account() {
+    use kriyon_relay_client::api::MOBILE_CLIENT_ID;
+    let Some((base, computer)) = subscribed().await else {
+        return;
+    };
+    let phone = RelayApi::new(&base, MOBILE_CLIENT_ID).expect("client");
+    let code = phone.device_code().await.expect("device code");
+    computer
+        .approve(&code.user_code)
+        .await
+        .expect("the computer approves");
+    // Used once: a second approval is refused.
+    assert!(computer.approve(&code.user_code).await.is_err());
+    let mut token = None;
+    for _ in 0..10 {
+        tokio::time::sleep(Duration::from_secs(code.interval)).await;
+        if let SignInPoll::Token(got) = phone.poll(&code.device_code).await.expect("poll") {
+            token = Some(got);
+            break;
+        }
+    }
+    let phone = RelayApi::new(&base, MOBILE_CLIENT_ID)
+        .expect("client")
+        .signed_in(&token.expect("the phone signed in"));
+    let status = phone.status().await.expect("the phone reads the account");
+    assert_eq!(
+        status.subscription.map(|sub| sub.state).as_deref(),
+        Some("active"),
+        "the same, subscribed account"
+    );
+}

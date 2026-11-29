@@ -8,6 +8,7 @@
 use std::sync::Arc;
 
 use kriyon_relay_client::runtime::{RelayView, SignInView};
+use kriyon_remote::message::SignInAnswer;
 use kriyon_remote_link::keys::SecretVault;
 
 use crate::device::{json, MobileDevice, MobileError, PhoneStore};
@@ -52,6 +53,20 @@ impl From<&SignInView> for RelaySignIn {
             verification_uri_complete: view.verification_uri_complete.clone(),
         }
     }
+}
+
+/// How a [Shared sign-in] ended, as the phone's screens read it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum SharedSignIn {
+    /// Signed in, and the relay set up.
+    SignedIn,
+    /// The person said no on the computer, or didn't answer in time.
+    Declined,
+    /// The computer isn't signed in to our relay.
+    ComputerSignedOut,
+    /// It couldn't be done this way: sign in in the browser.
+    UseBrowser,
 }
 
 /// Our relay as the phone shows it.
@@ -128,6 +143,19 @@ impl MobileDevice {
     #[uniffi::method(name = "relay_wait_sign_in")]
     pub async fn relay_wait_sign_in_exported(&self) -> bool {
         self.relay_wait_sign_in().await
+    }
+
+    /// Sign in through computer `host` (64 hex), as JSON (`SharedSignIn`);
+    /// see [`MobileDevice::relay_sign_in_through`].
+    ///
+    /// # Errors
+    /// No relay in this build, the computer isn't connected, or the API
+    /// refused or can't be reached.
+    #[uniffi::method(name = "relay_sign_in_through")]
+    pub async fn relay_sign_in_through_json(&self, host: String) -> Result<String, MobileError> {
+        self.relay_sign_in_through(&host)
+            .await
+            .map(|one| json(&one))
     }
 
     /// Stop the sign-in in progress.
@@ -208,6 +236,44 @@ impl MobileDevice {
             let _ = self.apply_relay(true).await;
         }
         signed_in
+    }
+
+    /// Sign this phone in to our relay through paired computer `host`
+    /// ([Shared sign-in], ADR-0067): start a device sign-in, ask the computer
+    /// to approve its code (the person says yes there), and wait for the
+    /// token. No browser, no password. Anything but a yes cancels the
+    /// sign-in; the answer says whether to offer the browser instead.
+    ///
+    /// # Errors
+    /// No relay in this build, the computer isn't connected, or the API
+    /// refused or can't be reached.
+    pub async fn relay_sign_in_through(&self, host: &str) -> Result<SharedSignIn, MobileError> {
+        let host = crate::device::parse_host_id(host)?;
+        let code = self.relay_sign_in().await?.user_code;
+        let device = self.device_runtime();
+        let asked = self
+            .on_runtime(async move { device.ask_relay_sign_in(&host, &code).await })
+            .await?;
+        let answer = match asked {
+            Ok(answer) => answer,
+            Err(error) => {
+                self.relay_cancel_sign_in().await;
+                return Err(MobileError::Link {
+                    reason: error.to_string(),
+                });
+            }
+        };
+        if answer == SignInAnswer::Approved && self.relay_wait_sign_in().await {
+            return Ok(SharedSignIn::SignedIn);
+        }
+        self.relay_cancel_sign_in().await;
+        Ok(match answer {
+            SignInAnswer::Declined => SharedSignIn::Declined,
+            SignInAnswer::HostSignedOut => SharedSignIn::ComputerSignedOut,
+            SignInAnswer::Approved | SignInAnswer::Failed | SignInAnswer::Unknown => {
+                SharedSignIn::UseBrowser
+            }
+        })
     }
 
     /// Stop the sign-in in progress.
@@ -406,6 +472,32 @@ mod tests {
         let again = phone(&store, Some(&base));
         run(async move {
             assert_eq!(again.shared_for_tests().bound_relay().await, Some(wanted));
+        });
+    }
+
+    #[test]
+    fn a_shared_sign_in_needs_the_computer_connected_and_leaves_no_sign_in_behind() {
+        let (base, _) = fake_api(|line, _| {
+            match line {
+            "POST /api/v1/admin/auth/device/code" => (
+                200,
+                r#"{"device_code":"dc","user_code":"ABCD1234","verification_uri":"u","verification_uri_complete":"u","expires_in":600,"interval":0}"#.into(),
+            ),
+            _ => (404, "{}".into()),
+        }
+        });
+        let store = Arc::new(Memory::default());
+        let device = phone(&store, Some(&base));
+        run(async move {
+            assert!(matches!(
+                device.relay_sign_in_through("not a host").await,
+                Err(MobileError::Invalid { .. })
+            ));
+            assert!(matches!(
+                device.relay_sign_in_through(&"ab".repeat(32)).await,
+                Err(MobileError::Link { .. })
+            ));
+            assert_eq!(device.relay().await.sign_in, None, "cancelled");
         });
     }
 

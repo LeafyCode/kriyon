@@ -12,6 +12,7 @@ import {
 } from "./ipc/bridge.ts";
 import { onEvent } from "./ipc/onEvent.ts";
 import { Shell } from "./layout/Shell.tsx";
+import { SharedSignInHost } from "./remote/SharedSignInHost.tsx";
 import {
   launchActiveSession,
   noteResumeFailed,
@@ -388,6 +389,7 @@ function App() {
         )}
       </Shell>
       <QuitConfirmHost />
+      <SharedSignInHost />
     </>
   );
 }

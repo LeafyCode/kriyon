@@ -32,7 +32,7 @@ use kriyon_remote::fanout::{pack_snapshot, Pop, RequesterId, SessionFanout, Snap
 use kriyon_remote::link_policy::CloseCode;
 use kriyon_remote::message::{
     EndpointId, EntriesUnavailable, FromDevice, PlanUsage, ProjectInfo, RefuseReason, Role,
-    SessionInfo, ToDevice,
+    SessionInfo, SignInAnswer, ToDevice,
 };
 use kriyon_remote::queue::{ControlQueue, CONTROL_QUEUE_LIMIT, SESSION_QUEUE_LIMIT};
 use parking_lot::Mutex;
@@ -113,6 +113,14 @@ pub struct LiveSession {
     pub size: (u16, u16),
 }
 
+/// Where the app answers a [Shared sign-in] (ADR-0067), once the person
+/// said yes or no. Dropped unanswered, the device hears `Declined`.
+pub type SignInReply = tokio::sync::oneshot::Sender<SignInAnswer>;
+
+/// How long a [Shared sign-in] waits for the person: the device's code
+/// runs out after 10 minutes anyway.
+pub const SIGN_IN_ASK_WAIT: Duration = Duration::from_mins(10);
+
 /// What serving needs from the app.
 pub trait ServeHost: Send + Sync + 'static {
     /// The name `Welcome` gives the host.
@@ -128,6 +136,13 @@ pub trait ServeHost: Send + Sync + 'static {
     fn set_push_token(&self, device: &EndpointId, key_id: u32, sealed: Vec<u8>);
     /// Delete `device`'s sealed push token: it turned its alerts off.
     fn forget_push_token(&self, device: &EndpointId);
+    /// Controller `device` asks to be signed in to our relay with this
+    /// host's account, by approving its `user_code` ([Shared sign-in],
+    /// ADR-0067): ask the person, approve, and say how it ended on `answer`.
+    /// Never blocks on the person. By default there is no relay here.
+    fn relay_sign_in_ask(&self, _device: &EndpointId, _user_code: String, answer: SignInReply) {
+        let _ = answer.send(SignInAnswer::HostSignedOut);
+    }
     /// Session `id`'s [Readable view] entries (`kriyon_core::readable`), or
     /// `Unchanged` when nothing they come from changed since the build
     /// `stamp` names. Blocking: it may read the transcript. None by default.
@@ -1107,6 +1122,10 @@ impl Serve {
                         .await;
                     Ok(())
                 }
+                (Ok(()), Decoded::Message(FromDevice::RelaySignInAsk { user_code })) => {
+                    self.ask_sign_in(device, user_code, Arc::clone(&out)).await;
+                    Ok(())
+                }
                 (Ok(()), Decoded::Message(FromDevice::ReleaseControl { session_id })) => {
                     self.blocking(move |host| host.give_back(&session_id, &device))
                         .await;
@@ -1120,6 +1139,22 @@ impl Serve {
                 }
             }
         }
+    }
+
+    /// Hand a [Shared sign-in] ask to the app, and answer it on `out` once
+    /// the person did (ADR-0067). The person may take minutes: the control
+    /// stream goes on meanwhile.
+    async fn ask_sign_in(&self, device: EndpointId, user_code: String, out: Arc<ControlOut>) {
+        let (reply, answered) = tokio::sync::oneshot::channel();
+        self.blocking(move |host| host.relay_sign_in_ask(&device, user_code, reply))
+            .await;
+        tokio::spawn(async move {
+            let answer = match tokio::time::timeout(SIGN_IN_ASK_WAIT, answered).await {
+                Ok(Ok(answer)) => answer,
+                _ => SignInAnswer::Declined,
+            };
+            out.send(&ToDevice::RelaySignInAnswer { answer });
+        });
     }
 
     /// Answer one `StartSession`: the session this request already made (a
@@ -2517,6 +2552,51 @@ mod tests {
                 matches!(next(&mut cr).await, ToDevice::Heartbeat { at: 5, .. }),
                 "no refusal came first"
             );
+        });
+    }
+
+    #[test]
+    fn a_controller_asks_its_host_to_sign_it_in_and_hears_the_answer() {
+        use kriyon_remote::message::SignInAnswer;
+        run(async {
+            let world = world().await;
+            *world.fake.sign_in_answer.lock() = Some(SignInAnswer::Approved);
+            let (phone, _link, mut cw, mut cr) = device(&world, 3, Role::Controller).await;
+            cw.send(&FromDevice::RelaySignInAsk {
+                user_code: "ABCD1234".into(),
+            })
+            .await
+            .expect("sent");
+            loop {
+                if let ToDevice::RelaySignInAnswer { answer } = next(&mut cr).await {
+                    assert_eq!(answer, SignInAnswer::Approved);
+                    break;
+                }
+            }
+            assert_eq!(
+                world.fake.sign_in_asks.lock().clone(),
+                vec![(phone.id(), "ABCD1234".to_string())]
+            );
+        });
+    }
+
+    #[test]
+    fn a_shared_sign_in_nobody_answers_is_declined() {
+        use kriyon_remote::message::SignInAnswer;
+        run(async {
+            let world = world().await;
+            let (_phone, _link, mut cw, mut cr) = device(&world, 3, Role::Controller).await;
+            cw.send(&FromDevice::RelaySignInAsk {
+                user_code: "ABCD1234".into(),
+            })
+            .await
+            .expect("sent");
+            loop {
+                if let ToDevice::RelaySignInAnswer { answer } = next(&mut cr).await {
+                    assert_eq!(answer, SignInAnswer::Declined);
+                    break;
+                }
+            }
         });
     }
 

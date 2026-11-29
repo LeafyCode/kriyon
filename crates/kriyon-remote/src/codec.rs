@@ -32,7 +32,7 @@ pub trait Wire: Serialize + DeserializeOwned {
 }
 
 impl Wire for FromDevice {
-    const KNOWN_TAGS: u32 = 14;
+    const KNOWN_TAGS: u32 = 15;
     const MAX_LEN: usize = 64 * KIB;
     fn max_len(tag: u32) -> usize {
         match FromDeviceKind::from_tag(tag) {
@@ -46,7 +46,7 @@ impl Wire for FromDevice {
 }
 
 impl Wire for ToDevice {
-    const KNOWN_TAGS: u32 = 19;
+    const KNOWN_TAGS: u32 = 20;
     const MAX_LEN: usize = 1024 * KIB;
     fn max_len(_tag: u32) -> usize {
         Self::MAX_LEN

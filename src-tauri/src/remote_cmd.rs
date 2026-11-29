@@ -780,6 +780,10 @@ pub async fn remote_remove_device(app: tauri::AppHandle, id: String) -> Result<(
     let id = parse_device_id(&id)?;
     let writers = &app.state::<crate::AppState>().writers;
     writers.revoke(id, crate::session_writer::Revoked::Removed);
+    // A removed device's sign-in ask is never answered.
+    app.state::<kriyon_relay_client::share::SharedSignIn>()
+        .forget(&id)
+        .await;
     let removed = app
         .state::<crate::StoreState>()
         .0

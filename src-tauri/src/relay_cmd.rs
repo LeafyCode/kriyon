@@ -14,6 +14,7 @@ use tauri_plugin_opener::OpenerExt as _;
 use crate::remote_endpoint::{Bound, RemoteEndpoint};
 use kriyon_relay_client::api::RelayStatus;
 use kriyon_relay_client::runtime::{RelayRuntime, RelayView, SignInView, ThisDevice};
+use kriyon_relay_client::share::{SharedSignIn, SignInAskView};
 
 /// Sent when the relay's state changed, for the settings to read it again.
 pub const RELAY_CHANGED_EVENT: &str = "relay-changed";
@@ -298,4 +299,76 @@ pub fn relay_open_subscriptions(
     app.opener()
         .open_url(url, None::<&str>)
         .map_err(|e| e.to_string())
+}
+
+/// Told when a paired device asks to be signed in to our relay with this
+/// computer's account ([Shared sign-in], ADR-0067); the payload is what to
+/// show (`SignInAskView`).
+pub const RELAY_SIGN_IN_ASK_EVENT: &str = "relay-sign-in-ask";
+
+/// A paired Controller asked for a [Shared sign-in]: hold it for the person
+/// and bring Kriyon forward to ask them (or answer at once when signed out).
+pub(crate) fn sign_in_asked(
+    app: &tauri::AppHandle,
+    device: [u8; 32],
+    user_code: String,
+    reply: kriyon_remote_link::host_runtime::SignInReply,
+) {
+    let name = app
+        .state::<crate::StoreState>()
+        .0
+        .lock()
+        .paired_devices()
+        .ok()
+        .and_then(|rows| rows.into_iter().find(|row| row.endpoint_id == device))
+        .map_or_else(|| "A paired device".to_string(), |row| row.name);
+    let app = app.clone();
+    tauri::async_runtime::spawn(async move {
+        let shown = app
+            .state::<SharedSignIn>()
+            .ask(&app.state::<RelayRuntime>(), device, name, user_code, reply)
+            .await;
+        if let Some(view) = shown {
+            crate::window_cmd::reveal_main_and_hide_tray(&app);
+            let _ = app.emit(RELAY_SIGN_IN_ASK_EVENT, view);
+        }
+    });
+}
+
+/// The [Shared sign-in] waiting for the person, if any (for a window that
+/// opened after it was asked).
+///
+/// # Errors
+/// Never; `Result` for the command's async form.
+#[tauri::command]
+pub async fn relay_sign_in_ask_waiting(
+    share: tauri::State<'_, SharedSignIn>,
+) -> Result<Option<SignInAskView>, String> {
+    Ok(share.waiting().await)
+}
+
+/// The person's answer to the waiting [Shared sign-in]: yes approves the
+/// device's code with this computer's account. Returns how it ended, in
+/// plain words.
+///
+/// # Errors
+/// Nothing was waiting.
+#[tauri::command]
+pub async fn relay_answer_sign_in_ask(app: tauri::AppHandle, yes: bool) -> Result<String, String> {
+    use kriyon_remote::message::SignInAnswer;
+    let answer = app
+        .state::<SharedSignIn>()
+        .answer(&app.state::<RelayRuntime>(), yes)
+        .await
+        .ok_or("Nothing is waiting to be signed in")?;
+    changed(&app);
+    Ok(match answer {
+        SignInAnswer::Approved => "Signed in",
+        SignInAnswer::Declined => "Not signed in",
+        SignInAnswer::HostSignedOut => "Sign this computer in to our relay first",
+        SignInAnswer::Failed | SignInAnswer::Unknown => {
+            "Our relay's service didn't accept the code. Try again from the device"
+        }
+    }
+    .to_string())
 }

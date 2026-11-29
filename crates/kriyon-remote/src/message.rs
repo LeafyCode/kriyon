@@ -272,6 +272,12 @@ pub enum FromDevice {
     /// Control stream: this device turned its alerts off; the host deletes
     /// its sealed push token (spec §10).
     ForgetPushToken,
+    /// Control stream: sign this device in to our relay with the host's own
+    /// account ([Shared sign-in], ADR-0067). `user_code` is the device's own
+    /// [Device sign-in] code; the host approves it once the person says yes,
+    /// and answers `RelaySignInAnswer`. The device gets its token from its
+    /// own poll; no token crosses the link.
+    RelaySignInAsk { user_code: String },
 }
 
 /// The kind of a [`FromDevice`] message; its number is the message's tag on
@@ -292,10 +298,11 @@ pub enum FromDeviceKind {
     Screen = 11,
     ReleaseControl = 12,
     ForgetPushToken = 13,
+    RelaySignInAsk = 14,
 }
 
 impl FromDeviceKind {
-    const ALL: [Self; 14] = [
+    const ALL: [Self; 15] = [
         Self::Hello,
         Self::Open,
         Self::Resync,
@@ -310,6 +317,7 @@ impl FromDeviceKind {
         Self::Screen,
         Self::ReleaseControl,
         Self::ForgetPushToken,
+        Self::RelaySignInAsk,
     ];
 
     /// The kind with wire tag `tag`, if this side knows it.
@@ -340,6 +348,7 @@ impl FromDevice {
             Self::Screen { .. } => FromDeviceKind::Screen,
             Self::ReleaseControl { .. } => FromDeviceKind::ReleaseControl,
             Self::ForgetPushToken => FromDeviceKind::ForgetPushToken,
+            Self::RelaySignInAsk { .. } => FromDeviceKind::RelaySignInAsk,
         }
     }
 }
@@ -468,6 +477,25 @@ pub enum ToDevice {
         addrs: Vec<String>,
         relay_url: Option<String>,
     },
+    /// Control stream: how a `RelaySignInAsk` ended (ADR-0067).
+    RelaySignInAnswer {
+        answer: SignInAnswer,
+    },
+}
+
+/// How a host answered a [Shared sign-in].
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum SignInAnswer {
+    /// None of these (a newer host's): sign in in the browser instead.
+    Unknown,
+    /// Approved: the device's own poll now gets its token.
+    Approved,
+    /// The person said no, or nobody answered in time.
+    Declined,
+    /// The host isn't signed in to our relay (or has no relay).
+    HostSignedOut,
+    /// The relay's service refused or couldn't be reached.
+    Failed,
 }
 
 /// The host account's [Plan limits]: each window's use, `None` when Claude
@@ -716,7 +744,7 @@ mod tests {
         }
     }
 
-    fn device_samples() -> [(FromDevice, u8); 14] {
+    fn device_samples() -> [(FromDevice, u8); 15] {
         let s = || "s".to_string();
         [
             (
@@ -785,7 +813,49 @@ mod tests {
             (FromDevice::Screen { on: true }, 11),
             (FromDevice::ReleaseControl { session_id: s() }, 12),
             (FromDevice::ForgetPushToken, 13),
+            (
+                FromDevice::RelaySignInAsk {
+                    user_code: "ABCD1234".into(),
+                },
+                14,
+            ),
         ]
+    }
+
+    /// The codec skips a tag past the count it knows as unknown, so a new
+    /// message counts only once the count moves with it.
+    #[test]
+    fn the_codec_knows_every_tag_up_to_the_newest() {
+        use crate::codec::Wire;
+        assert_eq!(
+            <FromDevice as Wire>::KNOWN_TAGS as usize,
+            FromDeviceKind::ALL.len()
+        );
+        let newest = ToDevice::RelaySignInAnswer {
+            answer: SignInAnswer::Approved,
+        };
+        assert_eq!(<ToDevice as Wire>::KNOWN_TAGS, u32::from(tag(&newest)) + 1);
+    }
+
+    /// Appended: a [Shared sign-in]'s ask and its answer (ADR-0067).
+    #[test]
+    fn a_shared_sign_in_takes_the_next_tags() {
+        assert_eq!(
+            tag(&ToDevice::RelaySignInAnswer {
+                answer: SignInAnswer::Approved
+            }),
+            19
+        );
+        let answers = [
+            (SignInAnswer::Unknown, 0),
+            (SignInAnswer::Approved, 1),
+            (SignInAnswer::Declined, 2),
+            (SignInAnswer::HostSignedOut, 3),
+            (SignInAnswer::Failed, 4),
+        ];
+        for (answer, expected) in answers {
+            assert_eq!(tag(&answer), expected, "{answer:?}");
+        }
     }
 
     /// Appended (spec §8: only appends from the first release on): the host
