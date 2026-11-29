@@ -212,6 +212,18 @@ impl PendingPairing {
         }
     }
 
+    /// An [Account pairing] (ADR-0067): taken by `device` from the start,
+    /// whose relay account the host checked. `secret` is fresh and never
+    /// leaves the host: it only tells this pairing from a newer one. The
+    /// code and its tries work as for a QR pairing.
+    #[must_use]
+    pub fn taken(secret: PairingSecret, role: Role, device: EndpointId, now: Instant) -> Self {
+        Self {
+            taken_by: Some(device),
+            ..Self::new(secret, role, now)
+        }
+    }
+
     #[must_use]
     pub fn secret(&self) -> &PairingSecret {
         &self.secret
@@ -304,6 +316,31 @@ fn same_code(a: &str, b: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn an_account_pairing_is_taken_by_its_device_and_checked_like_any() {
+        let now = Instant::now();
+        let mut pairing = PendingPairing::taken([7; 32], Role::Controller, [2; 32], now);
+        assert_eq!(pairing.taken_by(), Some([2; 32]));
+        assert!(pairing.open(now));
+        // No proof takes it from the device it was made for.
+        assert_eq!(
+            pairing.take(&[3; 32], &[1; 32], &[0; 32], now),
+            Err(RefuseReason::NotPaired)
+        );
+        assert_eq!(
+            pairing.check_code("000000", "123456", now),
+            CodeCheck::Wrong { tries_left: 2 }
+        );
+        assert_eq!(
+            pairing.check_code("123456", "123456", now),
+            CodeCheck::Paired {
+                device: [2; 32],
+                role: Role::Controller
+            }
+        );
+    }
+
     use super::*;
     use crate::pairing::pair_proof;
 

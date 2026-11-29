@@ -24,6 +24,10 @@ pub const PROOF_MESSAGE: &[u8] = b"kriyon pair v1";
 /// The keying-material exporter's label.
 pub const EXPORTER_LABEL: &[u8] = b"EXPERIMENTAL kriyon pairing v1";
 
+/// The keying-material exporter's label for [Account pairing] (ADR-0067):
+/// its own, so its code never equals a QR pairing's on the same connection.
+pub const ACCOUNT_EXPORTER_LABEL: &[u8] = b"EXPERIMENTAL kriyon account pairing v1";
+
 /// How many exported bytes make the pairing code.
 pub const EXPORTED_LEN: usize = 8;
 
@@ -80,6 +84,16 @@ pub fn exporter_context(
     context.extend_from_slice(host_id);
     context.extend_from_slice(device_id);
     context.extend_from_slice(&Sha256::digest(secret));
+    context
+}
+
+/// The exporter context for an [Account pairing]'s code: there is no QR
+/// secret, so the two ids alone.
+#[must_use]
+pub fn account_exporter_context(host_id: &EndpointId, device_id: &EndpointId) -> Vec<u8> {
+    let mut context = Vec::with_capacity(64);
+    context.extend_from_slice(host_id);
+    context.extend_from_slice(device_id);
     context
 }
 
@@ -148,6 +162,17 @@ impl PairingInvite {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn an_account_pairings_context_is_both_ids_and_never_a_qr_ones() {
+        let host = [1; 32];
+        let device = [2; 32];
+        let context = account_exporter_context(&host, &device);
+        assert_eq!(context, [[1_u8; 32], [2; 32]].concat());
+        assert_ne!(context, exporter_context(&host, &device, &[0; 32]));
+        assert_ne!(ACCOUNT_EXPORTER_LABEL, EXPORTER_LABEL);
+    }
+
     use super::*;
 
     const SECRET: PairingSecret = [7; 32];

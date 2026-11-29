@@ -142,12 +142,14 @@ mod tests {
                 role: RoleArg::Controller,
                 device_name: "Phone".into(),
                 expires_at_ms: 5,
+                by_account: true,
             }),
             serde_json::json!({
                 "state": "codeWanted",
                 "role": "controller",
                 "deviceName": "Phone",
                 "expiresAtMs": 5,
+                "byAccount": true,
             })
         );
         assert_eq!(
@@ -389,6 +391,9 @@ pub(crate) async fn turn_on(app: &tauri::AppHandle) -> Result<(), String> {
             tauri::async_runtime::spawn(async move { release_everywhere(&app, device).await });
         }),
         on_code_wanted: std::sync::Arc::new(move |device_name| {
+            // An account pairing comes with no QR code on screen: Kriyon
+            // comes forward to ask for the code (ADR-0067).
+            crate::window_cmd::reveal_main_and_hide_tray(&emitter);
             let _ = emitter.emit(
                 CODE_WANTED_EVENT,
                 serde_json::json!({ "deviceName": device_name }),
@@ -488,6 +493,7 @@ pub enum PairingView {
         role: RoleArg,
         device_name: String,
         expires_at_ms: i64,
+        by_account: bool,
     },
     Expired,
     Burned,
@@ -515,10 +521,12 @@ async fn status(app: &tauri::AppHandle) -> RemoteStatus {
             role,
             device_name,
             expires_at_ms,
+            by_account,
         } => PairingView::CodeWanted {
             role: role.into(),
             device_name,
             expires_at_ms,
+            by_account,
         },
         PairingStatus::Expired => PairingView::Expired,
         PairingStatus::Burned => PairingView::Burned,

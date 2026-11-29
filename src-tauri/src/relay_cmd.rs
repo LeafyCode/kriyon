@@ -105,8 +105,42 @@ pub(crate) async fn rebuild_in_turn(app: &tauri::AppHandle) {
     }
 }
 
+/// This computer's relay account, asked fresh each time whether it lists a
+/// device ([Account pairing], ADR-0067).
+struct AccountOfThisComputer(tauri::AppHandle);
+
+impl kriyon_remote_link::host::AccountDevices for AccountOfThisComputer {
+    fn lists(
+        &self,
+        device: [u8; 32],
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = bool> + Send>> {
+        let app = self.0.clone();
+        Box::pin(async move {
+            let key = kriyon_remote::message::hex(&device);
+            app.state::<RelayRuntime>()
+                .account()
+                .await
+                .is_ok_and(|status| status.devices.iter().any(|one| one.device_key == key))
+        })
+    }
+}
+
+/// Let devices on this computer's relay account ask to pair through it
+/// while signed in with the relay on; only QR pairing otherwise.
+async fn sync_account_pairing(app: &tauri::AppHandle) {
+    let view = app.state::<RelayRuntime>().view().await;
+    let account = (view.signed_in && view.on).then(|| {
+        Arc::new(AccountOfThisComputer(app.clone()))
+            as Arc<dyn kriyon_remote_link::host::AccountDevices>
+    });
+    app.state::<kriyon_remote_link::host_runtime::RemoteRuntime>()
+        .allow_account_pairing(account)
+        .await;
+}
+
 /// Put the relay as it stands to use now: the person changed it.
 async fn apply_now(app: &tauri::AppHandle) {
+    sync_account_pairing(app).await;
     let keeper = app.state::<PassKeeper>();
     if let Err(why) = keeper.apply(now_s(), &AppEndpoint(app.clone()), true).await {
         eprintln!("kriyon: remote access didn't come back up with the new relay pass: {why}");
@@ -134,6 +168,7 @@ pub fn install(app: &tauri::AppHandle) {
     }
     let checker = app.clone();
     tauri::async_runtime::spawn(async move {
+        sync_account_pairing(&checker).await;
         let rebind = AppEndpoint(checker.clone());
         loop {
             checker.state::<PassKeeper>().check(now_s(), &rebind).await;

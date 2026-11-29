@@ -22,6 +22,9 @@ jest.mock("../../modules/kriyon-native/index.ts", () => ({
     relaySetOn: jest.fn(),
     relaySignIn: jest.fn(),
     relaySignInThrough: jest.fn(),
+    pairByAccount: jest.fn(),
+    finishPairing: jest.fn(),
+    hosts: jest.fn(),
     relaySignOut: jest.fn(),
     relayWaitSignIn: jest.fn(),
   },
@@ -282,4 +285,73 @@ test("a phone already signed in, or a build with no relay, is offered nothing", 
   expect(
     screen.queryByRole("button", { name: "Sign in with Studio" })
   ).toBeNull();
+});
+
+test("a computer on the relay account that isn't paired here can be paired without a QR code", async () => {
+  native.relay.mockResolvedValue(view({ on: true, signedIn: true }));
+  native.relayAccount.mockResolvedValue({
+    blocked: false,
+    deviceLimit: 10,
+    devices: [
+      {
+        deviceId: "d1",
+        deviceKey: MAC,
+        name: "Studio",
+        platform: "macos",
+        thisPhone: false,
+      },
+      {
+        deviceId: "d2",
+        deviceKey: "ef".repeat(32),
+        name: "This phone",
+        platform: "ios",
+        thisPhone: true,
+      },
+    ],
+    paidUntil: "2027-11-29T00:00:00.000Z",
+    state: "active",
+  });
+  native.pairByAccount.mockResolvedValue(
+    JSON.stringify({ code: "482913", expiresAtMs: null, role: "controller" })
+  );
+  native.finishPairing.mockReturnValue(new Promise(() => undefined));
+  await render(<RelaySection />);
+  await fireEvent.press(
+    await screen.findByRole("button", { name: "Pair with Studio" })
+  );
+  expect(native.pairByAccount).toHaveBeenCalledWith(MAC);
+  expect(usePhone.getState().screen).toEqual({ kind: "pair" });
+  await waitFor(() =>
+    expect(usePhone.getState().pairing).toMatchObject({
+      code: "482913",
+      phase: "code",
+    })
+  );
+  // A phone is never offered: only computers.
+  expect(
+    screen.queryByRole("button", { name: "Pair with This phone" })
+  ).toBeNull();
+});
+
+test("a computer already paired here isn't offered again", async () => {
+  connectedTo("controller");
+  native.relay.mockResolvedValue(view({ on: true, signedIn: true }));
+  native.relayAccount.mockResolvedValue({
+    blocked: false,
+    deviceLimit: 10,
+    devices: [
+      {
+        deviceId: "d1",
+        deviceKey: MAC,
+        name: "Studio",
+        platform: "macos",
+        thisPhone: false,
+      },
+    ],
+    paidUntil: null,
+    state: "active",
+  });
+  await render(<RelaySection />);
+  await screen.findByText("Subscription");
+  expect(screen.queryByRole("button", { name: "Pair with Studio" })).toBeNull();
 });

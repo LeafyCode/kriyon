@@ -102,6 +102,8 @@ impl From<RelayView> for PhoneRelay {
 #[serde(rename_all = "camelCase")]
 pub struct RelayAccountDevice {
     pub device_id: String,
+    /// Its endpoint id (64 hex): a computer here can be paired by account.
+    pub device_key: String,
     pub name: String,
     pub platform: String,
     /// This phone.
@@ -336,6 +338,7 @@ impl MobileDevice {
                 .into_iter()
                 .map(|device| RelayAccountDevice {
                     this_phone: device.device_key == me,
+                    device_key: device.device_key,
                     device_id: device.device_id,
                     name: device.name,
                     platform: device.platform,

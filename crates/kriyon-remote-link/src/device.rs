@@ -10,7 +10,8 @@ use kriyon_remote::message::{
     EndpointId, FromDevice, PairFromDevice, PairToDevice, RefuseReason, Role, ToDevice,
 };
 use kriyon_remote::pairing::{
-    exporter_context, pair_proof, pairing_code, PairingSecret, EXPORTED_LEN, EXPORTER_LABEL,
+    account_exporter_context, exporter_context, pair_proof, pairing_code, PairingSecret,
+    ACCOUNT_EXPORTER_LABEL, EXPORTED_LEN, EXPORTER_LABEL,
 };
 
 use crate::endpoint::{gone, LinkConfig, LinkError, ALPN_PAIR, ALPN_REMOTE};
@@ -70,16 +71,50 @@ impl Device {
         name: &str,
     ) -> Result<DevicePairing, LinkError> {
         let host_id = *host.id.as_bytes();
+        let device_id = self.id();
+        let request = PairFromDevice::PairRequest {
+            device_name: name.to_string(),
+            proof: pair_proof(secret, &device_id, &host_id),
+        };
+        let context = exporter_context(&host_id, &device_id, secret);
+        self.ask_to_pair(host, &request, EXPORTER_LABEL, &context)
+            .await
+    }
+
+    /// Ask `host` to pair through our relay account instead of a QR code
+    /// ([Account pairing], ADR-0067): the host must list this device on its
+    /// own relay account, and the person types the code this returns there.
+    ///
+    /// # Errors
+    /// A [`LinkError`]; `Refused(NotPaired)` when the host's account doesn't
+    /// list this device (or the host takes no account pairing).
+    pub async fn pair_by_account(
+        &self,
+        host: EndpointAddr,
+        name: &str,
+    ) -> Result<DevicePairing, LinkError> {
+        let context = account_exporter_context(host.id.as_bytes(), &self.id());
+        let request = PairFromDevice::AccountPairRequest {
+            device_name: name.to_string(),
+        };
+        self.ask_to_pair(host, &request, ACCOUNT_EXPORTER_LABEL, &context)
+            .await
+    }
+
+    /// Send `request` on a pairing connection to `host`, and once the host
+    /// accepted it, the code from this connection (exporter `label`,
+    /// `context`).
+    async fn ask_to_pair(
+        &self,
+        host: EndpointAddr,
+        request: &PairFromDevice,
+        label: &[u8],
+        context: &[u8],
+    ) -> Result<DevicePairing, LinkError> {
         let connection = self.dial(host, ALPN_PAIR).await?;
         let (send, recv) = connection.open_bi().await.map_err(|e| gone(&e))?;
         let mut writer = MessageWriter::new(send);
-        let device_id = self.id();
-        writer
-            .send(&PairFromDevice::PairRequest {
-                device_name: name.to_string(),
-                proof: pair_proof(secret, &device_id, &host_id),
-            })
-            .await?;
+        writer.send(request).await?;
         // No code before the host has accepted the proof: a phone that lost
         // the race to a leaked QR code says pairing failed instead.
         let mut reader = MessageReader::new(recv);
@@ -104,9 +139,8 @@ impl Device {
         let expires_at =
             std::time::Instant::now() + std::time::Duration::from_millis(expires_in_ms);
         let mut exported = [0_u8; EXPORTED_LEN];
-        let context = exporter_context(&host_id, &device_id, secret);
         connection
-            .export_keying_material(&mut exported, EXPORTER_LABEL, &context)
+            .export_keying_material(&mut exported, label, context)
             .map_err(|e| LinkError::Connect(format!("{e:?}")))?;
         Ok(DevicePairing {
             connection,

@@ -205,6 +205,15 @@ public final class KriyonNativeModule: Module {
       return pairing.offer()
     }
 
+    AsyncFunction("pairByAccount") { (hostId: String) -> String in
+      let pairing = try await rust { try await self.started().pairByAccount(hostId: hostId) }
+      self.lock.withLock {
+        self.pairing?.cancel()
+        self.pairing = pairing
+      }
+      return pairing.offer()
+    }
+
     AsyncFunction("finishPairing") { () -> Any in
       let pairing = self.lock.withLock { self.pairing }
       guard let pairing else {

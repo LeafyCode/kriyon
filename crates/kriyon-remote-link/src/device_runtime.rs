@@ -520,6 +520,41 @@ impl DeviceRuntime {
         })
     }
 
+    /// Pair with `host` through our relay, with no QR code ([Account
+    /// pairing], ADR-0067): it must be on this device's relay account, and
+    /// is reached through this device's own relay. The code to show comes
+    /// back with the rest of the pairing; the invite it carries holds the
+    /// host and the relay only (no secret: there was none).
+    ///
+    /// # Errors
+    /// No relay on this device, an unreachable host, or a refusal.
+    pub async fn start_account_pairing(
+        &self,
+        host: EndpointId,
+        device_name: &str,
+    ) -> Result<DevicePairingStart, String> {
+        let device = self.attached().await?;
+        let relay = device
+            .own_relay()
+            .ok_or("Turn our relay on to pair this way")?;
+        let invite = PairingInvite {
+            host_id: host,
+            addrs: Vec::new(),
+            relay_url: Some(relay.to_string()),
+            secret: [0; 32],
+        };
+        let addr = crate::invite::host_addr(&invite).map_err(|e| e.to_string())?;
+        let finish = device
+            .pair_by_account(addr, device_name)
+            .await
+            .map_err(|e| e.to_string())?;
+        Ok(DevicePairingStart {
+            code: finish.code().to_string(),
+            invite,
+            finish,
+        })
+    }
+
     /// Stay connected to `host` until told to stop or the host removes this
     /// device. Does nothing if already connected or connecting.
     ///

@@ -304,7 +304,7 @@ function ConsentDialog() {
 }
 
 /** The code field for the device that took the pairing. */
-function CodeEntry({
+export function CodeEntry({
   deviceName,
   expiresAtMs,
 }: {
@@ -465,7 +465,8 @@ function PairingGroup({ pairing }: { pairing: RemotePairing }) {
       </SettingGroup>
     );
   }
-  if (pairing.state === "codeWanted") {
+  // An account pairing is asked about in its own dialog (AccountPairHost).
+  if (pairing.state === "codeWanted" && !pairing.byAccount) {
     return (
       <SettingGroup label="Pair a device">
         <div style={pairingStyle}>

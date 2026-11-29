@@ -959,6 +959,34 @@ impl MobileDevice {
         }))
     }
 
+    /// Start pairing with computer `host_id` (64 hex) on this phone's relay
+    /// account, with no QR code ([Account pairing], ADR-0067): the person
+    /// types the code this shows on that computer. Needs our relay on.
+    ///
+    /// # Errors
+    /// An id that isn't one, no relay on, or a computer that can't be
+    /// reached or refused (not on this account, or not taking it).
+    pub async fn pair_by_account(&self, host_id: String) -> Result<Arc<Pairing>, MobileError> {
+        let host = parse_host_id(&host_id)?;
+        let device = Arc::clone(&self.shared.device);
+        let name = self.name.clone();
+        let start = self
+            .shared
+            .on_runtime(async move { device.start_account_pairing(host, &name).await })
+            .await?
+            .map_err(|reason| MobileError::Link { reason })?;
+        let left = i64::try_from(start.finish.time_left().as_millis()).unwrap_or(i64::MAX);
+        Ok(Arc::new(Pairing {
+            code: start.code,
+            role: start.finish.role(),
+            expires_at_ms: now_ms().saturating_add(left),
+            invite: start.invite,
+            finish: tokio::sync::Mutex::new(Some(start.finish)),
+            shared: Arc::clone(&self.shared),
+            cancelled: std::sync::atomic::AtomicBool::new(false),
+        }))
+    }
+
     /// Forget a paired computer: its link ends and it is removed from the
     /// store. It stays paired on the computer until removed there.
     ///

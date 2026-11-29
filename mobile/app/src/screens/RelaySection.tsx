@@ -96,6 +96,7 @@ export function RelaySection() {
                 Subscriptions are managed on your computer. Sign in with the
                 same account there.
               </Text>
+              <AccountComputers />
               <Button
                 kind="ghost"
                 label="Sign out"
@@ -253,6 +254,43 @@ export function RelayOffer() {
       </Text>
       <SignInChoices />
       {error ? <Text style={text.caption}>{error}</Text> : null}
+    </View>
+  );
+}
+
+/** Platforms a computer runs on: those can be paired with (phones can't). */
+const COMPUTERS = new Set(["macos", "windows", "linux"]);
+
+/** Computers on the relay account not paired here yet: pair one with no QR
+ * code; the person types the code on that computer (ADR-0067). */
+function AccountComputers() {
+  const { text } = useLook();
+  const account = useRelay((state) => state.account);
+  const paired = usePhone((state) => state.hosts);
+  const { pairByAccount } = usePhone.getState();
+  const unpaired = (account?.devices ?? []).filter(
+    (device) =>
+      COMPUTERS.has(device.platform) &&
+      !paired.some((host) => host.hostId === device.deviceKey)
+  );
+  if (unpaired.length === 0) {
+    return null;
+  }
+  return (
+    <View style={{ gap: 8 }}>
+      <Text style={text.caption}>
+        On your relay account, not paired with this phone yet:
+      </Text>
+      {unpaired.map((computer) => (
+        <Button
+          key={computer.deviceId}
+          kind="soft"
+          label={`Pair with ${computer.name}`}
+          onPress={() => {
+            pairByAccount(computer.deviceKey).catch(() => undefined);
+          }}
+        />
+      ))}
     </View>
   );
 }

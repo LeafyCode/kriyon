@@ -45,8 +45,10 @@ access. That has to stay true.
   lists for its own account right now, and only one at a time. It then shows "Jane's iPhone
   asks to pair" and the person types the [Pairing code] the phone shows, as in QR pairing.
   The code comes from the connection's keying material, so a device that isn't the person's
-  can't show the code their own phone shows. A request nobody answers ends after 10 minutes.
-  The person picks the role on the host, as today.
+  can't show the code their own phone shows. A request nobody answers ends when the pairing
+  does (5 minutes). It pairs as a Controller (the person's own device on their own account);
+  Settings changes the role after, as for any device. Kriyon comes to the front to ask, with
+  "Not mine" to turn it down.
 - **BisBig never pairs anything.** It lists the account's devices; Kriyon uses that only to
   let a device ask. Removing a device on BisBig still doesn't unpair it.
 
@@ -55,8 +57,11 @@ access. That has to stay true.
 - A phone far from its computer can ask to pair from anywhere; the pairing finishes the next
   time the person is at the computer, with no QR code.
 - The account can cause a pairing prompt on the host, never a pairing. A prompt from a device
-  the person doesn't know is answered by not typing a code (or Deny); the host offers
-  "Remove it from the relay account" beside it.
+  the person doesn't know is answered with "Not mine" (or by not typing a code). Removing it
+  from the relay account is done in the relay section, as for any device.
+- While signed in with the relay on, the host offers `kriyon/pair/1` all the time, not only
+  while a QR code is up. Each ask costs one `/status` call and counts toward the per-address
+  limit when refused; the pairing-connection cap (4) still holds.
 - `/device/approve` already accepts a Kriyon device-grant token (checked on BisBig staging,
   29 Nov 2026), so no contract change is needed for it. A host too old to know the ask
   refuses it as an unknown message, and the phone offers the browser.

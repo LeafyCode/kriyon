@@ -1788,6 +1788,8 @@ export type RemotePairing =
   | { state: "idle" }
   | { expiresAtMs: number; role: RemoteRole; state: "waiting" }
   | {
+      /** Asked through the relay account, with no QR code (ADR-0067). */
+      byAccount: boolean;
       deviceName: string;
       expiresAtMs: number;
       role: RemoteRole;

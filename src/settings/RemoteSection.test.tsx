@@ -199,6 +199,7 @@ test("a code the field refuses stays there to be fixed", async () => {
     ...on,
     pairing: {
       deviceName: "Test phone",
+      byAccount: false,
       expiresAtMs: Date.now() + 200_000,
       role: "viewer",
       state: "codeWanted",
@@ -245,6 +246,7 @@ test("the device that took the pairing is named as it named itself, and its code
     ...on,
     pairing: {
       deviceName: "Test phone",
+      byAccount: false,
       expiresAtMs: Date.now() + 200_000,
       role: "viewer",
       state: "codeWanted",

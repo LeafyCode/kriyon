@@ -6,7 +6,7 @@
 
 use std::sync::Arc;
 
-use crate::host::{Accepted, Host, PairAttempt, RemoteLink};
+use crate::host::{Accepted, AccountDevices, Host, PairAttempt, RemoteLink};
 use kriyon_remote::link_policy::CodeCheck;
 use kriyon_remote::message::{EndpointId, Role};
 use kriyon_remote::pairing::PairingInvite;
@@ -41,6 +41,9 @@ pub enum PairingStatus {
         role: Role,
         device_name: String,
         expires_at_ms: i64,
+        /// Asked for through the relay account ([Account pairing]): there
+        /// is no QR code on screen, so the app asks the person itself.
+        by_account: bool,
     },
     /// Five minutes passed: start again with a new QR code.
     Expired,
@@ -62,6 +65,9 @@ pub struct RemoteRuntime {
     running: Mutex<Option<Running>>,
     /// What serves paired devices' streams, set once at app start.
     serve: std::sync::Mutex<Option<Serve>>,
+    /// The relay account devices may ask to pair through, kept across
+    /// turning Remote access off and on.
+    account: Mutex<Option<Arc<dyn AccountDevices>>>,
 }
 
 struct Running {
@@ -117,6 +123,7 @@ impl RemoteRuntime {
         }
         let host = setup.host;
         host.start_accepting();
+        host.allow_account_pairing(self.account.lock().await.clone());
         let pairing = Arc::new(Mutex::new(Pairing::default()));
         let links = Arc::new(Mutex::new(Vec::new()));
         let serve = self.serve.lock().ok().and_then(|slot| slot.clone());
@@ -147,6 +154,16 @@ impl RemoteRuntime {
         running.links.lock().await.clear();
         running.pairing.lock().await.attempt = None;
         running.host.stop_accepting();
+    }
+
+    /// Let devices on `account` ask to pair through our relay ([Account
+    /// pairing], ADR-0067), or (none) only by QR code: the app passes its
+    /// relay account while signed in with the relay on.
+    pub async fn allow_account_pairing(&self, account: Option<Arc<dyn AccountDevices>>) {
+        *self.account.lock().await = account.clone();
+        if let Some(running) = self.running.lock().await.as_ref() {
+            running.host.allow_account_pairing(account);
+        }
     }
 
     pub async fn is_on(&self) -> bool {
@@ -213,6 +230,7 @@ impl RemoteRuntime {
                 role,
                 device_name: attempt.name().to_string(),
                 expires_at_ms,
+                by_account: attempt.by_account(),
             },
         }
     }
@@ -331,7 +349,14 @@ async fn accept_loop(
                         return;
                     };
                     let name = attempt.name().to_string();
-                    pairing.lock().await.attempt = Some(attempt);
+                    {
+                        let mut pairing = pairing.lock().await;
+                        // An account pairing has no QR code before it, so
+                        // its role comes with the attempt.
+                        pairing.role = Some(attempt.role());
+                        pairing.burned = false;
+                        pairing.attempt = Some(attempt);
+                    }
                     on_code_wanted(name);
                 });
             }
@@ -348,6 +373,7 @@ mod tests {
     use crate::host::PairedDevices;
     use crate::invite::host_addr;
     use crate::LinkConfig;
+    use kriyon_remote::message::RefuseReason;
     use std::net::SocketAddr;
 
     use super::*;
@@ -493,6 +519,119 @@ mod tests {
             assert_eq!(answer, Ok("Test Mac".to_string()));
             assert_eq!(store.role(&phone.id()), Some(Role::Controller));
             assert_eq!(rt.pairing_status().await, PairingStatus::Idle);
+        });
+    }
+
+    /// A relay account that lists `devices`.
+    struct Account(Vec<EndpointId>);
+
+    impl crate::host::AccountDevices for Account {
+        fn lists(
+            &self,
+            device: EndpointId,
+        ) -> std::pin::Pin<Box<dyn std::future::Future<Output = bool> + Send>> {
+            let listed = self.0.contains(&device);
+            Box::pin(async move { listed })
+        }
+    }
+
+    async fn phone(key: u8) -> Device {
+        Device::bind(&LinkConfig {
+            bind: loopback(),
+            ..LinkConfig::new([key; 32])
+        })
+        .await
+        .expect("binds")
+    }
+
+    async fn host_addr_of(rt: &RemoteRuntime) -> iroh::EndpointAddr {
+        let invite = rt.start_pairing(Role::Viewer).await.expect("on");
+        rt.stop_pairing().await;
+        host_addr(&invite).expect("addr")
+    }
+
+    #[test]
+    fn a_device_on_the_relay_account_pairs_without_a_qr_code_once_its_code_is_typed() {
+        run(async {
+            let rt = Arc::new(RemoteRuntime::default());
+            let store = Arc::new(Store::default());
+            let names = Arc::new(StdMutex::new(Vec::new()));
+            rt.turn_on(setup(&store, &names).await).await.expect("on");
+            let addr = host_addr_of(&rt).await;
+            let phone = phone(2).await;
+            rt.allow_account_pairing(Some(Arc::new(Account(vec![phone.id()]))))
+                .await;
+
+            let pairing = phone
+                .pair_by_account(addr, "Test phone")
+                .await
+                .expect("asked");
+            assert_eq!(pairing.role(), Role::Controller);
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+            while !matches!(
+                rt.pairing_status().await,
+                PairingStatus::CodeWanted { ref device_name, .. } if device_name == "Test phone"
+            ) {
+                assert!(std::time::Instant::now() < deadline, "no code asked for");
+                tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+            }
+            let code = pairing.code().to_string();
+            let store_for = Arc::clone(&store);
+            let rt_for = Arc::clone(&rt);
+            let (outcome, answer) = tokio::join!(
+                async move {
+                    rt_for
+                        .enter_code(&code, "Test Mac", |id, name, role| {
+                            store_for
+                                .0
+                                .lock()
+                                .expect("lock")
+                                .insert(id, (name.to_string(), role));
+                            true
+                        })
+                        .await
+                },
+                pairing.finish()
+            );
+            assert_eq!(
+                outcome,
+                Ok(CodeOutcome::Paired {
+                    device: phone.id(),
+                    name: "Test phone".into(),
+                    role: Role::Controller
+                })
+            );
+            assert_eq!(answer, Ok("Test Mac".to_string()));
+        });
+    }
+
+    #[test]
+    fn a_device_the_relay_account_doesnt_list_is_refused_and_nothing_is_asked() {
+        run(async {
+            let rt = Arc::new(RemoteRuntime::default());
+            let store = Arc::new(Store::default());
+            let names = Arc::new(StdMutex::new(Vec::new()));
+            rt.turn_on(setup(&store, &names).await).await.expect("on");
+            let addr = host_addr_of(&rt).await;
+            let stranger = phone(3).await;
+
+            // No account pairing at all: the pair protocol isn't even offered.
+            assert!(stranger
+                .pair_by_account(addr.clone(), "Stranger")
+                .await
+                .is_err());
+
+            rt.allow_account_pairing(Some(Arc::new(Account(vec![[9; 32]]))))
+                .await;
+            assert!(matches!(
+                stranger.pair_by_account(addr, "Stranger").await,
+                Err(crate::LinkError::Refused(RefuseReason::NotPaired))
+            ));
+            assert_eq!(rt.pairing_status().await, PairingStatus::Idle);
+            assert!(
+                names.lock().expect("lock").is_empty(),
+                "the person isn't asked"
+            );
         });
     }
 

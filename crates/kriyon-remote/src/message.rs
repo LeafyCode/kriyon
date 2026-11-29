@@ -563,6 +563,10 @@ pub enum PairFromDevice {
         device_name: String,
         proof: [u8; 32],
     },
+    /// [Account pairing] (ADR-0067): no QR code, so no proof. The host
+    /// accepts it only from a device its own relay account lists, and the
+    /// person still types the code this device shows.
+    AccountPairRequest { device_name: String },
 }
 
 /// Host to device on `kriyon/pair/1`.
@@ -1146,6 +1150,16 @@ mod tests {
             proof: [0; 32],
         };
         assert_eq!(tag(&request), 0);
+        // Appended: [Account pairing] (ADR-0067).
+        let by_account = PairFromDevice::AccountPairRequest {
+            device_name: "phone".into(),
+        };
+        assert_eq!(tag(&by_account), 1);
+        assert_eq!(
+            <PairFromDevice as crate::codec::Wire>::KNOWN_TAGS,
+            2,
+            "the codec knows it"
+        );
         let paired = PairToDevice::Paired {
             host_name: "mac".into(),
         };

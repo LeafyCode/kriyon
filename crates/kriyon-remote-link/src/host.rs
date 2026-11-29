@@ -12,7 +12,8 @@ use kriyon_remote::message::{
     EndpointId, FromDevice, PairFromDevice, PairToDevice, RefuseReason, Role, ToDevice,
 };
 use kriyon_remote::pairing::{
-    check_device_name, exporter_context, pairing_code, PairingSecret, EXPORTED_LEN, EXPORTER_LABEL,
+    account_exporter_context, check_device_name, exporter_context, pairing_code, PairingSecret,
+    ACCOUNT_EXPORTER_LABEL, EXPORTED_LEN, EXPORTER_LABEL,
 };
 use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
@@ -61,6 +62,16 @@ pub trait PairedDevices: Send + Sync + 'static {
     fn role(&self, device: &EndpointId) -> Option<Role>;
 }
 
+/// The devices on this host's [Relay account], for [Account pairing]
+/// (ADR-0067): whether the account lists `device` right now (a fresh look,
+/// never a copy kept from before).
+pub trait AccountDevices: Send + Sync + 'static {
+    fn lists(
+        &self,
+        device: EndpointId,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = bool> + Send>>;
+}
+
 /// The host's endpoint and its accept loop. The loop runs in the background
 /// from [`Host::bind`] until the host is dropped or closed; [`Host::accept`]
 /// hands out what it admitted.
@@ -78,6 +89,8 @@ struct Shared {
     id: EndpointId,
     paired: Arc<dyn PairedDevices>,
     pairing: Mutex<Option<PendingPairing>>,
+    /// The relay account a device may ask to pair through; none: only QR.
+    account: Mutex<Option<Arc<dyn AccountDevices>>>,
     unpaired: Mutex<RateLimit<IpAddr>>,
     /// Live remote connections by device. Also the lock that makes the
     /// role check and the registration one step, so [`Host::cut_off`] can't
@@ -130,6 +143,7 @@ impl Host {
             accepting: std::sync::atomic::AtomicBool::new(true),
             paired,
             pairing: Mutex::new(None),
+            account: Mutex::new(None),
             unpaired: Mutex::new(RateLimit::new(unpaired_per_minute, UNPAIRED_WINDOW)),
             live: Mutex::new(Vec::new()),
             handshakes: Arc::new(tokio::sync::Semaphore::new(MAX_HANDSHAKES)),
@@ -165,7 +179,15 @@ impl Host {
         self.shared
             .accepting
             .store(true, std::sync::atomic::Ordering::SeqCst);
-        self.shared.endpoint.set_alpns(vec![ALPN_REMOTE.to_vec()]);
+        self.shared.offer();
+    }
+
+    /// Let devices on `account` ask to pair through it ([Account pairing],
+    /// ADR-0067), or (none) only by QR code. The person still types each
+    /// one's code.
+    pub fn allow_account_pairing(&self, account: Option<Arc<dyn AccountDevices>>) {
+        *lock(&self.shared.account) = account;
+        self.shared.offer();
     }
 
     #[must_use]
@@ -197,9 +219,7 @@ impl Host {
             return;
         }
         *lock(&self.shared.pairing) = Some(PendingPairing::new(secret, role, Instant::now()));
-        self.shared
-            .endpoint
-            .set_alpns(vec![ALPN_REMOTE.to_vec(), ALPN_PAIR.to_vec()]);
+        self.shared.offer();
     }
 
     /// How long the pending pairing has left, by the host's own clock, or
@@ -364,7 +384,8 @@ fn admit(shared: &Arc<Shared>, connection: Connection, source: Option<IpAddr>) -
             let open = lock(&shared.pairing)
                 .as_ref()
                 .is_some_and(|pairing| pairing.open(Instant::now()));
-            if !open {
+            // An account pairing is asked for on its connection's request.
+            if !open && lock(&shared.account).is_none() {
                 return refuse(CloseCode::NoPairing);
             }
             // A crowd of pairing connections can't hold the host: past the
@@ -388,9 +409,22 @@ fn admit(shared: &Arc<Shared>, connection: Connection, source: Option<IpAddr>) -
 impl Shared {
     fn stop_pairing(&self) {
         *lock(&self.pairing) = None;
-        if self.accepting.load(std::sync::atomic::Ordering::SeqCst) {
-            self.endpoint.set_alpns(vec![ALPN_REMOTE.to_vec()]);
+        self.offer();
+    }
+
+    /// Offer what the host takes now: nothing while off; the remote
+    /// protocol; and pairing while a QR pairing is pending or devices on the
+    /// relay account may ask.
+    fn offer(&self) {
+        if !self.accepting.load(std::sync::atomic::Ordering::SeqCst) {
+            return;
         }
+        let pairing = lock(&self.pairing).is_some() || lock(&self.account).is_some();
+        let mut alpns = vec![ALPN_REMOTE.to_vec()];
+        if pairing {
+            alpns.push(ALPN_PAIR.to_vec());
+        }
+        self.endpoint.set_alpns(alpns);
     }
 
     /// A handshake or proof from `source` was refused: count it toward the
@@ -505,9 +539,17 @@ impl PairLink {
             return Err(LinkError::Connect("no pairing request in time".into()));
         };
         let (mut writer, request) = read?;
+        let by_account = matches!(
+            request,
+            Some(Decoded::Message(PairFromDevice::AccountPairRequest { .. }))
+        );
         let checked = match request {
             Some(Decoded::Message(PairFromDevice::PairRequest { device_name, proof })) => self
                 .check(&device_name, &proof)
+                .map(|taken| (device_name, taken)),
+            Some(Decoded::Message(PairFromDevice::AccountPairRequest { device_name })) => self
+                .check_account(&device_name)
+                .await
                 .map(|taken| (device_name, taken)),
             Some(Decoded::Unknown { .. }) => Err(RefuseReason::UnknownMessage),
             None => Err(RefuseReason::NotPaired),
@@ -534,11 +576,23 @@ impl PairLink {
             })
             .await?;
         let mut exported = [0_u8; EXPORTED_LEN];
-        let context = exporter_context(&self.shared.id, &self.device, &secret);
+        let (label, context) = if by_account {
+            (
+                ACCOUNT_EXPORTER_LABEL,
+                account_exporter_context(&self.shared.id, &self.device),
+            )
+        } else {
+            (
+                EXPORTER_LABEL,
+                exporter_context(&self.shared.id, &self.device, &secret),
+            )
+        };
         self.connection
-            .export_keying_material(&mut exported, EXPORTER_LABEL, &context)
+            .export_keying_material(&mut exported, label, &context)
             .map_err(|e| LinkError::Connect(format!("{e:?}")))?;
         Ok(PairAttempt {
+            role,
+            by_account,
             connection: self.connection,
             device: self.device,
             name,
@@ -548,6 +602,37 @@ impl PairLink {
             shared: self.shared,
             place: self.place,
         })
+    }
+
+    /// [Account pairing] (ADR-0067): a device with no QR code asks. Only
+    /// while the host lets its relay account ask, and only from a device the
+    /// account lists now; then a pairing made for this device alone takes the
+    /// place of any pending one, as a new QR code would. Returns its secret
+    /// (the host's own, never sent), role and time left. Refusals count
+    /// toward the source's limit.
+    async fn check_account(
+        &self,
+        name: &str,
+    ) -> Result<(PairingSecret, Role, Duration), RefuseReason> {
+        let account = lock(&self.shared.account).clone();
+        let listed = match (check_device_name(name), account) {
+            (Ok(()), Some(account)) => account.lists(self.device).await,
+            _ => false,
+        };
+        if !listed {
+            self.shared.note_refused(self.source);
+            return Err(RefuseReason::NotPaired);
+        }
+        // The person's own device on their own account: a Controller, as
+        // they can change in Settings after.
+        let role = Role::Controller;
+        let secret = crate::endpoint::generate_secret_key();
+        let now = Instant::now();
+        let pending = PendingPairing::taken(secret, role, self.device, now);
+        let left = pending.time_left(now);
+        *lock(&self.shared.pairing) = Some(pending);
+        self.shared.offer();
+        Ok((secret, role, left))
     }
 
     /// Check the name and proof; the first right proof takes the pairing.
@@ -583,6 +668,10 @@ pub struct PairAttempt {
     connection: Connection,
     device: EndpointId,
     name: String,
+    /// The role it is offered.
+    role: Role,
+    /// Asked for through the relay account, not by QR code.
+    by_account: bool,
     /// The pairing this attempt took, to tell it from a newer one.
     secret: PairingSecret,
     code: String,
@@ -600,6 +689,19 @@ impl PairAttempt {
     #[must_use]
     pub fn name(&self) -> &str {
         &self.name
+    }
+
+    /// The role it is offered.
+    #[must_use]
+    pub fn role(&self) -> Role {
+        self.role
+    }
+
+    /// Whether it asked through the relay account ([Account pairing]), not
+    /// by QR code.
+    #[must_use]
+    pub fn by_account(&self) -> bool {
+        self.by_account
     }
 
     /// The person typed `entered`. On the right code, `store` saves the

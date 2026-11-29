@@ -141,6 +141,11 @@ interface PhoneStore {
    */
   openReadable: (hostId: string, sessionId: string) => Promise<void>;
   pair: (inviteText: string) => Promise<void>;
+  /**
+   * Pair with a computer on this phone's relay account, no QR code
+   * (ADR-0067): the code shows on the pairing screen, as for a QR code.
+   */
+  pairByAccount: (hostId: string) => Promise<void>;
   pairing: Pairing;
   /** Where phone alerts stand; `null` until asked. */
   push: PushStatus | null;
@@ -392,6 +397,19 @@ export const usePhone = create<PhoneStore>((set, get) => ({
     set({ pairing: { phase: "working" } });
     try {
       set({ pairing: codeStep(await KriyonNative.pair(text)) });
+      const host = await KriyonNative.finishPairing();
+      set({
+        hosts: await KriyonNative.hosts(),
+        pairing: { name: host.name, phase: "paired" },
+      });
+    } catch (error) {
+      set({ pairing: { phase: "failed", reason: wordsOf(error) } });
+    }
+  },
+  pairByAccount: async (hostId) => {
+    set({ pairing: { phase: "working" }, screen: { kind: "pair" } });
+    try {
+      set({ pairing: codeStep(await KriyonNative.pairByAccount(hostId)) });
       const host = await KriyonNative.finishPairing();
       set({
         hosts: await KriyonNative.hosts(),

@@ -125,6 +125,15 @@ class KriyonNativeModule : Module() {
       next.offer()
     }
 
+    AsyncFunction("pairByAccount") Coroutine { hostId: String ->
+      val next = rust { started().pairByAccount(hostId) }
+      synchronized(lock) {
+        pairing?.cancel()
+        pairing = next
+      }
+      next.offer()
+    }
+
     AsyncFunction("finishPairing") Coroutine { ->
       val current = synchronized(lock) { pairing }
         ?: throw CodedException("NoPairing", "no pairing is in progress", null)

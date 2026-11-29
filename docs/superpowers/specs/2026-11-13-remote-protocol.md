@@ -151,6 +151,16 @@ calls while Remote access is off.
    and sends `Paired`. The device stores the host only after `Paired`. The
    device never sends a role. The host shows the name as "named by the device".
 
+**Account pairing** ([ADR-0067](../../adr/0067-relay-account-helps-pairing.md)). While the
+host is signed in to our relay with it on, it also offers `kriyon/pair/1` with no pairing
+pending. A device on the same relay account dials it through the relay and sends
+`AccountPairRequest { device_name }` (no proof: there is no QR code). The host asks its relay
+account (`/status`, fresh) whether it lists the device's key; if not, `Refused { NotPaired }`,
+counted like a wrong proof. If it does, a pairing made for that device alone replaces any
+pending one (role Controller), the host answers `ProofAccepted`, and steps 3 to 5 follow as
+above, except the code's exporter label is `EXPERIMENTAL kriyon account pairing v1` and its
+context `host_id || device_id`. The person still types the device's code on the host.
+
 **Removing a device or changing it to Viewer**, in this order: drop it from
 the `authorize` state; release its [Typing control] and bump the epoch on every
 session it held; close its connection; delete its sealed push token and its

@@ -48,6 +48,8 @@ export interface RelayAccount {
   deviceLimit: number;
   devices: {
     deviceId: string;
+    /** Its endpoint id (64 hex). */
+    deviceKey: string;
     name: string;
     platform: string;
     thisPhone: boolean;
@@ -137,6 +139,11 @@ interface KriyonNativeModule {
    * (`viewer` or `controller`) and until when (Unix ms) it waits.
    */
   pair: (inviteText: string) => Promise<string>;
+  /**
+   * Starts pairing with a computer on this phone's relay account, no QR
+   * code (ADR-0067); resolves to the code step as `pair` does.
+   */
+  pairByAccount: (hostId: string) => Promise<string>;
   /** Our relay as it stands. */
   relay: () => Promise<PhoneRelay>;
   /** The relay account's subscription and devices: status only. */

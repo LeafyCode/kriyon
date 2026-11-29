@@ -54,7 +54,7 @@ impl Wire for ToDevice {
 }
 
 impl Wire for PairFromDevice {
-    const KNOWN_TAGS: u32 = 1;
+    const KNOWN_TAGS: u32 = 2;
     const MAX_LEN: usize = 4 * KIB;
     fn max_len(_tag: u32) -> usize {
         Self::MAX_LEN
