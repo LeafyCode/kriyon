@@ -20,7 +20,10 @@ Part of the Kriyon glossary. The index and the naming rule are in [`CONTEXT.md`]
   _Avoid_: node id, identity.
 - **Pairing** — adding a [Remote device] to a [Host] in person: an expiring QR code on the host,
   then the device's [Pairing code] typed into the host. The only way a device is ever trusted; an
-  account can't do it. _Avoid_: linking, login.
+  account can't do it (it can only ask: [Account pairing]). _Avoid_: linking, login.
+- **Account pairing** — [Pairing] asked for through our relay by a device signed in to the same
+  [Relay account] as the [Host], instead of by QR code. The host still confirms it with the
+  device's [Pairing code] (ADR-0067). _Avoid_: auto-pairing, account trust.
 - **Pairing code** — the 6-digit code the [Remote device] shows during [Pairing] and the person
   types into the [Host]. Derived from the encrypted connection, so a device that connected with
   a leaked QR code shows a code the person never sees on their own device.
@@ -90,6 +93,10 @@ Part of the Kriyon glossary. The index and the naming rule are in [`CONTEXT.md`]
   approves there. The app never sees a password. Its access token is kept in the keychain (on
   Linux, the keyring).
   _Avoid_: login, account link.
+- **Shared sign-in** — a [Paired device]'s [Device sign-in] approved by its [Host] instead of in
+  the device's browser: the device sends its user code over the [Remote link] and the host, with
+  the person's yes, approves it with its own token (ADR-0067). _Avoid_: token sharing (no token
+  leaves either device).
 - **Sealed push token** — a phone's push token locked to the push sender's public key, one copy
   per [Host], with an expiry. Only the push sender can open it, in memory, for one alert. No
   server keeps it. _Avoid_: encrypted token, push id.
