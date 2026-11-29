@@ -102,9 +102,13 @@ impl RelayAction {
         match (reason, error) {
             (Some(reason), _) => Some(Self::from_reason(Some(reason))),
             // iroh's error text isn't stable; this only picks the message.
-            // iroh-relay's own words for an HTTP status on the relay
-            // connection's upgrade.
-            (None, Some(error)) if error.contains("Unexpected status during upgrade: 401") => {
+            // The words for an HTTP status on the relay connection's upgrade:
+            // iroh-relay's own, and tokio-websockets' (what a real relay
+            // gives iroh 1.4.1).
+            (None, Some(error))
+                if error.contains("Unexpected status during upgrade: 401")
+                    || error.contains("got status code 401") =>
+            {
                 Some(Self::Report)
             }
             _ => None,
@@ -412,6 +416,15 @@ mod tests {
             RelayAction::from_status(
                 None,
                 Some("dial: Unexpected status during upgrade: 401 Unauthorized")
+            ),
+            Some(RelayAction::Report)
+        );
+        // The same refusal over the websocket upgrade, as iroh 1.4.1 words it
+        // against a real relay.
+        assert_eq!(
+            RelayAction::from_status(
+                None,
+                Some("Failed to connect to relay server: unable to connect: expected HTTP 101 Switching Protocols, got status code 401: expected HTTP 101 Switching Protocols, got status code 401")
             ),
             Some(RelayAction::Report)
         );
