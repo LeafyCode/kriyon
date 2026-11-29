@@ -126,6 +126,30 @@ struct TokenReply {
     error: Option<String>,
 }
 
+/// The API's HTTP client: checked against the system's roots, or (`embedded`)
+/// only the Mozilla roots iroh also trusts for the relay, for a platform
+/// whose own verifier can't be used (Android).
+///
+/// # Errors
+/// When the client can't be made.
+fn http_client(embedded: bool) -> Result<reqwest::Client, String> {
+    // reqwest's rustls has no crypto provider of its own; ring is the one
+    // already in the app (iroh's). Installed once; a second install is
+    // refused, which is fine.
+    let _ = rustls::crypto::ring::default_provider().install_default();
+    let builder = reqwest::Client::builder().timeout(std::time::Duration::from_secs(20));
+    let builder = if embedded {
+        let roots = webpki_root_certs::TLS_SERVER_ROOT_CERTS
+            .iter()
+            .map(|der| reqwest::Certificate::from_der(der).map_err(|e| e.to_string()))
+            .collect::<Result<Vec<_>, _>>()?;
+        builder.tls_certs_only(roots)
+    } else {
+        builder
+    };
+    builder.build().map_err(|e| e.to_string())
+}
+
 fn unreachable(e: impl std::fmt::Display) -> ApiError {
     ApiError::Unreachable(e.to_string())
 }
@@ -137,14 +161,10 @@ impl RelayApi {
     /// # Errors
     /// When the HTTP client can't be made.
     pub fn new(base: &str, client_id: &'static str) -> Result<Self, String> {
-        // reqwest's rustls has no crypto provider of its own; ring is the
-        // one already in the app (iroh's). Installed once; a second install
-        // is refused, which is fine.
-        let _ = rustls::crypto::ring::default_provider().install_default();
-        let http = reqwest::Client::builder()
-            .timeout(std::time::Duration::from_secs(20))
-            .build()
-            .map_err(|e| e.to_string())?;
+        // On Android the platform verifier fails without a JNI handle
+        // ("Expect rustls-platform-verifier to be initialized"), so the
+        // built-in roots are used there; elsewhere the system's.
+        let http = http_client(cfg!(target_os = "android"))?;
         Ok(Self {
             base: base.trim_end_matches('/').to_string(),
             client_id,
@@ -466,6 +486,15 @@ mod tests {
             .body
             .contains("urn:ietf:params:oauth:grant-type:device_code"));
         assert!(seen[1].body.contains(r#""device_code":"dc""#));
+    }
+
+    #[test]
+    fn the_built_in_roots_make_a_client_as_on_android() {
+        assert!(
+            webpki_root_certs::TLS_SERVER_ROOT_CERTS.len() > 100,
+            "the whole Mozilla set"
+        );
+        super::http_client(true).expect("a client with them alone");
     }
 
     #[test]

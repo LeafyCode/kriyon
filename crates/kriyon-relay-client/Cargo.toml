@@ -20,6 +20,10 @@ reqwest = { version = "0.13", default-features = false, features = ["json", "rus
 rustls = { version = "0.23", default-features = false, features = ["ring", "std"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+# Android: rustls's platform verifier needs a JNI handle the app never gives
+# it, so the API is checked against the same Mozilla roots iroh embeds for the
+# relay. Already in the tree (through iroh).
+webpki-root-certs = "1"
 tokio = { version = "1", default-features = false, features = ["macros", "sync", "time"] }
 
 [dev-dependencies]
