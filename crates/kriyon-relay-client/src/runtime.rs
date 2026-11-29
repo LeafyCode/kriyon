@@ -420,17 +420,16 @@ impl RelayRuntime {
     }
 
     /// Keep `token` and end `device_code`'s sign-in, both under the state's
-    /// lock, if that sign-in is still the one in progress: `None` when it
-    /// was cancelled or replaced meanwhile, and nothing is kept. Else
-    /// whether the relay is on.
-    async fn keep_token(&self, device_code: &str, token: String) -> Option<bool> {
+    /// lock, if that sign-in is still the one in progress: `false` when it
+    /// was cancelled or replaced meanwhile, and nothing is kept.
+    async fn keep_token(&self, device_code: &str, token: String) -> bool {
         let mut state = self.state.lock().await;
         if state
             .sign_in
             .as_ref()
             .is_none_or(|flow| flow.device_code != device_code)
         {
-            return None;
+            return false;
         }
         state.sign_in = None;
         state.problem = None;
@@ -439,18 +438,18 @@ impl RelayRuntime {
         }
         let saved = state.saved.get_or_insert_with(Saved::default);
         saved.token = Some(token);
-        let on = saved.on;
         let kept = serde_json::to_vec(&*saved)
             .map_err(|e| e.to_string())
             .and_then(|bytes| self.vault.write(&bytes));
         if let Err(e) = kept {
             eprintln!("kriyon: can't keep the relay sign-in in the keychain: {e}");
         }
-        Some(on)
+        true
     }
 
     /// Ask until the sign-in `device_code` (from [`Self::start_sign_in`]) is
-    /// approved, refused, runs out or is replaced; then, if the relay is on, fetch this device's pass.
+    /// approved, refused, runs out or is replaced; then register this device,
+    /// fetch its pass and turn the relay on.
     /// Returns whether it signed in.
     pub async fn wait_for_sign_in(&self, device: &ThisDevice, device_code: &str) -> bool {
         let flow = self.state.lock().await.sign_in.clone();
@@ -479,12 +478,14 @@ impl RelayRuntime {
                     // Kept only if this sign-in is still the one in
                     // progress: one cancelled (or signed out of) while the
                     // token was on its way keeps nothing.
-                    let Some(on) = self.keep_token(code, token).await else {
+                    if !self.keep_token(code, token).await {
                         return false;
-                    };
-                    if on {
-                        // Its problem, if any, is shown; signed in either way.
-                        let _ = self.fetch_pass(device, true).await;
+                    }
+                    // Signing in is setting the relay up (ADR-0067): register,
+                    // fetch the pass and turn it on. Without a subscription it
+                    // stays off and the problem says why; signed in either way.
+                    if self.fetch_pass(device, true).await.is_ok() {
+                        self.with_saved(|saved| saved.on = true).await;
                     }
                     return true;
                 }
@@ -959,6 +960,58 @@ mod tests {
             .find(|s| s.line == "POST /api/v1/kriyon-relay/devices")
             .expect("registered");
         assert_eq!(register.authorization.as_deref(), Some("Bearer tok"));
+    }
+
+    /// A fake API whose sign-in is approved at once, and whose pass call
+    /// answers `passes`.
+    fn approving_api(passes: (u16, String)) -> String {
+        let (base, _) = fake_api(move |line, _| {
+            match line {
+            "POST /api/v1/admin/auth/device/code" => (
+                200,
+                r#"{"device_code":"dc","user_code":"X","verification_uri":"u","verification_uri_complete":"u","expires_in":600,"interval":0}"#.into(),
+            ),
+            "POST /api/v1/admin/auth/device/token" => (200, r#"{"access_token":"tok"}"#.into()),
+            "POST /api/v1/kriyon-relay/devices" => (200, DEVICE_REPLY.into()),
+            "POST /api/v1/kriyon-relay/passes" => passes.clone(),
+            _ => (404, "{}".into()),
+        }
+        });
+        base
+    }
+
+    #[test]
+    fn signing_in_turns_the_relay_on() {
+        let base = approving_api((200, pass_reply("2026-11-15T00:00:00.000Z")));
+        let relay =
+            RelayRuntime::new(Some(setup(&base)), Box::new(Memory::default())).polling_fast();
+        run(async {
+            let view = relay.start_sign_in().await.expect("started");
+            assert!(relay.wait_for_sign_in(&device(), view.device_code()).await);
+            let view = relay.view().await;
+            assert!(view.signed_in && view.on, "one step: signed in and on");
+            assert!(relay.access().await.is_some(), "with a pass");
+        });
+    }
+
+    #[test]
+    fn signing_in_without_a_subscription_leaves_the_relay_off_and_says_why() {
+        let base = approving_api((
+            402,
+            r#"{"error":{"code":"RELAY_NO_SUBSCRIPTION","message":"x","details":null}}"#.into(),
+        ));
+        let relay =
+            RelayRuntime::new(Some(setup(&base)), Box::new(Memory::default())).polling_fast();
+        run(async {
+            let view = relay.start_sign_in().await.expect("started");
+            assert!(relay.wait_for_sign_in(&device(), view.device_code()).await);
+            let view = relay.view().await;
+            assert!(view.signed_in && !view.on);
+            assert_eq!(
+                view.problem.as_deref(),
+                Some("Our relay needs a subscription")
+            );
+        });
     }
 
     #[test]

@@ -7,7 +7,10 @@
 import { type CSSProperties, useEffect, useState } from "react";
 import { onRelayChanged, type RelayDevice } from "../ipc/bridge.ts";
 import {
+  paid,
+  RECHECK_EVERY_MS,
   SAME_ACCOUNT_NOTE,
+  SIGN_IN_EXPIRED,
   subscribeLabel,
   subscriptionLine,
   useRelay,
@@ -15,6 +18,7 @@ import {
 import { button } from "../theme/recipes.ts";
 import { tokens } from "../theme/tokens.ts";
 import { ConfirmDialog } from "../ui/ConfirmDialog.tsx";
+import { copyText } from "../ui/copyText.ts";
 import { Switch } from "../ui/Switch.tsx";
 import {
   errorTextStyle,
@@ -48,16 +52,18 @@ const monoStyle: CSSProperties = {
   fontFamily: tokens.font.mono,
 };
 
-/** Signed out: the device sign-in, or the code while it waits. */
+/** Signed out: one action sets the relay up (sign in, register, turn on),
+ * or the code while the browser waits for the person. */
 function SignInBlock() {
   const signIn = useRelay((state) => state.view?.signIn ?? null);
-  const { cancelSignIn, signIn: start } = useRelay.getState();
+  const expired = useRelay((state) => state.view?.problem === SIGN_IN_EXPIRED);
+  const { cancelSignIn, openSignInPage, signIn: start } = useRelay.getState();
   if (signIn) {
     return (
       <div style={blockStyle}>
         <span style={rowHintStyle}>
           Your browser opened the sign-in page. Check it shows this code, then
-          approve:
+          approve. Kriyon turns the relay on when you're done.
         </span>
         <span style={userCodeStyle}>{signIn.userCode}</span>
         <span style={rowHintStyle}>
@@ -68,10 +74,28 @@ function SignInBlock() {
         <div style={actionsStyle}>
           <button
             className="kr-hover-surface"
+            onClick={() => copyText(signIn.userCode, "code")}
+            style={button("secondary")}
+            type="button"
+          >
+            Copy code
+          </button>
+          <button
+            className="kr-hover-surface"
+            onClick={() => {
+              openSignInPage().catch(() => undefined);
+            }}
+            style={button("secondary")}
+            type="button"
+          >
+            Open the page again
+          </button>
+          <button
+            className="kr-hover-surface"
             onClick={() => {
               cancelSignIn().catch(() => undefined);
             }}
-            style={button("secondary")}
+            style={button("ghost")}
             type="button"
           >
             Cancel
@@ -84,7 +108,8 @@ function SignInBlock() {
     <div style={blockStyle}>
       <span style={rowHintStyle}>
         When no direct path works, devices can reach this computer through our
-        relay. It needs a subscription.
+        relay. It needs a subscription. Sign in to BisBig in your browser (or
+        make an account there); Kriyon does the rest.
       </span>
       <span style={rowHintStyle}>{SAME_ACCOUNT_NOTE}</span>
       <div style={actionsStyle}>
@@ -96,11 +121,42 @@ function SignInBlock() {
           style={button("primary")}
           type="button"
         >
-          Sign in
+          {expired ? "Get a new code" : "Set up our relay"}
         </button>
       </div>
     </div>
   );
+}
+
+/** Back from the website: check the account on focus, and every
+ * [`RECHECK_EVERY_MS`] while the person was sent to subscribe. */
+function useRecheckAfterSubscribing() {
+  const watchUntil = useRelay((state) => state.watchUntil);
+  useEffect(() => {
+    const recheck = () => {
+      useRelay
+        .getState()
+        .recheck()
+        .catch(() => undefined);
+    };
+    window.addEventListener("focus", recheck);
+    const timer =
+      watchUntil === null
+        ? null
+        : setInterval(() => {
+            if (Date.now() > watchUntil) {
+              useRelay.setState({ watchUntil: null });
+              return;
+            }
+            recheck();
+          }, RECHECK_EVERY_MS);
+    return () => {
+      window.removeEventListener("focus", recheck);
+      if (timer !== null) {
+        clearInterval(timer);
+      }
+    };
+  }, [watchUntil]);
 }
 
 /** The relay account's devices, this computer marked. */
@@ -158,8 +214,31 @@ function RelayDevices() {
 function SignedInBlock({ on }: { on: boolean }) {
   const account = useRelay((state) => state.account);
   const { openSubscriptions, setOn, signOut } = useRelay.getState();
+  useRecheckAfterSubscribing();
+  // Signed in but not paid: subscribing is the one thing left to do.
+  const unpaid = account !== null && !on && !paid(account);
   return (
     <>
+      {unpaid ? (
+        <div style={blockStyle}>
+          <span style={rowHintStyle}>{subscriptionLine(account)}</span>
+          <span style={rowHintStyle}>
+            Kriyon turns the relay on as soon as your subscription starts.
+          </span>
+          <div style={actionsStyle}>
+            <button
+              className="kr-hover-accent"
+              onClick={() => {
+                openSubscriptions().catch(() => undefined);
+              }}
+              style={button("primary")}
+              type="button"
+            >
+              {subscribeLabel(account)}
+            </button>
+          </div>
+        </div>
+      ) : null}
       <SettingRow
         control={
           <Switch
@@ -180,16 +259,18 @@ function SignedInBlock({ on }: { on: boolean }) {
       <SettingRow
         control={
           <div style={actionsStyle}>
-            <button
-              className="kr-hover-surface"
-              onClick={() => {
-                openSubscriptions().catch(() => undefined);
-              }}
-              style={button("secondary", "sm")}
-              type="button"
-            >
-              {subscribeLabel(account)}
-            </button>
+            {unpaid ? null : (
+              <button
+                className="kr-hover-surface"
+                onClick={() => {
+                  openSubscriptions().catch(() => undefined);
+                }}
+                style={button("secondary", "sm")}
+                type="button"
+              >
+                {subscribeLabel(account)}
+              </button>
+            )}
             <button
               className="kr-hover-surface"
               onClick={() => {

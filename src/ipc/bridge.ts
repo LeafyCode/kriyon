@@ -2030,6 +2030,11 @@ export function relayThisDevice(): Promise<{ deviceKey: string }> {
   return invoke("relay_this_device");
 }
 
+/** Open the sign-in in progress's page again (Rust holds its address). */
+export function relayOpenSignInPage(): Promise<void> {
+  return invoke("relay_open_sign_in_page");
+}
+
 /** Open the website's subscriptions page in the browser. */
 export function relayOpenSubscriptions(): Promise<void> {
   return invoke("relay_open_subscriptions");

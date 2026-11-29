@@ -4,6 +4,7 @@ import {
   type RelayView,
   relayAccount,
   relayCancelSignIn,
+  relayOpenSignInPage,
   relayOpenSubscriptions,
   relayRemoveDevice,
   relaySetEnabled,
@@ -29,8 +30,14 @@ interface RelayStore {
   error: string | null;
   /** Read the relay, and the account when signed in. */
   load: () => Promise<void>;
-  /** Open the website's subscriptions page. */
+  /** Open the sign-in in progress's page again. */
+  openSignInPage: () => Promise<void>;
+  /** Open the website's subscriptions page; until `watchUntil`, the
+   * relay turns on by itself once the subscription starts. */
   openSubscriptions: () => Promise<void>;
+  /** Signed in, off, not paid: read the account again, and turn the relay
+   * on if it is paid now (back from the website). */
+  recheck: () => Promise<void>;
   removeDevice: (deviceId: string) => Promise<void>;
   setOn: (on: boolean) => Promise<void>;
   /** Start a device sign-in; Rust opens the page and tells when it ends. */
@@ -39,9 +46,16 @@ interface RelayStore {
   /** This computer's device key, to mark it in the account's devices. */
   thisDeviceKey: string | null;
   view: RelayView | null;
+  /** Until when (ms) to keep rechecking after the person went to subscribe. */
+  watchUntil: number | null;
 }
 
-export const useRelay = create<RelayStore>((set) => {
+/** How long after "Subscribe" the relay keeps checking for the payment. */
+export const WATCH_SUBSCRIBE_MS = 10 * 60 * 1000;
+/** How often it checks meanwhile. */
+export const RECHECK_EVERY_MS = 15 * 1000;
+
+export const useRelay = create<RelayStore>((set, get) => {
   /** Run `step`, keeping its failure as the store's error. */
   async function attempt(step: () => Promise<void>): Promise<void> {
     try {
@@ -77,7 +91,27 @@ export const useRelay = create<RelayStore>((set) => {
           await readAccount();
         }
       }),
-    openSubscriptions: () => attempt(() => relayOpenSubscriptions()),
+    openSignInPage: () => attempt(() => relayOpenSignInPage()),
+    openSubscriptions: () =>
+      attempt(async () => {
+        await relayOpenSubscriptions();
+        set({ watchUntil: Date.now() + WATCH_SUBSCRIBE_MS });
+      }),
+    recheck: async () => {
+      const { account, view } = get();
+      if (!(view?.signedIn && !view.on) || (account && paid(account))) {
+        return;
+      }
+      await attempt(async () => {
+        const fresh = await relayAccount();
+        set({ account: fresh });
+        if (!paid(fresh)) {
+          return;
+        }
+        set({ watchUntil: null, view: await relaySetEnabled(true) });
+        await readAccount();
+      });
+    },
     removeDevice: (deviceId) =>
       attempt(async () => {
         await relayRemoveDevice(deviceId);
@@ -103,8 +137,18 @@ export const useRelay = create<RelayStore>((set) => {
       }),
     thisDeviceKey: null,
     view: null,
+    watchUntil: null,
   };
 });
+
+/** Whether the account's subscription gives passes now. */
+export function paid(account: RelayAccount): boolean {
+  const state = account.subscription?.state;
+  return (
+    !account.blocked &&
+    (state === "active" || state === "past_due" || state === "canceled")
+  );
+}
 
 /** Said on the consent screen while our relay is on. */
 export const RELAY_CONSENT_LINE =
@@ -122,6 +166,9 @@ export function consentLines(
     ...(firewallAsks ? [FIREWALL_CONSENT_LINE] : []),
   ];
 }
+
+/** Rust's words for a sign-in code that ran out (`RelayProblem::SignInExpired`). */
+export const SIGN_IN_EXPIRED = "The sign-in code ran out. Start again";
 
 /** Both computers need the same account, or the relay can't join them. */
 export const SAME_ACCOUNT_NOTE =

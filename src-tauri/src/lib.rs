@@ -605,6 +605,7 @@ pub fn run() {
             relay_cmd::relay_account,
             relay_cmd::relay_remove_device,
             relay_cmd::relay_this_device,
+            relay_cmd::relay_open_sign_in_page,
             relay_cmd::relay_open_subscriptions,
             remote_cmd::remote_status,
             remote_cmd::remote_set_enabled,

@@ -151,7 +151,9 @@ pub async fn relay_view(relay: tauri::State<'_, RelayRuntime>) -> Result<RelayVi
 }
 
 /// Start a [Device sign-in]: shows the code, opens the sign-in page, and
-/// waits for approval in the background (`relay-changed` when it ends).
+/// waits for approval in the background (`relay-changed` when it ends). Once
+/// approved, the relay is set up and on (ADR-0067) and Kriyon comes to the
+/// front.
 ///
 /// # Errors
 /// Without a relay, or when the API refuses or can't be reached.
@@ -159,12 +161,8 @@ pub async fn relay_view(relay: tauri::State<'_, RelayRuntime>) -> Result<RelayVi
 pub async fn relay_sign_in(app: tauri::AppHandle) -> Result<SignInView, String> {
     let device = this_device(&app)?;
     let view = app.state::<RelayRuntime>().start_sign_in().await?;
-    // Only a web page: the address came from the API.
-    let page = &view.verification_uri_complete;
-    if page.starts_with("https://") {
-        if let Err(e) = app.opener().open_url(page, None::<&str>) {
-            eprintln!("kriyon: can't open the sign-in page: {e}");
-        }
+    if let Err(e) = open_sign_in_page(&app, &view) {
+        eprintln!("kriyon: {e}");
     }
     let waiter = app.clone();
     let code = view.device_code().to_string();
@@ -174,11 +172,38 @@ pub async fn relay_sign_in(app: tauri::AppHandle) -> Result<SignInView, String> 
             .wait_for_sign_in(&device, &code)
             .await
         {
+            // The person approved in the browser: back to Kriyon, where
+            // the relay now shows as set up.
+            crate::window_cmd::reveal_main_and_hide_tray(&waiter);
             apply_now(&waiter).await;
         }
         changed(&waiter);
     });
     Ok(view)
+}
+
+/// Open `view`'s sign-in page, its code filled in. Only a web page: the
+/// address came from the API.
+fn open_sign_in_page(app: &tauri::AppHandle, view: &SignInView) -> Result<(), String> {
+    let page = &view.verification_uri_complete;
+    if !page.starts_with("https://") {
+        return Err("the sign-in page isn't https: not opened".into());
+    }
+    app.opener()
+        .open_url(page, None::<&str>)
+        .map_err(|e| format!("can't open the sign-in page: {e}"))
+}
+
+/// Open the sign-in page of the sign-in in progress again (the person closed
+/// the tab). The page is the one Rust holds; nothing comes from the webview.
+///
+/// # Errors
+/// No sign-in in progress, or the browser can't be opened.
+#[tauri::command]
+pub async fn relay_open_sign_in_page(app: tauri::AppHandle) -> Result<(), String> {
+    let view = app.state::<RelayRuntime>().view().await;
+    let sign_in = view.sign_in.ok_or("No sign-in in progress")?;
+    open_sign_in_page(&app, &sign_in)
 }
 
 /// Stop the sign-in in progress.

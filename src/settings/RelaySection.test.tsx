@@ -4,6 +4,7 @@ import {
   type RelayAccount,
   type RelayView,
   relayAccount,
+  relayOpenSignInPage,
   relayOpenSubscriptions,
   relayRemoveDevice,
   relaySetEnabled,
@@ -12,13 +13,17 @@ import {
   relayView,
 } from "../ipc/bridge.ts";
 import { SAME_ACCOUNT_NOTE, useRelay } from "../state/relay.ts";
+import { copyText } from "../ui/copyText.ts";
 import { RelaySection } from "./RelaySection.tsx";
+
+vi.mock("../ui/copyText.ts", () => ({ copyText: vi.fn() }));
 
 vi.mock("../ipc/bridge.ts", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../ipc/bridge.ts")>()),
   onRelayChanged: vi.fn(() => Promise.resolve(() => undefined)),
   relayAccount: vi.fn(),
   relayCancelSignIn: vi.fn(),
+  relayOpenSignInPage: vi.fn(),
   relayOpenSubscriptions: vi.fn(),
   relayRemoveDevice: vi.fn(),
   relaySetEnabled: vi.fn(),
@@ -99,9 +104,53 @@ test("signed out, it offers the device sign-in and says the same-account rule", 
       },
     })
   );
-  fireEvent.click(screen.getByRole("button", { name: "Sign in" }));
+  fireEvent.click(screen.getByRole("button", { name: "Set up our relay" }));
   expect(await screen.findByText("ABCD1234")).toBeInTheDocument();
   expect(screen.getByText("https://web.test/device")).toBeInTheDocument();
+
+  // The code can be copied, and the page opened again.
+  fireEvent.click(screen.getByRole("button", { name: "Copy code" }));
+  expect(copyText).toHaveBeenCalledWith("ABCD1234", "code");
+  fireEvent.click(screen.getByRole("button", { name: "Open the page again" }));
+  await waitFor(() => expect(relayOpenSignInPage).toHaveBeenCalled());
+});
+
+test("a code that ran out offers a new one", async () => {
+  vi.mocked(relayView).mockResolvedValue(
+    view({ problem: "The sign-in code ran out. Start again" })
+  );
+  vi.mocked(relaySignIn).mockResolvedValue({
+    userCode: "NEWCODE1",
+    verificationUri: "https://web.test/device",
+    verificationUriComplete: "https://web.test/device?code=NEWCODE1",
+  });
+  render(<RelaySection />);
+  fireEvent.click(
+    await screen.findByRole("button", { name: "Get a new code" })
+  );
+  await waitFor(() => expect(relaySignIn).toHaveBeenCalled());
+});
+
+test("signed in without a subscription, it offers to subscribe and turns on once paid", async () => {
+  vi.mocked(relayView).mockResolvedValue(view({ signedIn: true }));
+  vi.mocked(relayAccount).mockResolvedValue({ ...account, subscription: null });
+  vi.mocked(relaySetEnabled).mockResolvedValue(
+    view({ on: true, signedIn: true })
+  );
+  render(<RelaySection />);
+  expect(
+    await screen.findByText(
+      "Kriyon turns the relay on as soon as your subscription starts."
+    )
+  ).toBeInTheDocument();
+  fireEvent.click(screen.getByRole("button", { name: "Subscribe" }));
+  expect(relayOpenSubscriptions).toHaveBeenCalled();
+  expect(relaySetEnabled).not.toHaveBeenCalled();
+
+  // Back from the website, paid: the relay turns on by itself.
+  vi.mocked(relayAccount).mockResolvedValue(account);
+  fireEvent.focus(window);
+  await waitFor(() => expect(relaySetEnabled).toHaveBeenCalledWith(true));
 });
 
 test("signed in, it shows the subscription, the devices and this computer", async () => {
