@@ -93,6 +93,10 @@ Part of the Kriyon glossary. The index and the naming rule are in [`CONTEXT.md`]
   approves there. The app never sees a password. Its access token is kept in the keychain (on
   Linux, the keyring).
   _Avoid_: login, account link.
+- **Folder browsing** — a Controller listing the folders under its [Host]'s home folder and
+  saving one as a project (or one new folder inside one), so a session can start there from the
+  phone (ADR-0068). Folder names only, only when asked; every path is checked against the home
+  folder on the host. _Avoid_: file browser (no files are listed), remote file access.
 - **Shared sign-in** — a [Paired device]'s [Device sign-in] approved by its [Host] instead of in
   the device's browser: the device sends its user code over the [Remote link] and the host, with
   the person's yes, approves it with its own token (ADR-0067). _Avoid_: token sharing (no token

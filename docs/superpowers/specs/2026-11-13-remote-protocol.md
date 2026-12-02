@@ -421,6 +421,7 @@ removal or new dialog between the check and the write still wins.
 | `Input`, `Resize` | Controller | session | role, holds control, run + epoch + `seen_seq` (`Stale`), size bounds shared with the local resize command (`OutOfRange`) |
 | `Compose` | Controller | session | role, holds control, run + epoch (`Stale`), no dialog showing (`DialogOpen`) |
 | `StartSession` | Controller | control | role; project exists and its folder is inside an approved root (`FolderNotAllowed`) |
+| `ListFolders`, `AddProject` | Controller | control | role (`NotAllowed`); path one line, at most 4096 bytes, and a new folder one plain name (`OutOfRange`); on the host, the path inside the home folder (`FolderNotAllowed`) |
 | `PushToken` | Viewer, Controller | control | size (`OutOfRange`) |
 | `ReleaseControl`, `ForgetPushToken` | Viewer, Controller | control | paired (`NotPaired`) |
 | anything else | — | — | `UnknownMessage` |
@@ -499,7 +500,8 @@ and `SessionStatus { session: SessionInfo }`. On `kriyon/pair/1`:
 direction.
 
 There are no file messages in version 1: a remote device can't read or
-write files except by typing in a terminal it controls.
+write files except by typing in a terminal it controls. [Folder browsing]
+(below) lists folder names only.
 
 ## 9. Starting sessions
 
@@ -513,6 +515,31 @@ that record before any folder re-check. Every answer names the request:
 session joins the desktop's sidebar without taking its window, with claude
 already running. Worktree setup stays off
 for remote starts, because it runs scripts.
+
+**Folder browsing** (ADR-0068). A Controller may add a project in any folder
+under the host's home folder, then start a session there:
+
+- `ListFolders { request, path? }`: the folders inside `path`, or the home
+  folder for none. Answered `Folders { request, path, folders, more }`:
+  `path` as the host spells it (canonical), `folders` a nested list of
+  `FolderInfo { name, is_git, is_project }` sorted by name, folders only,
+  hidden ones and symlinks out of the home folder left out, at most 500
+  (`more` past that), each name at most 255 bytes.
+- `AddProject { request, path, new_folder? }`: save `path` as a project, or
+  first make the one folder `new_folder` inside it (one plain name: no `/` or
+  `\`, no leading `.`, at most 255 bytes, no control characters; one
+  `create_dir`, never recursive) and save that. Answered `ProjectAdded {
+  request, project_id }`: a folder that is a project already gives that
+  project's id. Devices hear the new `ProjectList` before the answer, and the
+  desktop's sidebar shows the project at once.
+- `request` is the device's number for the request; a refusal is
+  `FolderRefused { request, reason }` (not the plain `Refused`). The host
+  checks every path with `kriyon_core::folder::check_folder` against the home
+  folder alone: absolute, no `.` or `..` parts, a directory, canonical form
+  inside the home folder. Anything else is `FolderNotAllowed`.
+- A host too old for these answers `Refused { UnknownMessage }`, and the
+  device hides its folder picker. Requests are not sent again on a new link:
+  the device asks again.
 
 ## 10. Push
 
