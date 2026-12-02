@@ -196,3 +196,12 @@ test("where a session can't start now, the screen says why and offers nothing", 
     )
   ).toBeOnTheScreen();
 });
+
+test("a tap on the sheet while typing presses, not only closes the keyboard", async () => {
+  usePhone.setState({ hosts: [paired], states: { [MAC]: host() } });
+  const view = await render(<NewSessionSheet hostId={MAC} />);
+  // The sheet's scroll view, as rendered.
+  expect(JSON.stringify(view.toJSON())).toContain(
+    '"keyboardShouldPersistTaps":"handled"'
+  );
+});

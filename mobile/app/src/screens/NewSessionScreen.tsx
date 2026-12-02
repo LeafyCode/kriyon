@@ -7,6 +7,7 @@
  */
 import { useState } from "react";
 import {
+  KeyboardAvoidingView,
   Modal,
   Pressable,
   ScrollView,
@@ -53,7 +54,10 @@ export function NewSessionSheet({ hostId }: { hostId: string }) {
       transparent
       visible
     >
-      <View
+      {/* A modal is its own window: neither phone moves it for the
+          keyboard, which would cover the title and new folder fields. */}
+      <KeyboardAvoidingView
+        behavior="padding"
         style={{
           backgroundColor: `${t.scrim}cc`,
           flex: 1,
@@ -86,6 +90,9 @@ export function NewSessionSheet({ hostId }: { hostId: string }) {
               paddingHorizontal: 20,
               paddingTop: 8,
             }}
+            // A tap on a button while typing presses it, not only closes
+            // the keyboard.
+            keyboardShouldPersistTaps="handled"
           >
             <View
               style={{
@@ -228,7 +235,7 @@ export function NewSessionSheet({ hostId }: { hostId: string }) {
             )}
           </ScrollView>
         </View>
-      </View>
+      </KeyboardAvoidingView>
     </Modal>
   );
 }
