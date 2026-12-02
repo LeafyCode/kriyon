@@ -192,11 +192,16 @@ interface PhoneStore {
   /** Go into folder `name` of the one the picker shows. */
   openFolder: (name: string) => Promise<void>;
   /**
-   * Open a session's stream, then read it as readable-view entries. Rejects
-   * when the session can't be opened; a read that fails is shown as no
-   * entries, with why.
+   * Open a session's stream, then read it as readable-view entries (or,
+   * with `entries` false, not yet: the terminal shows first). Rejects when
+   * the session can't be opened; a read that fails is shown as no entries,
+   * with why.
    */
-  openReadable: (hostId: string, sessionId: string) => Promise<void>;
+  openReadable: (
+    hostId: string,
+    sessionId: string,
+    entries?: boolean
+  ) => Promise<void>;
   pair: (inviteText: string) => Promise<void>;
   /**
    * Pair with a computer on this phone's relay account, no QR code
@@ -212,6 +217,12 @@ interface PhoneStore {
    * terminal; they stay until the person tries again or leaves the session.
    */
   readable: Record<string, ReadableSummary>;
+  /**
+   * Read an open session's entries only while its readable view shows: off
+   * behind the terminal, so nothing crosses the link for a view not seen;
+   * back on, the computer sends only what changed meanwhile.
+   */
+  readEntries: (hostId: string, sessionId: string, on: boolean) => void;
   /** The sessions being read now, by [`readableKey`]. */
   reading: Record<string, true>;
   /** Read a session's entries again, after it had none. */
@@ -481,10 +492,10 @@ export const usePhone = create<PhoneStore>((set, get) => ({
     set((state) => ({
       readable: without(state.readable, readableKey(hostId, sessionId)),
     })),
-  openReadable: (hostId, sessionId) => {
+  openReadable: (hostId, sessionId, entries = true) => {
     const key = readableKey(hostId, sessionId);
     set((state) => ({ reading: { ...state.reading, [key]: true } }));
-    return changeView(hostId, sessionId, { entries: true }).catch(
+    return changeView(hostId, sessionId, { entries }).catch(
       (error: unknown) => {
         set((state) => ({ reading: without(state.reading, key) }));
         throw error;
@@ -549,6 +560,13 @@ export const usePhone = create<PhoneStore>((set, get) => ({
   push: null,
   readable: {},
   reading: {},
+  readEntries: (hostId, sessionId, on) => {
+    const view = get().views[readableKey(hostId, sessionId)];
+    // Only an open session's, and only a change.
+    if (view && view.entries !== on) {
+      changeView(hostId, sessionId, { entries: on }).catch(() => undefined);
+    }
+  },
   retryReadable: (hostId, sessionId) => {
     const key = readableKey(hostId, sessionId);
     if (!get().readable[key]?.unavailable) {

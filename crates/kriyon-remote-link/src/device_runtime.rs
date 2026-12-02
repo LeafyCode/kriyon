@@ -115,6 +115,9 @@ struct Wanted {
     /// Counts the fresh screens asked for: each starts from a snapshot.
     fresh: u64,
     reading: Option<Arc<Reading>>,
+    /// Its entries while not read (the terminal shows): read again, it asks
+    /// from what it has, and the host sends only what changed.
+    paused: Option<Arc<Reading>>,
 }
 
 impl Wanted {
@@ -769,6 +772,7 @@ impl DeviceRuntime {
                             screen: Arc::default(),
                             fresh: 0,
                             reading: None,
+                            paused: None,
                         });
                     match screen {
                         ScreenView::Off => *shown(&wanted.screen) = None,
@@ -778,7 +782,8 @@ impl DeviceRuntime {
                         }
                         ScreenView::Kept => {}
                     }
-                    wanted.reading = match (entries, wanted.reading.take()) {
+                    let kept = wanted.reading.take().or_else(|| wanted.paused.take());
+                    wanted.reading = match (entries, kept) {
                         (Some(sink), Some(read)) => {
                             *read
                                 .sink
@@ -787,7 +792,10 @@ impl DeviceRuntime {
                             Some(read)
                         }
                         (Some(sink), None) => Some(Arc::new(Reading::new(sink))),
-                        (None, _) => None,
+                        (None, kept) => {
+                            wanted.paused = kept;
+                            None
+                        }
                     };
                     None
                 }
@@ -1202,10 +1210,14 @@ async fn show_wanted(conn: &HostConn, session: &str) {
 /// view's, whatever order calls came in.
 async fn tell(conn: &HostConn, session: &str, stream: &Stream) -> Result<(), LinkError> {
     let mut writer = stream.writer.lock().await;
-    let (screen, read) = {
+    let (screen, read, host_minor) = {
         let c = conn.conn.lock().await;
         match c.wanted.get(session) {
-            Some(wanted) => (wanted.screen_now(), wanted.reading.clone()),
+            Some(wanted) => (
+                wanted.screen_now(),
+                wanted.reading.clone(),
+                c.view.protocol_minor.unwrap_or(0),
+            ),
             // Closed meanwhile: the close lets the stream go.
             None => return Ok(()),
         }
@@ -1220,7 +1232,7 @@ async fn tell(conn: &HostConn, session: &str, stream: &Stream) -> Result<(), Lin
         if screen.is_some() {
             // A new screen follows from the snapshot coming; what was queued
             // before it is not drawn.
-            if let Ok(fresh) = SessionScreen::new() {
+            if let Ok(fresh) = SessionScreen::for_host(host_minor) {
                 *lock(&stream.screen) = fresh;
             }
         }
@@ -1376,7 +1388,9 @@ async fn open_stream(
         })
         .await
         .map_err(link_err)?;
-    let screen = SessionScreen::new().map_err(|e| DeviceError::Link(format!("{e:?}")))?;
+    let host_minor = conn.conn.lock().await.view.protocol_minor.unwrap_or(0);
+    let screen =
+        SessionScreen::for_host(host_minor).map_err(|e| DeviceError::Link(format!("{e:?}")))?;
     let writer = Arc::new(Mutex::new(writer));
     let screen = Arc::new(std::sync::Mutex::new(screen));
     let reading: ReadingSlot = Arc::default();

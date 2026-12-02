@@ -466,6 +466,21 @@ pub async fn device(
     MessageWriter<FromDevice>,
     MessageReader<ToDevice>,
 ) {
+    device_speaking(world, key, role, 0).await
+}
+
+/// [`device`], its `Hello` saying protocol minor `minor`.
+pub async fn device_speaking(
+    world: &World,
+    key: u8,
+    role: Role,
+    minor: u16,
+) -> (
+    Device,
+    DeviceLink,
+    MessageWriter<FromDevice>,
+    MessageReader<ToDevice>,
+) {
     let phone = Device::bind(&LinkConfig {
         bind: loopback(),
         ..LinkConfig::new([key; 32])
@@ -478,7 +493,7 @@ pub async fn device(
     writer
         .send(&FromDevice::Hello {
             app_version: "test".into(),
-            protocol_minor: 0,
+            protocol_minor: minor,
         })
         .await
         .expect("hello");

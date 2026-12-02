@@ -148,6 +148,109 @@ impl Unpacker {
     }
 }
 
+/// The window, as a power of two (128 KiB), of a device's [`StreamPacker`]:
+/// what each update may refer back to, and what each side keeps for it.
+pub const STREAM_WINDOW_LOG: u32 = 17;
+
+/// The first protocol minor whose devices take updates streamed: a
+/// [Screen update]'s bytes are the next blocks of one zstd frame per device
+/// stream, started anew with each `Snapshot` (spec §3), not a frame of their
+/// own. A host streams to a device whose `Hello` says at least this; a
+/// device expects it from a host whose `Welcome` does.
+pub const STREAMED_UPDATES_MINOR: u16 = 1;
+
+/// Whether updates between a side speaking `minor` and this one go
+/// streamed ([`STREAMED_UPDATES_MINOR`]).
+#[must_use]
+pub fn streams_updates(minor: u16) -> bool {
+    minor >= STREAMED_UPDATES_MINOR
+}
+
+/// One device stream's update compressor (context takeover): each update
+/// is flushed as the next blocks of one zstd frame, so it can refer to the
+/// updates before it. Made anew with each snapshot the device is sent.
+pub struct StreamPacker {
+    inner: zstd::stream::write::Encoder<'static, Vec<u8>>,
+}
+
+impl StreamPacker {
+    /// # Errors
+    /// [`CompressError::Malformed`] if zstd can't make a context.
+    pub fn new() -> Result<Self, CompressError> {
+        use zstd::zstd_safe::CParameter;
+        let mut inner = zstd::stream::write::Encoder::new(Vec::new(), LEVEL)
+            .map_err(|_| CompressError::Malformed)?;
+        inner
+            .set_parameter(CParameter::WindowLog(STREAM_WINDOW_LOG))
+            .map_err(|_| CompressError::Malformed)?;
+        Ok(Self { inner })
+    }
+
+    /// The next update's bytes, flushed so the device can decode them now.
+    ///
+    /// # Errors
+    /// [`CompressError::TooBig`] over [`MAX_UPDATE`]; [`CompressError::Malformed`]
+    /// if zstd fails, after which this packer is unusable: start the device
+    /// over from a snapshot.
+    pub fn pack(&mut self, bytes: &[u8]) -> Result<Vec<u8>, CompressError> {
+        use std::io::Write;
+        if bytes.len() > MAX_UPDATE {
+            return Err(CompressError::TooBig);
+        }
+        self.inner
+            .write_all(bytes)
+            .and_then(|()| self.inner.flush())
+            .map_err(|_| CompressError::Malformed)?;
+        Ok(std::mem::take(self.inner.get_mut()))
+    }
+}
+
+/// A device's decompressor for one session's streamed updates
+/// ([`StreamPacker`]): started anew with each snapshot.
+pub struct StreamUnpacker {
+    inner: zstd::stream::raw::Decoder<'static>,
+}
+
+impl StreamUnpacker {
+    /// # Errors
+    /// [`CompressError::Malformed`] if zstd can't make a context.
+    pub fn new() -> Result<Self, CompressError> {
+        use zstd::zstd_safe::DParameter;
+        let mut inner = zstd::stream::raw::Decoder::new().map_err(|_| CompressError::Malformed)?;
+        inner
+            .set_parameter(DParameter::WindowLogMax(STREAM_WINDOW_LOG))
+            .map_err(|_| CompressError::Malformed)?;
+        Ok(Self { inner })
+    }
+
+    /// Decompress the next update: all of `bytes`, at most [`MAX_UPDATE`]
+    /// out, within the stream's window.
+    ///
+    /// # Errors
+    /// A [`CompressError`]; the stream is then unusable: resync.
+    pub fn unpack(&mut self, bytes: &[u8]) -> Result<Vec<u8>, CompressError> {
+        use zstd::stream::raw::{InBuffer, Operation, OutBuffer};
+        let mut input = InBuffer::around(bytes);
+        let mut out = Vec::new();
+        let mut chunk = vec![0; 64 * 1024];
+        loop {
+            let mut output = OutBuffer::around(&mut chunk[..]);
+            self.inner
+                .run(&mut input, &mut output)
+                .map_err(|_| CompressError::Malformed)?;
+            let made = output.pos();
+            out.extend_from_slice(&chunk[..made]);
+            if out.len() > MAX_UPDATE {
+                return Err(CompressError::TooBig);
+            }
+            // All read, and zstd had no more to give than fit.
+            if input.pos() == bytes.len() && made < chunk.len() {
+                return Ok(out);
+            }
+        }
+    }
+}
+
 /// Compress `bytes` into one frame with its content size.
 ///
 /// # Errors
@@ -296,6 +399,51 @@ mod tests {
         let frame = compress(Kind::Update, &bytes).expect("compresses");
         assert!(frame.len() < bytes.len());
         assert_eq!(decompress(Kind::Update, &frame), Ok(bytes));
+    }
+
+    #[test]
+    fn streamed_updates_come_back_in_order_and_cost_less_than_frames() {
+        let mut packer = StreamPacker::new().expect("packer");
+        let mut unpacker = StreamUnpacker::new().expect("unpacker");
+        let (mut streamed, mut framed) = (0, 0);
+        for n in 0..50 {
+            let update = format!("\x1b[2K\x1b[G✻ Pondering… ({n}s · esc to interrupt)\r\n");
+            let next = packer.pack(update.as_bytes()).expect("packs");
+            streamed += next.len();
+            framed += compress(Kind::Update, update.as_bytes())
+                .expect("compresses")
+                .len();
+            assert_eq!(unpacker.unpack(&next), Ok(update.into_bytes()));
+        }
+        assert!(streamed * 2 < framed, "{streamed} vs {framed}");
+        // A big update, past one output chunk, comes back whole too.
+        let big = screen(300_000);
+        let whole = packer.pack(&big).expect("packs");
+        assert_eq!(unpacker.unpack(&whole), Ok(big));
+    }
+
+    #[test]
+    fn a_streamed_update_out_of_its_stream_or_too_big_is_refused() {
+        let mut packer = StreamPacker::new().expect("packer");
+        let _first = packer.pack(b"the frame header").expect("packs");
+        let second = packer.pack(b"then this").expect("packs");
+        // Missing the first update (the frame's start): not decodable.
+        let mut fresh = StreamUnpacker::new().expect("unpacker");
+        assert!(fresh.unpack(&second).is_err());
+        assert_eq!(
+            packer.pack(&vec![0; MAX_UPDATE + 1]),
+            Err(CompressError::TooBig)
+        );
+        // A window past the stream's is refused, not allocated.
+        let mut wide = zstd::stream::write::Encoder::new(Vec::new(), 3).expect("encoder");
+        wide.set_parameter(zstd::zstd_safe::CParameter::WindowLog(
+            STREAM_WINDOW_LOG + 4,
+        ))
+        .expect("window");
+        std::io::Write::write_all(&mut wide, &screen(1 << 20)).expect("write");
+        std::io::Write::flush(&mut wide).expect("flush");
+        let mut unpacker = StreamUnpacker::new().expect("unpacker");
+        assert!(unpacker.unpack(wide.get_ref()).is_err());
     }
 
     #[test]

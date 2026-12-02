@@ -160,21 +160,23 @@ test("a session opens on its readable view, which reads its entries", async () =
   expect(viewsAsked().at(-1)).toEqual([false, false, false]);
 });
 
-test("opened straight on the terminal, the session ends open with its screen on", async () => {
+test("opened straight on the terminal, the session ends open with its screen on and no entries", async () => {
   await render(
     <SessionScreen hostId={MAC} initialView="terminal" sessionId="s1" />
   );
   await act(() => Promise.resolve());
-  expect(viewsAsked().at(-1)).toEqual([true, true, true]);
+  expect(viewsAsked().at(-1)).toEqual([true, true, false]);
+  // Never asked for entries it doesn't show.
+  expect(viewsAsked().map(([, , entries]) => entries)).not.toContain(true);
   expect(viewsAsked()).not.toContainEqual([false, false, false]);
 });
 
-test("switching to the terminal and back keeps the session open", async () => {
+test("switching to the terminal and back keeps the session open, its entries read only while shown", async () => {
   await render(<SessionScreen hostId={MAC} sessionId="s1" />);
   await act(() => send(CONVERSATION));
   await fireEvent.press(screen.getByRole("tab", { name: "Terminal" }));
   await act(() => Promise.resolve());
-  expect(viewsAsked().at(-1)).toEqual([true, true, true]);
+  expect(viewsAsked().at(-1)).toEqual([true, true, false]);
   await fireEvent.press(screen.getByRole("tab", { name: "Readable" }));
   await act(() => Promise.resolve());
   expect(viewsAsked().at(-1)).toEqual([true, false, true]);

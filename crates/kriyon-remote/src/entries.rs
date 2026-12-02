@@ -174,25 +174,45 @@ pub struct EntryReader {
     numbering: Option<u64>,
     /// A hash of each entry it has, by `seq`.
     sent: HashMap<u64, u64>,
+    /// The last batch sent ended with a new newest entry: a device that has
+    /// that entry had every message sent before it, so all it was sent.
+    newest_last: bool,
 }
 
 impl EntryReader {
-    /// A device asked with `RequestEntries`. What it says it has (`since`)
-    /// isn't trusted: an entry may have changed while it was away, or the
-    /// host numbered afresh since, and it couldn't tell. It gets the window,
-    /// with a reset.
+    /// A device asked with `RequestEntries` and nothing to resume
+    /// ([`Self::resume`]): it gets the window, with a reset.
     #[must_use]
     pub fn new() -> Self {
         Self {
             numbering: None,
             sent: HashMap::new(),
+            newest_last: false,
         }
+    }
+
+    /// This reader again, for its device back with `RequestEntries {
+    /// since }`, when the device surely has all it was sent: it then gets
+    /// only what changed meanwhile. That is when `since` is the newest
+    /// entry it was sent and either its stream stayed open (`live`: what
+    /// was sent on it arrived) or that entry came last of all it was sent.
+    /// Otherwise `None`: `since` can't say whether an entry changed in a
+    /// message lost with the stream, so it starts over with a reset (a new
+    /// numbering since starts over in [`Self::next`] too).
+    #[must_use]
+    pub fn resume(self, since: u64, live: bool) -> Option<Self> {
+        let has_all = self.numbering.is_some()
+            && since > 0
+            && self.sent.keys().max() == Some(&since)
+            && (live || self.newest_last);
+        has_all.then_some(self)
     }
 
     /// Its queue overflowed: the next batch starts it over.
     pub fn start_over(&mut self) {
         self.numbering = None;
         self.sent.clear();
+        self.newest_last = false;
     }
 
     /// The messages that bring it up to `book`: none when it is.
@@ -215,6 +235,11 @@ impl EntryReader {
         if changed.is_empty() && !reset {
             return Vec::new();
         }
+        // In `seq` order, so a new newest entry goes last, in the last message.
+        let newest = self.sent.keys().max().copied();
+        self.newest_last = changed
+            .last()
+            .is_some_and(|last| newest.is_none_or(|newest| last.seq > newest));
         for entry in &changed {
             self.sent.insert(entry.seq, hash(&entry.kind));
         }
@@ -345,6 +370,59 @@ mod tests {
                 (first[1].0 + 1, EntryKind::Note { text: "C".into() }),
             ]
         );
+    }
+
+    /// A reader read to its newest entry, as `next` left it.
+    fn read(book: &EntryBook) -> (EntryReader, u64) {
+        let mut reader = EntryReader::new();
+        let (got, _) = sent(&reader.next(book));
+        let highest = got.iter().map(|(seq, _)| *seq).max().expect("entries");
+        (reader, highest)
+    }
+
+    #[test]
+    fn a_device_back_with_all_it_was_sent_gets_only_what_changed_meanwhile() {
+        let mut book = EntryBook::default();
+        book.update(vec![keyed("a", "A"), claude("b", "Hal", false)]);
+        let (reader, highest) = read(&book);
+        // Away (its stream gone), the reply finished and one came after it.
+        book.update(vec![
+            keyed("a", "A"),
+            claude("b", "Half done.", true),
+            keyed("c", "C"),
+        ]);
+        let mut back = reader.resume(highest, false).expect("resumes");
+        let (got, reset) = sent(&back.next(&book));
+        assert!(!reset);
+        assert_eq!(got.len(), 2, "the reply and the new note: {got:?}");
+    }
+
+    #[test]
+    fn a_device_that_may_have_missed_what_it_was_sent_starts_over() {
+        let mut book = EntryBook::default();
+        book.update(vec![keyed("a", "A"), claude("b", "Hal", false)]);
+        let (mut reader, highest) = read(&book);
+        // Sent a change after its newest entry: on a stream that ended, the
+        // device may not have had it, and `since` can't say.
+        book.update(vec![keyed("a", "A"), claude("b", "Half", false)]);
+        assert_eq!(sent(&reader.next(&book)).0.len(), 1);
+        let reader = reader
+            .resume(highest, true)
+            .expect("on its live stream, it had all");
+        assert!(reader.resume(highest, false).is_none(), "on a new one");
+    }
+
+    #[test]
+    fn a_device_that_has_other_than_it_was_sent_starts_over() {
+        let mut book = EntryBook::default();
+        book.update(vec![keyed("a", "A"), keyed("b", "B")]);
+        let (reader, highest) = read(&book);
+        assert!(reader.resume(highest - 1, true).is_none(), "has less");
+        let (reader, highest) = read(&book);
+        assert!(reader.resume(0, true).is_none(), "has nothing");
+        let (mut reader, _) = read(&book);
+        reader.start_over();
+        assert!(reader.resume(highest, true).is_none(), "its queue dropped");
     }
 
     #[test]

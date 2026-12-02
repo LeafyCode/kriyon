@@ -115,6 +115,22 @@ calls while Remote access is off.
   device sends `Resync`. A snapshot bigger than 1 MiB compressed is sent as
   numbered `SnapshotPart`s (each repeats the snapshot fields, at most
   1 MiB − 1 KiB of compressed bytes).
+- **Streamed updates** (protocol minor 1). Between a host and a device that
+  both speak minor 1 or later (`Hello` and `Welcome`), a [Screen update]'s
+  bytes are not a frame of their own: the host keeps one zstd stream per
+  device per session (window 2^17, no content size) and flushes each update
+  as its next blocks, so an update can refer to the ones before it (a
+  spinner's redraw costs a few bytes). The stream starts anew with every
+  `Snapshot` the device is sent, so a resync, a [Skip ahead], a new run or
+  a screen turned on again starts both ends afresh, and a device that joins
+  later has its own. The device decodes each update it draws, in order;
+  more than 8 MiB out of one update, a window past 2^17 or bytes that don't
+  decode are a protocol error, and it sends `Resync`. Each update is then
+  compressed once per device rather than once for all; snapshots stay
+  independent frames. A device or host on minor 0 gets and sends frames as
+  above. Measured on synthetic Claude Code output, streaming cuts a busy
+  session's screen bytes by about three quarters
+  (`crates/kriyon-remote/tests/screen_bytes.rs`).
 - **Screen size for remote viewing.** A host screen over 250,000 cells (for
   example 500 × 500) can't be viewed remotely: `Open` with its screen, or
   `Screen { on: true }`, is refused `ScreenTooLarge` (its entries can still
@@ -247,7 +263,10 @@ never waits on a network write. A full session queue means [Skip ahead]
 - `Open { session_id, screen: bool }` on a new session stream. Host checks
   the session exists, then, with `screen`, sends `Snapshot { run, seq, cols,
   rows, bytes, skipped }` (the [Screen snapshot], ADR-0004) followed by
-  `Update { run, seq, bytes }` for every chunk of output. Without it the
+  `Update { run, seq, bytes }` for the output that follows, coalesced: one
+  update at most every 50 ms (sooner at 32 KiB), output after a quiet spell
+  at once, and what waits always sent before a snapshot or a dialog takes
+  its `seq` (`kriyon_remote::fanout`). Without it the
   stream is open for [Readable view] entries only: no snapshot or update
   crosses the link (or the relay, with its rate cap), and the device still
   counts as an onlooker. Such a stream is told the session's run with
@@ -282,13 +301,19 @@ the source of truth; entries are best-effort and say so.
 `kriyon_remote::message`):
 
 - device → host `RequestEntries { since: u64 }`: start sending entries. Sent
-  again after a reconnect, with the highest `seq` the device has. The host
-  answers with the whole window and `reset: true`: an entry may have changed
-  while the device was away, or the host numbered afresh, and `since` can't
-  tell. (`since` is kept so a later host can send less.)
+  again after a reconnect, or when the readable view shows again, with the
+  highest `seq` the device has (it keeps its entries while not reading). The
+  host keeps what it last sent each device (`kriyon_remote::entries`), and
+  sends only what changed meanwhile, with no reset, when the device surely
+  has all it was sent: `since` is the newest entry it was sent, in the same
+  numbering, and either the stream it read on is still open (what went on
+  it arrived) or that entry came last of all it was sent (so every message
+  before it arrived). Otherwise the whole window with `reset: true`: an
+  entry may have changed in a message lost with the stream, and `since`
+  can't tell.
 - device → host `StopEntries`: stop sending entries (the device went back to
   the terminal); the screen goes on. The host stops building them for that
-  device.
+  device. A phone sends it while its terminal view shows.
 - host → device `Entries { entries: Vec<Entry>, reset: bool, from: u64 }`.
   `reset`: drop every entry you have; these start the window again. `from`:
   the lowest `seq` still in the host's window past the "older" note; drop
@@ -445,8 +470,9 @@ the host without the payload.
   modules first and passes them in: the project's folder status (Approved /
   NotAllowed / NoSuchProject, from `kriyon_core::folder::check_folder`) and the
   dialog state (open, generation).
-- Until the first release, the protocol stays at major 1, minor 0, and
-  messages may still change shape; from the first release on, only appends.
+- Until the first release, the protocol stays at major 1 and messages may
+  still change shape; from the first release on, only appends. Minor 1
+  added streamed updates (§3); the host still accepts minor 0.
 - An app below the host's minimum version gets `Refused { TooOld { min_minor } }`
   and the connection closes.
 

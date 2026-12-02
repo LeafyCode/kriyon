@@ -265,6 +265,10 @@ struct Served {
     /// fan-out.
     readers: Mutex<HashMap<EndpointId, EntryReader>>,
     book: Mutex<EntryBook>,
+    /// Readers of devices that stopped reading, kept so one back sends only
+    /// what changed meanwhile ([`EntryReader::resume`]); with whether its
+    /// stream is still the one it read on. Locked after `readers`.
+    parked: Mutex<HashMap<EndpointId, (EntryReader, bool)>>,
     /// The session's entries thread is running ([`reading`]).
     reading: std::sync::atomic::AtomicBool,
 }
@@ -438,6 +442,9 @@ struct ControlOut {
     queue: Mutex<ControlQueue>,
     wake: Notify,
     link: Arc<RemoteLink>,
+    /// The device takes its screen updates streamed: its `Hello` said a
+    /// protocol minor that has them (`kriyon_remote::compress::streams_updates`).
+    streamed: bool,
 }
 
 impl ControlOut {
@@ -592,6 +599,7 @@ impl Serve {
             packs: Mutex::new(None),
             readers: Mutex::default(),
             book: Mutex::default(),
+            parked: Mutex::default(),
             reading: std::sync::atomic::AtomicBool::new(false),
         });
         // A few waiting at most: one that finds it full is dropped, and its
@@ -716,8 +724,11 @@ impl Serve {
                 DaemonEvent::Output(bytes) => fanout.output(bytes),
                 DaemonEvent::Screen(_) => fanout.screen(),
                 DaemonEvent::Dialog(state) => {
-                    note.dialog = fanout.dialog(state.generation).map(|at| (state, at));
-                    Vec::new()
+                    let mut asks = Vec::new();
+                    note.dialog = fanout
+                        .dialog(state.generation, &mut asks)
+                        .map(|at| (state, at));
+                    asks
                 }
                 DaemonEvent::Snapshot { id, bytes } => {
                     fanout.snapshot_part(id, bytes);
@@ -726,8 +737,12 @@ impl Serve {
                 DaemonEvent::SnapshotEnd { id } => {
                     // Compressing a big screen takes a while: never on the
                     // daemon's reader, never under this lock.
-                    let snapshot = fanout
-                        .snapshot_end(id, size.unwrap_or(kriyon_remote::writer::DEFAULT_SCREEN));
+                    let mut asks = Vec::new();
+                    let snapshot = fanout.snapshot_end(
+                        id,
+                        size.unwrap_or(kriyon_remote::writer::DEFAULT_SCREEN),
+                        &mut asks,
+                    );
                     let unsent = snapshot.and_then(|snapshot| match served.packs.lock().as_ref() {
                         // Too many waiting, or no packing thread: it counts
                         // as not packed, its held updates go, and it is asked
@@ -742,10 +757,10 @@ impl Serve {
                         None => Some(snapshot),
                     });
                     // Not packed: asked for again, through the gate.
-                    unsent
-                        .and_then(|snapshot| fanout.snapshot_packed(&snapshot, None))
-                        .into_iter()
-                        .collect()
+                    asks.extend(
+                        unsent.and_then(|snapshot| fanout.snapshot_packed(&snapshot, None)),
+                    );
+                    asks
                 }
                 DaemonEvent::Busy(_)
                 | DaemonEvent::History { .. }
@@ -1001,6 +1016,11 @@ impl Serve {
         mut reader: MessageReader<FromDevice>,
     ) -> Option<(Arc<ControlOut>, [tokio::task::JoinHandle<()>; 2])> {
         let first = reader.next().await.ok()??;
+        let streamed = matches!(
+            first,
+            Decoded::Message(FromDevice::Hello { protocol_minor, .. })
+                if kriyon_remote::compress::streams_updates(protocol_minor)
+        );
         let verdict = authorize(
             &device,
             Stream::Control,
@@ -1059,6 +1079,7 @@ impl Serve {
             queue: Mutex::new(ControlQueue::new(CONTROL_QUEUE_LIMIT)),
             wake: Notify::new(),
             link: Arc::clone(link),
+            streamed,
         });
         let replaced = self.0.controls.lock().insert(device, Arc::clone(&out));
         // A device that dialed again before the host saw its old connection
@@ -1371,14 +1392,20 @@ impl Serve {
             }
         }
         let wake = Arc::new(Notify::new());
+        let streamed = self
+            .0
+            .controls
+            .lock()
+            .get(&device)
+            .is_some_and(|out| out.streamed);
         let opened = {
             let mut fanout = served.fanout.lock();
             (!fanout.is_open(&device)).then(|| {
                 let ask = if screen {
-                    fanout.open(device)
+                    fanout.open(device, streamed)
                 } else {
                     // Its entries only: no screen until it turns it on.
-                    fanout.open_without_screen(device);
+                    fanout.open_without_screen(device, streamed);
                     None
                 };
                 (ask, fanout.open_count())
@@ -1574,13 +1601,23 @@ impl Serve {
         request: &FromDevice,
     ) -> bool {
         match request {
-            FromDevice::RequestEntries { .. } => {
-                served.readers.lock().insert(device, EntryReader::new());
+            FromDevice::RequestEntries { since } => {
+                let mut readers = served.readers.lock();
+                let parked = served.parked.lock().remove(&device);
+                let reader = parked
+                    .and_then(|(reader, live)| reader.resume(*since, live))
+                    .unwrap_or_default();
+                readers.insert(device, reader);
+                drop(readers);
                 self.start_reading(served, id);
             }
             FromDevice::StopEntries => {
-                // Its entries thread ends once nobody reads.
-                served.readers.lock().remove(&device);
+                // Its entries thread ends once nobody reads; its reader is
+                // kept for when it reads again on this stream.
+                let mut readers = served.readers.lock();
+                if let Some(reader) = readers.remove(&device) {
+                    served.parked.lock().insert(device, (reader, true));
+                }
             }
             FromDevice::Resync => {
                 let ask = served.fanout.lock().resync(&device, Instant::now());
@@ -1653,7 +1690,17 @@ impl Serve {
     }
 
     fn drop_stream(&self, served: &Served, id: &str, device: &EndpointId) {
-        served.readers.lock().remove(device);
+        // Its reader is kept for a stream it opens again (a reconnect), no
+        // longer on the stream it read on.
+        {
+            let mut readers = served.readers.lock();
+            let mut parked = served.parked.lock();
+            if let Some(reader) = readers.remove(device) {
+                parked.insert(*device, (reader, false));
+            } else if let Some((_, live)) = parked.get_mut(device) {
+                *live = false;
+            }
+        }
         let open = {
             let mut fanout = served.fanout.lock();
             fanout.close(device);
@@ -1725,6 +1772,12 @@ async fn write_session(
                 return;
             }
         }
+        // Coalesced output whose time came goes to every device following.
+        let flushed = served.fanout.lock().flush_due(Instant::now());
+        if let Some(asks) = flushed {
+            served.ask_all(asks);
+            served.wake_all();
+        }
         let next = served.fanout.lock().pop(&device);
         match next {
             Pop::Frame(frame) => {
@@ -1733,6 +1786,12 @@ async fn write_session(
                 }
             }
             Pop::Ask(ask) => (served.ask)(ask),
+            Pop::Wait(at) => {
+                tokio::select! {
+                    () = wake.notified() => {}
+                    () = tokio::time::sleep_until(at.into()) => {}
+                }
+            }
             Pop::Empty => {
                 if served.ended.load(Ordering::Relaxed) {
                     writer.finish();
@@ -1791,6 +1850,59 @@ mod tests {
             };
             assert_eq!(seq, 1);
             assert_eq!(decompress(Kind::Update, &bytes).expect("update"), b"typed");
+        });
+    }
+
+    /// A device whose `Hello` says it takes updates streamed gets them as one
+    /// zstd stream, started anew with its snapshot.
+    #[test]
+    fn a_device_speaking_a_newer_minor_gets_its_updates_streamed() {
+        run(async {
+            let world = world().await;
+            let (_phone, link, _cw, _cr) = device_speaking(
+                &world,
+                3,
+                Role::Viewer,
+                kriyon_remote::compress::STREAMED_UPDATES_MINOR,
+            )
+            .await;
+            let (_sw, mut sr) = open(&link).await;
+            let id = asked(&world).await;
+            answer(&world, id, b"the screen");
+            assert!(matches!(next(&mut sr).await, ToDevice::Snapshot { .. }));
+            let mut stream = kriyon_remote::compress::StreamUnpacker::new().expect("stream");
+            for (at, chunk) in [&b"first"[..], b"second"].into_iter().enumerate() {
+                let _ = world.serve.on_event("s", DaemonEvent::Output(chunk));
+                let ToDevice::Update { bytes, .. } = next(&mut sr).await else {
+                    panic!("an update")
+                };
+                assert_eq!(stream.unpack(&bytes), Ok(chunk.to_vec()), "update {at}");
+            }
+        });
+    }
+
+    /// A burst of output right after an update waits out the coalescing
+    /// window, then reaches the device as one update.
+    #[test]
+    fn a_burst_of_output_reaches_the_device_as_one_update() {
+        run(async {
+            let world = world().await;
+            let (_phone, link, _cw, _cr) = device(&world, 3, Role::Viewer).await;
+            let (_sw, mut sr) = open(&link).await;
+            let id = asked(&world).await;
+            answer(&world, id, b"the screen");
+            assert!(matches!(next(&mut sr).await, ToDevice::Snapshot { .. }));
+            for chunk in [&b"first"[..], b"a", b"b", b"c"] {
+                let _ = world.serve.on_event("s", DaemonEvent::Output(chunk));
+            }
+            let mut got = Vec::new();
+            while got.len() < 2 {
+                let ToDevice::Update { seq, bytes, .. } = next(&mut sr).await else {
+                    panic!("an update")
+                };
+                got.push((seq, decompress(Kind::Update, &bytes).expect("update")));
+            }
+            assert_eq!(got, [(1, b"first".to_vec()), (2, b"abc".to_vec())]);
         });
     }
 
@@ -2357,6 +2469,61 @@ mod tests {
                     _ => {}
                 }
             }
+        });
+    }
+
+    /// Reading again on its stream, or on a new one after its link dropped,
+    /// a device that has all it was sent gets only what changed meanwhile.
+    #[test]
+    fn a_device_reading_again_with_all_it_was_sent_gets_only_what_changed() {
+        run(async {
+            let world = world().await;
+            *world.fake.entries.lock() = Ok(vec![note("a", "A")]);
+            let (_phone, link, _cw, _cr) = device(&world, 3, Role::Viewer).await;
+            let (mut sw, mut sr) = open(&link).await;
+            let id = asked(&world).await;
+            answer(&world, id, b"x");
+            sw.send(&FromDevice::RequestEntries { since: 0 })
+                .await
+                .expect("asked");
+            let ToDevice::Entries { entries, reset, .. } = next_entries(&mut sr).await else {
+                panic!("entries")
+            };
+            assert!(reset);
+            let since = entries.iter().map(|entry| entry.seq).max().expect("one");
+            sw.send(&FromDevice::StopEntries).await.expect("stopped");
+            *world.fake.entries.lock() = Ok(vec![note("a", "A"), note("b", "B")]);
+            sw.send(&FromDevice::RequestEntries { since })
+                .await
+                .expect("asked again");
+            let ToDevice::Entries { entries, reset, .. } = next_entries(&mut sr).await else {
+                panic!("entries")
+            };
+            assert!(!reset, "resumed");
+            assert_eq!(entries.len(), 1, "only the new one: {entries:?}");
+            // A new stream (its link dropped) with all it was sent: the same.
+            let since = entries[0].seq;
+            drop((sw, sr));
+            let (mut sw, mut sr) = open(&link).await;
+            *world.fake.entries.lock() = Ok(vec![note("a", "A"), note("b", "B"), note("c", "C")]);
+            sw.send(&FromDevice::RequestEntries { since })
+                .await
+                .expect("asked on the new stream");
+            let ToDevice::Entries { entries, reset, .. } = next_entries(&mut sr).await else {
+                panic!("entries")
+            };
+            assert!(!reset, "resumed on a new stream");
+            assert_eq!(entries.len(), 1, "only the new one: {entries:?}");
+            // Having less than it was sent: the window again, with a reset.
+            drop((sw, sr));
+            let (mut sw, mut sr) = open(&link).await;
+            sw.send(&FromDevice::RequestEntries { since: since - 1 })
+                .await
+                .expect("asked with less");
+            let ToDevice::Entries { reset, .. } = next_entries(&mut sr).await else {
+                panic!("entries")
+            };
+            assert!(reset);
         });
     }
 
