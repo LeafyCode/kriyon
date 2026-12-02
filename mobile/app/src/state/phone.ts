@@ -11,6 +11,7 @@ import {
 import type { ReadableSummary } from "../../../../src/remote/readableSummary.ts";
 import {
   type EntriesChangedEvent,
+  type FolderListing,
   KriyonNative,
   type PairedHost,
 } from "../../modules/kriyon-native/index.ts";
@@ -78,6 +79,43 @@ export function codeStep(offer: string): Extract<Pairing, { phase: "code" }> {
   };
 }
 
+/**
+ * The folder picker over New session ([Folder browsing], ADR-0068): the
+ * folders gone into on one computer, home first, and the last one's
+ * listing once it came.
+ */
+export interface FolderBrowse {
+  /** A project is being added. */
+  adding: boolean;
+  /** Why the last listing or add didn't happen, in the computer's words. */
+  error: string | null;
+  hostId: string;
+  listing: FolderListing | null;
+  loading: boolean;
+  /** The paths gone into, home first; the last is the one listed. */
+  trail: string[];
+}
+
+/**
+ * The path of folder `name` inside `path`, spelled with the separator the
+ * computer spells `path` with (a Windows computer's backslash).
+ */
+export function childPath(path: string, name: string): string {
+  const separator = path.includes("\\") && !path.includes("/") ? "\\" : "/";
+  return path.endsWith(separator)
+    ? `${path}${name}`
+    : `${path}${separator}${name}`;
+}
+
+/** Whether `error` is a native call's rejection with `code`. */
+function hasCode(error: unknown, code: string): boolean {
+  return (
+    typeof error === "object" &&
+    error !== null &&
+    (error as { code?: unknown }).code === code
+  );
+}
+
 /** How the person wants a session shown here: its screen, its entries. */
 interface View {
   entries: boolean;
@@ -85,6 +123,11 @@ interface View {
 }
 
 interface PhoneStore {
+  /**
+   * Add the folder shown in the picker as a project, or first make the one
+   * folder `newFolder` inside it; then New session shows with it chosen.
+   */
+  addFolderProject: (newFolder: string | null) => Promise<void>;
   /** Why alerts couldn't be turned on or off, if they couldn't. */
   alertsError: string | null;
   /** Whether this phone's alerts are on, as the person left them. */
@@ -97,6 +140,8 @@ interface PhoneStore {
    * so Android leaves the app.
    */
   back: () => boolean;
+  /** Open the folder picker on `hostId` at its home folder. */
+  browseFolders: (hostId: string) => Promise<void>;
   cancelPairing: () => Promise<void>;
   /**
    * Close a session's readable view (and its stream): its entries go; why
@@ -108,6 +153,10 @@ interface PhoneStore {
   deviceId: string | null;
   /** A session's readable view changed in Rust: kept whole while it is read. */
   entriesChanged: (event: EntriesChangedEvent) => void;
+  /** The folder picker, while it shows. */
+  folders: FolderBrowse | null;
+  /** Up one folder; from the home folder, close the picker. */
+  folderUp: () => Promise<void>;
   forget: (hostId: string) => Promise<void>;
   /** Forget a session's readable view (the person left the session). */
   forgetReadable: (hostId: string, sessionId: string) => void;
@@ -134,8 +183,14 @@ interface PhoneStore {
   ) => Promise<void>;
   /** Why the last new session didn't start, in the computer's words. */
   newSessionError: string | null;
+  /** The project New session shows chosen (one just added), if any. */
+  newSessionProject: string | null;
   /** A new session is being started. */
   newSessionStarting: boolean;
+  /** Computers too old to browse folders: New session offers no picker. */
+  noFolderPicker: Record<string, true>;
+  /** Go into folder `name` of the one the picker shows. */
+  openFolder: (name: string) => Promise<void>;
   /**
    * Open a session's stream, then read it as readable-view entries. Rejects
    * when the session can't be opened; a read that fails is shown as no
@@ -264,9 +319,13 @@ function changeView(
  */
 export const usePhone = create<PhoneStore>((set, get) => ({
   back: () => {
-    const { cancelPairing, screen, show } = get();
+    const { cancelPairing, folderUp, folders, screen, show } = get();
     if (screen.kind === "home") {
       return false;
+    }
+    if (screen.kind === "new" && folders) {
+      folderUp().catch(() => undefined);
+      return true;
     }
     if (screen.kind === "pair") {
       cancelPairing().catch(() => undefined);
@@ -332,6 +391,66 @@ export const usePhone = create<PhoneStore>((set, get) => ({
     }
   },
   hosts: [],
+  folders: null,
+  noFolderPicker: {},
+  newSessionProject: null,
+  browseFolders: (hostId) => {
+    set({
+      folders: {
+        adding: false,
+        error: null,
+        hostId,
+        listing: null,
+        loading: false,
+        trail: [],
+      },
+    });
+    return listFolders(hostId, null, []);
+  },
+  openFolder: (name) => {
+    const { folders } = get();
+    if (!folders?.listing || folders.loading) {
+      return Promise.resolve();
+    }
+    return listFolders(
+      folders.hostId,
+      childPath(folders.listing.path, name),
+      folders.trail
+    );
+  },
+  folderUp: () => {
+    const { folders } = get();
+    if (!folders) {
+      return Promise.resolve();
+    }
+    const trail = folders.trail.slice(0, -1);
+    const up = trail.at(-1);
+    if (up === undefined) {
+      set({ folders: null });
+      return Promise.resolve();
+    }
+    return listFolders(folders.hostId, up, trail.slice(0, -1));
+  },
+  addFolderProject: async (newFolder) => {
+    const { folders } = get();
+    if (!folders?.listing || folders.adding) {
+      return;
+    }
+    const { hostId } = folders;
+    changeFolders(hostId, { adding: true, error: null });
+    try {
+      const projectId = await KriyonNative.addProject(
+        hostId,
+        folders.listing.path,
+        newFolder?.trim() || null
+      );
+      if (get().folders?.hostId === hostId) {
+        set({ folders: null, newSessionProject: projectId });
+      }
+    } catch (error) {
+      changeFolders(hostId, { adding: false, error: wordsOf(error) });
+    }
+  },
   newSession: async (hostId, projectId, title) => {
     // One start at a time: a second tap would start a second session.
     if (get().newSessionStarting) {
@@ -445,7 +564,13 @@ export const usePhone = create<PhoneStore>((set, get) => ({
   sendMessage: (hostId, sessionId, text) =>
     KriyonNative.compose(hostId, sessionId, text),
 
-  show: (screen) => set({ newSessionError: null, screen }),
+  show: (screen) =>
+    set({
+      folders: null,
+      newSessionError: null,
+      newSessionProject: null,
+      screen,
+    }),
   start: async (deviceName) => {
     try {
       const deviceId = await KriyonNative.start(deviceName);
@@ -519,6 +644,47 @@ export const usePhone = create<PhoneStore>((set, get) => ({
     get().lockEvent({ kind: "unlocked" });
   },
 }));
+
+/** Change the picker on `hostId`, if it still shows there. */
+function changeFolders(hostId: string, change: Partial<FolderBrowse>): void {
+  usePhone.setState((state) =>
+    state.folders?.hostId === hostId
+      ? { folders: { ...state.folders, ...change } }
+      : {}
+  );
+}
+
+/**
+ * List `path` (home for null) on `hostId` into the picker, after the
+ * folders in `before`. A refusal keeps the folder shown and says why; a
+ * computer too old to browse closes the picker for good.
+ */
+async function listFolders(
+  hostId: string,
+  path: string | null,
+  before: string[]
+): Promise<void> {
+  changeFolders(hostId, { error: null, loading: true });
+  try {
+    const listing = JSON.parse(
+      await KriyonNative.listFolders(hostId, path)
+    ) as FolderListing;
+    changeFolders(hostId, {
+      listing,
+      loading: false,
+      trail: [...before, listing.path],
+    });
+  } catch (error) {
+    if (hasCode(error, "Unsupported")) {
+      usePhone.setState((state) => ({
+        folders: null,
+        noFolderPicker: { ...state.noFolderPicker, [hostId]: true },
+      }));
+      return;
+    }
+    changeFolders(hostId, { error: wordsOf(error), loading: false });
+  }
+}
 
 /** The lock as it applies now: on or off, and the time away that locks it. */
 function lockRule(): { afterS: number; on: boolean } {

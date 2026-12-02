@@ -2,7 +2,8 @@
  * A new session on a paired computer, as a sheet over Home: pick one of its
  * projects (each says how many sessions it has open, or that it's parked)
  * and, if you like, a title. The computer starts it and checks the request
- * again; its screen opens once it starts.
+ * again; its screen opens once it starts. "Open a folder…" swaps in the
+ * folder picker, to add another folder as a project first (ADR-0068).
  */
 import { useState } from "react";
 import {
@@ -17,6 +18,7 @@ import { Button, IconButton, useLook, useReduceMotion } from "../kit.tsx";
 import { projectChoices } from "../state/home.ts";
 import { usePhone } from "../state/phone.ts";
 import { fonts } from "../theme.ts";
+import { FolderPicker } from "./FolderPicker.tsx";
 
 export function NewSessionSheet({ hostId }: { hostId: string }) {
   const { t, text } = useLook();
@@ -29,11 +31,15 @@ export function NewSessionSheet({ hostId }: { hostId: string }) {
       state.states[hostId]?.hostName ||
       state.hosts.find((one) => one.hostId === hostId)?.name
   );
-  const { newSession, show } = usePhone.getState();
+  const browsing = usePhone((state) => state.folders?.hostId === hostId);
+  const mayBrowse = usePhone((state) => !state.noFolderPicker[hostId]);
+  const added = usePhone((state) => state.newSessionProject);
+  const { browseFolders, newSession, show } = usePhone.getState();
   const choices = summary ? projectChoices(summary) : [];
   const [chosen, setChosen] = useState<string | null>(null);
   const picked =
     chosen ??
+    added ??
     choices.find((choice) => !choice.parked)?.id ??
     choices[0]?.id ??
     null;
@@ -93,7 +99,7 @@ export function NewSessionSheet({ hostId }: { hostId: string }) {
             <View style={{ alignItems: "center", flexDirection: "row" }}>
               <View style={{ flex: 1, gap: 2 }}>
                 <Text accessibilityRole="header" style={text.h2}>
-                  New session
+                  {browsing ? "Open a folder" : "New session"}
                 </Text>
                 <Text style={[text.caption, { color: t.ink2 }]}>
                   {`on ${name ?? "the computer"}`}
@@ -101,7 +107,8 @@ export function NewSessionSheet({ hostId }: { hostId: string }) {
               </View>
               <IconButton icon="close" label="Close" onPress={close} plain />
             </View>
-            {summary?.mayStart ? (
+            {summary?.mayStart && browsing ? <FolderPicker /> : null}
+            {summary?.mayStart && !browsing ? (
               <>
                 <View accessibilityRole="radiogroup" style={{ gap: 8 }}>
                   <Text style={text.label}>Project</Text>
@@ -160,6 +167,18 @@ export function NewSessionSheet({ hostId }: { hostId: string }) {
                       </Pressable>
                     );
                   })}
+                  {mayBrowse ? (
+                    <Button
+                      accessibilityLabel={`Open a folder on ${name ?? "the computer"}`}
+                      kind="soft"
+                      label="Open a folder…"
+                      onPress={() => {
+                        setChosen(null);
+                        browseFolders(hostId).catch(() => undefined);
+                      }}
+                      wide
+                    />
+                  ) : null}
                 </View>
                 <View style={{ gap: 6 }}>
                   <Text style={text.label}>Title · optional</Text>
@@ -200,7 +219,8 @@ export function NewSessionSheet({ hostId }: { hostId: string }) {
                   wide
                 />
               </>
-            ) : (
+            ) : null}
+            {summary?.mayStart ? null : (
               <Text style={text.bodyMuted}>
                 A new session starts here while this phone is connected as a
                 Controller.
