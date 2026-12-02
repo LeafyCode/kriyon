@@ -1,8 +1,8 @@
 /**
  * The folder picker inside New session ([Folder browsing], ADR-0068): the
  * computer's home folder and the folders under it, one level at a time.
- * Tap a folder to go in; Up goes back. "Use this folder" saves the one
- * shown as a project, or a name makes one new folder inside it first; New
+ * Tap a folder to go in; Up goes back. "Use “name”" saves the one shown
+ * as a project, or a name makes one new folder inside it first; New
  * session then shows with it chosen. The computer checks every path.
  */
 import { useState } from "react";
@@ -14,7 +14,7 @@ import {
   View,
 } from "react-native";
 import { Button, Icon, IconButton, useLook } from "../kit.tsx";
-import { usePhone } from "../state/phone.ts";
+import { folderName, usePhone } from "../state/phone.ts";
 import { fonts } from "../theme.ts";
 
 export function FolderPicker() {
@@ -25,14 +25,16 @@ export function FolderPicker() {
   if (!folders) {
     return null;
   }
-  const { adding, error, listing, loading } = folders;
+  const { adding, error, listing, loading, trail } = folders;
   const busy = loading || adding;
+  // The browse root has nothing above it: back goes to the projects.
+  const atTop = trail.length <= 1;
   return (
     <View style={{ gap: 12 }}>
       <View style={{ alignItems: "center", flexDirection: "row", gap: 8 }}>
         <IconButton
           icon="back"
-          label="Up one folder"
+          label={atTop ? "Back to projects" : "Up one folder"}
           onPress={() => {
             folderUp().catch(() => undefined);
           }}
@@ -50,6 +52,19 @@ export function FolderPicker() {
       {error ? (
         <Text style={[text.body, { color: t.red }]}>{error}</Text>
       ) : null}
+      {/* Above the list, so a long one isn't scrolled past to use it. */}
+      <Button
+        disabled={!listing || busy}
+        label={
+          adding
+            ? "Adding…"
+            : `Use “${listing ? folderName(listing.path) : "this folder"}”`
+        }
+        onPress={() => {
+          addFolderProject(null).catch(() => undefined);
+        }}
+        wide
+      />
       <View style={{ gap: 6 }}>
         {listing?.folders.map((folder) => {
           let note: string | null = null;
@@ -99,14 +114,6 @@ export function FolderPicker() {
           </Text>
         ) : null}
       </View>
-      <Button
-        disabled={!listing || busy}
-        label={adding ? "Adding…" : "Use this folder"}
-        onPress={() => {
-          addFolderProject(null).catch(() => undefined);
-        }}
-        wide
-      />
       <View style={{ gap: 6 }}>
         <Text style={text.label}>New folder…</Text>
         <TextInput

@@ -5,7 +5,7 @@ import {
   type FolderListing,
   KriyonNative,
 } from "../../modules/kriyon-native/index.ts";
-import { childPath, usePhone } from "../state/phone.ts";
+import { childPath, folderName, usePhone } from "../state/phone.ts";
 import { NewSessionSheet } from "./NewSessionScreen.tsx";
 
 jest.mock("../../modules/kriyon-native/index.ts", () => ({
@@ -63,6 +63,13 @@ beforeEach(() => {
   });
 });
 
+test("a folder's name is the last part of its path, in either separator", () => {
+  expect(folderName("/Users/me/app")).toBe("app");
+  expect(folderName("/Users/me/app/")).toBe("app");
+  expect(folderName("C:\\Users\\me")).toBe("me");
+  expect(folderName("/")).toBe("/");
+});
+
 test("a folder's child path keeps the computer's own separator", () => {
   expect(childPath("/Users/me", "app")).toBe("/Users/me/app");
   expect(childPath("/", "app")).toBe("/app");
@@ -91,8 +98,11 @@ test("the picker lists home, goes into a folder and back up", async () => {
   expect(
     await screen.findByRole("button", { name: "notes" })
   ).toBeOnTheScreen();
-  // Back at home: up closes the picker, back to the projects.
-  await fireEvent.press(screen.getByRole("button", { name: "Up one folder" }));
+  // Back at home: there is no folder above, so it goes back to the projects.
+  expect(screen.queryByRole("button", { name: "Up one folder" })).toBeNull();
+  await fireEvent.press(
+    screen.getByRole("button", { name: "Back to projects" })
+  );
   expect(
     await screen.findByRole("radio", { name: "app, No open sessions" })
   ).toBeOnTheScreen();
@@ -108,9 +118,7 @@ test("using a folder adds it and starts there", async () => {
   );
   await fireEvent.press(await screen.findByRole("button", { name: "notes" }));
   await screen.findByText("/Users/me/notes");
-  await fireEvent.press(
-    screen.getByRole("button", { name: "Use this folder" })
-  );
+  await fireEvent.press(screen.getByRole("button", { name: "Use “notes”" }));
   expect(native.addProject).toHaveBeenCalledWith(MAC, "/Users/me/notes", null);
   await fireEvent.press(
     await screen.findByRole("button", { name: "Start session" })

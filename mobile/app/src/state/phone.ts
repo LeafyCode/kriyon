@@ -107,6 +107,14 @@ export function childPath(path: string, name: string): string {
     : `${path}${separator}${name}`;
 }
 
+const SEPARATOR = /[\\/]/;
+
+/** A folder's own name: the last part of its path, in either separator. */
+export function folderName(path: string): string {
+  const parts = path.split(SEPARATOR).filter(Boolean);
+  return parts.at(-1) ?? path;
+}
+
 /** Whether `error` is a native call's rejection with `code`. */
 function hasCode(error: unknown, code: string): boolean {
   return (
