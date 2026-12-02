@@ -417,6 +417,9 @@ struct ControlOut {
     queue: Mutex<ControlQueue>,
     wake: Notify,
     link: Arc<RemoteLink>,
+    /// The device takes its screen updates streamed: its `Hello` said a
+    /// protocol minor that has them (`kriyon_remote::compress::streams_updates`).
+    streamed: bool,
 }
 
 impl ControlOut {
@@ -987,6 +990,11 @@ impl Serve {
         mut reader: MessageReader<FromDevice>,
     ) -> Option<(Arc<ControlOut>, [tokio::task::JoinHandle<()>; 2])> {
         let first = reader.next().await.ok()??;
+        let streamed = matches!(
+            first,
+            Decoded::Message(FromDevice::Hello { protocol_minor, .. })
+                if kriyon_remote::compress::streams_updates(protocol_minor)
+        );
         let verdict = authorize(
             &device,
             Stream::Control,
@@ -1045,6 +1053,7 @@ impl Serve {
             queue: Mutex::new(ControlQueue::new(CONTROL_QUEUE_LIMIT)),
             wake: Notify::new(),
             link: Arc::clone(link),
+            streamed,
         });
         let replaced = self.0.controls.lock().insert(device, Arc::clone(&out));
         // A device that dialed again before the host saw its old connection
@@ -1291,14 +1300,20 @@ impl Serve {
             }
         }
         let wake = Arc::new(Notify::new());
+        let streamed = self
+            .0
+            .controls
+            .lock()
+            .get(&device)
+            .is_some_and(|out| out.streamed);
         let opened = {
             let mut fanout = served.fanout.lock();
             (!fanout.is_open(&device)).then(|| {
                 let ask = if screen {
-                    fanout.open(device)
+                    fanout.open(device, streamed)
                 } else {
                     // Its entries only: no screen until it turns it on.
-                    fanout.open_without_screen(device);
+                    fanout.open_without_screen(device, streamed);
                     None
                 };
                 (ask, fanout.open_count())
@@ -1723,6 +1738,34 @@ mod tests {
             };
             assert_eq!(seq, 1);
             assert_eq!(decompress(Kind::Update, &bytes).expect("update"), b"typed");
+        });
+    }
+
+    /// A device whose `Hello` says it takes updates streamed gets them as one
+    /// zstd stream, started anew with its snapshot.
+    #[test]
+    fn a_device_speaking_a_newer_minor_gets_its_updates_streamed() {
+        run(async {
+            let world = world().await;
+            let (_phone, link, _cw, _cr) = device_speaking(
+                &world,
+                3,
+                Role::Viewer,
+                kriyon_remote::compress::STREAMED_UPDATES_MINOR,
+            )
+            .await;
+            let (_sw, mut sr) = open(&link).await;
+            let id = asked(&world).await;
+            answer(&world, id, b"the screen");
+            assert!(matches!(next(&mut sr).await, ToDevice::Snapshot { .. }));
+            let mut stream = kriyon_remote::compress::StreamUnpacker::new().expect("stream");
+            for (at, chunk) in [&b"first"[..], b"second"].into_iter().enumerate() {
+                let _ = world.serve.on_event("s", DaemonEvent::Output(chunk));
+                let ToDevice::Update { bytes, .. } = next(&mut sr).await else {
+                    panic!("an update")
+                };
+                assert_eq!(stream.unpack(&bytes), Ok(chunk.to_vec()), "update {at}");
+            }
         });
     }
 

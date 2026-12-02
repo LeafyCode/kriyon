@@ -115,6 +115,22 @@ calls while Remote access is off.
   device sends `Resync`. A snapshot bigger than 1 MiB compressed is sent as
   numbered `SnapshotPart`s (each repeats the snapshot fields, at most
   1 MiB − 1 KiB of compressed bytes).
+- **Streamed updates** (protocol minor 1). Between a host and a device that
+  both speak minor 1 or later (`Hello` and `Welcome`), a [Screen update]'s
+  bytes are not a frame of their own: the host keeps one zstd stream per
+  device per session (window 2^17, no content size) and flushes each update
+  as its next blocks, so an update can refer to the ones before it (a
+  spinner's redraw costs a few bytes). The stream starts anew with every
+  `Snapshot` the device is sent, so a resync, a [Skip ahead], a new run or
+  a screen turned on again starts both ends afresh, and a device that joins
+  later has its own. The device decodes each update it draws, in order;
+  more than 8 MiB out of one update, a window past 2^17 or bytes that don't
+  decode are a protocol error, and it sends `Resync`. Each update is then
+  compressed once per device rather than once for all; snapshots stay
+  independent frames. A device or host on minor 0 gets and sends frames as
+  above. Measured on synthetic Claude Code output, streaming cuts a busy
+  session's screen bytes by about three quarters
+  (`crates/kriyon-remote/tests/screen_bytes.rs`).
 - **Screen size for remote viewing.** A host screen over 250,000 cells (for
   example 500 × 500) can't be viewed remotely: `Open` with its screen, or
   `Screen { on: true }`, is refused `ScreenTooLarge` (its entries can still
@@ -447,8 +463,9 @@ the host without the payload.
   modules first and passes them in: the project's folder status (Approved /
   NotAllowed / NoSuchProject, from `kriyon_core::folder::check_folder`) and the
   dialog state (open, generation).
-- Until the first release, the protocol stays at major 1, minor 0, and
-  messages may still change shape; from the first release on, only appends.
+- Until the first release, the protocol stays at major 1 and messages may
+  still change shape; from the first release on, only appends. Minor 1
+  added streamed updates (§3); the host still accepts minor 0.
 - An app below the host's minimum version gets `Refused { TooOld { min_minor } }`
   and the connection closes.
 

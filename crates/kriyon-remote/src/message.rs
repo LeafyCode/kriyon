@@ -180,8 +180,9 @@ pub enum RefuseReason {
 }
 
 /// The protocol minor this side speaks: the host sends it in `Welcome`,
-/// a device in `Hello`.
-pub const PROTOCOL_MINOR: u16 = 0;
+/// a device in `Hello`. 1: updates go streamed
+/// ([`crate::compress::STREAMED_UPDATES_MINOR`]).
+pub const PROTOCOL_MINOR: u16 = 1;
 
 /// The oldest protocol minor a host accepts in `Hello`.
 pub const MIN_PROTOCOL_MINOR: u16 = 0;

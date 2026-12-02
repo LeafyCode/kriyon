@@ -20,7 +20,7 @@ use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
 use crate::codec::encode;
-use crate::compress::{snapshot_messages, CompressError, Kind, Packer, SnapshotHead};
+use crate::compress::{snapshot_messages, CompressError, Kind, Packer, SnapshotHead, StreamPacker};
 use crate::message::{EndpointId, ToDevice};
 use crate::queue::{Next, SessionQueue};
 use crate::screen::{ResyncGate, ScreenSeq};
@@ -81,6 +81,11 @@ struct DeviceStream {
     /// The newest update `seq` given to it in this run (a snapshot's, or an
     /// update's queued or held): what it can have drawn, at most.
     sent_seq: Option<u64>,
+    /// Its updates go streamed ([`crate::compress::streams_updates`]),
+    /// through `packer`: made anew with each snapshot it is sent, so what
+    /// follows a snapshot refers only to what came after it.
+    streamed: bool,
+    packer: Option<StreamPacker>,
 }
 
 /// Updates waiting for the snapshot of `requester` to be packed.
@@ -283,7 +288,9 @@ impl SessionFanout {
         self.send_update(&bytes)
     }
 
-    /// `bytes` as one update for every device that follows.
+    /// `bytes` as one update for every device that follows: compressed
+    /// once for every device taking frames, and through its own stream for
+    /// each taking them streamed.
     fn send_update(&mut self, bytes: &[u8]) -> Vec<RequesterId> {
         let Some(seq) = self.seq.as_mut() else {
             return Vec::new();
@@ -293,27 +300,39 @@ impl SessionFanout {
         if !self.following() {
             return Vec::new();
         }
-        let frame = self
-            .packer
-            .pack(Kind::Update, bytes)
+        let update = |packed| {
+            encode(&ToDevice::Update {
+                run,
+                seq: number,
+                bytes: packed,
+            })
             .ok()
-            .and_then(|packed| {
-                encode(&ToDevice::Update {
-                    run,
-                    seq: number,
-                    bytes: packed,
-                })
-                .ok()
-            });
-        let Some(frame) = frame else {
-            return self.ask_all(true);
         };
+        let mut framed = None;
         let mut overflowed = Vec::new();
         for (device, stream) in &mut self.devices {
             if !stream.screen || stream.awaiting.is_some() {
                 continue;
             }
             stream.sent_seq = Some(number);
+            let frame = if stream.streamed {
+                stream
+                    .packer
+                    .as_mut()
+                    .and_then(|packer| packer.pack(bytes).ok())
+                    .and_then(update)
+            } else {
+                framed
+                    .get_or_insert_with(|| {
+                        self.packer.pack(Kind::Update, bytes).ok().and_then(update)
+                    })
+                    .clone()
+            };
+            // Not made: the device starts over from a snapshot.
+            let Some(frame) = frame else {
+                overflowed.push(*device);
+                continue;
+            };
             if let Some(held) = stream.held.as_mut() {
                 // Waits for its snapshot; too much of it, and the device
                 // starts over from a fresh one instead.
@@ -408,6 +427,12 @@ impl SessionFanout {
             let awaiting = stream
                 .awaiting
                 .take_if(|awaiting| awaiting.requester == id)?;
+            if stream.streamed {
+                // Its stream starts again with this snapshot, the updates
+                // held behind it included. Not made, the first of them
+                // starts the device over.
+                stream.packer = StreamPacker::new().ok();
+            }
             stream.held = Some(Held {
                 requester: id,
                 frames: Vec::new(),
@@ -473,16 +498,18 @@ impl SessionFanout {
 
     /// A device opened this session: the requester id to ask for its
     /// snapshot; `None` before the daemon named its run (it can't answer).
-    pub fn open(&mut self, device: EndpointId) -> Option<RequesterId> {
+    /// `streamed`: it takes its updates streamed
+    /// ([`crate::compress::streams_updates`]).
+    pub fn open(&mut self, device: EndpointId, streamed: bool) -> Option<RequesterId> {
         self.seq.as_ref()?;
-        self.insert(device, true);
+        self.insert(device, true, streamed);
         self.ask(&device, false)
     }
 
     /// A device opened this session to read its entries only: open (an
     /// onlooker), with no screen until it turns it on.
-    pub fn open_without_screen(&mut self, device: EndpointId) {
-        self.insert(device, false);
+    pub fn open_without_screen(&mut self, device: EndpointId, streamed: bool) {
+        self.insert(device, false, streamed);
         if let Some(run) = self.seq.as_ref().map(ScreenSeq::run) {
             self.tell_run(&[device], run);
         }
@@ -569,7 +596,7 @@ impl SessionFanout {
         None
     }
 
-    fn insert(&mut self, device: EndpointId, screen: bool) {
+    fn insert(&mut self, device: EndpointId, screen: bool, streamed: bool) {
         self.devices.insert(
             device,
             DeviceStream {
@@ -580,6 +607,8 @@ impl SessionFanout {
                 dropped: false,
                 screen,
                 sent_seq: None,
+                streamed,
+                packer: None,
             },
         );
     }
@@ -673,6 +702,7 @@ mod tests {
 
     const A: EndpointId = [1; 32];
     const B: EndpointId = [2; 32];
+    const C: EndpointId = [3; 32];
     const SIZE: (u16, u16) = (80, 24);
     const MS: Duration = Duration::from_millis(1);
 
@@ -739,7 +769,7 @@ mod tests {
         let mut fanout = coalescing();
         let t0 = Instant::now();
         fanout.output_at(b"one", t0);
-        let id = fanout.open(B).expect("asks");
+        let id = fanout.open(B, false).expect("asks");
         fanout.output_at(b"two", t0 + MS);
         assert_eq!(fanout.pop(&B), Pop::Empty, "B waits for its snapshot");
         let to_pack = fanout
@@ -803,7 +833,7 @@ mod tests {
 
     /// A device opened and given its snapshot showing `screen`.
     fn following(fanout: &mut SessionFanout, device: EndpointId, screen: &[u8]) {
-        let id = fanout.open(device).expect("asks");
+        let id = fanout.open(device, false).expect("asks");
         fanout.snapshot_part(id, screen);
         finish(fanout, id);
     }
@@ -812,7 +842,7 @@ mod tests {
     fn updates_made_while_a_snapshot_is_packed_follow_it_in_order() {
         let mut fanout = every_chunk(1 << 20);
         fanout.hello(7);
-        let id = fanout.open(A).expect("asks");
+        let id = fanout.open(A, false).expect("asks");
         fanout.snapshot_part(id, b"screen");
         let Some(to_pack) = fanout.snapshot_end(id, SIZE, &mut Vec::new()) else {
             panic!("a snapshot to pack");
@@ -842,7 +872,7 @@ mod tests {
     fn a_snapshot_not_packed_again_and_again_is_asked_for_once_a_second() {
         let mut fanout = every_chunk(1 << 20);
         fanout.hello(7);
-        let id = fanout.open(A).expect("asks");
+        let id = fanout.open(A, false).expect("asks");
         let to_pack = fanout
             .snapshot_end(id, SIZE, &mut Vec::new())
             .expect("a snapshot");
@@ -869,7 +899,7 @@ mod tests {
     fn a_snapshot_that_couldnt_be_packed_or_came_too_late_is_asked_again_or_dropped() {
         let mut fanout = every_chunk(1 << 20);
         fanout.hello(7);
-        let id = fanout.open(A).expect("asks");
+        let id = fanout.open(A, false).expect("asks");
         let Some(to_pack) = fanout.snapshot_end(id, SIZE, &mut Vec::new()) else {
             panic!("a snapshot to pack");
         };
@@ -878,7 +908,7 @@ mod tests {
             "asked again"
         );
         // A new run meanwhile: a pack for the old one is dropped.
-        let id = fanout.open(B).expect("asks");
+        let id = fanout.open(B, false).expect("asks");
         let Some(old) = fanout.snapshot_end(id, SIZE, &mut Vec::new()) else {
             panic!("a snapshot to pack");
         };
@@ -893,7 +923,7 @@ mod tests {
     fn a_slow_pack_of_a_snapshot_since_asked_again_never_takes_the_new_ones_place() {
         let mut fanout = every_chunk(1 << 20);
         fanout.hello(7);
-        let first = fanout.open(A).expect("asks");
+        let first = fanout.open(A, false).expect("asks");
         let old = fanout
             .snapshot_end(first, SIZE, &mut Vec::new())
             .expect("to pack");
@@ -960,7 +990,7 @@ mod tests {
     fn a_device_with_its_screen_off_gets_no_screen_until_it_turns_it_on() {
         let mut fanout = every_chunk(1 << 20);
         fanout.hello(7);
-        fanout.open_without_screen(A);
+        fanout.open_without_screen(A, false);
         assert!(fanout.is_open(&A), "still open: an onlooker");
         fanout.output(b"unseen");
         // No screen, but its run, for writing to Claude from its entries.
@@ -1007,7 +1037,7 @@ mod tests {
     #[test]
     fn a_screen_off_stream_opened_before_the_run_is_named_hears_it_once_it_is() {
         let mut fanout = every_chunk(1 << 20);
-        fanout.open_without_screen(A);
+        fanout.open_without_screen(A, false);
         assert_eq!(drain(&mut fanout, &A).0, Vec::new());
         fanout.hello(3);
         assert_eq!(drain(&mut fanout, &A).0, vec![ToDevice::Run { run: 3 }]);
@@ -1041,7 +1071,7 @@ mod tests {
     fn turning_the_screen_on_again_and_again_asks_once_a_second() {
         let mut fanout = every_chunk(1 << 20);
         fanout.hello(7);
-        fanout.open_without_screen(A);
+        fanout.open_without_screen(A, false);
         let t = Instant::now();
         assert!(fanout.set_screen_at(&A, true, t).is_some(), "the first");
         let mut asked = 0;
@@ -1061,7 +1091,7 @@ mod tests {
     #[test]
     fn a_screen_turned_on_before_the_daemon_names_its_run_comes_with_its_hello() {
         let mut fanout = every_chunk(1024);
-        fanout.open_without_screen(A);
+        fanout.open_without_screen(A, false);
         assert_eq!(fanout.set_screen(&A, true), None);
         assert_eq!(fanout.hello(7).len(), 1, "its snapshot asked for then");
     }
@@ -1070,7 +1100,7 @@ mod tests {
     fn a_message_too_big_for_a_screen_off_queue_is_told_as_dropped() {
         let mut fanout = every_chunk(1024);
         fanout.hello(7);
-        fanout.open_without_screen(A);
+        fanout.open_without_screen(A, false);
         assert_eq!(drain(&mut fanout, &A).0, vec![ToDevice::Run { run: 7 }]);
         assert_eq!(fanout.send(&A, vec![0; 16]), Ok(()));
         assert_eq!(
@@ -1086,7 +1116,7 @@ mod tests {
     fn too_much_output_while_a_snapshot_is_packed_starts_the_device_over() {
         let mut fanout = every_chunk(64);
         fanout.hello(7);
-        let id = fanout.open(A).expect("asks");
+        let id = fanout.open(A, false).expect("asks");
         let Some(_) = fanout.snapshot_end(id, SIZE, &mut Vec::new()) else {
             panic!("a snapshot to pack");
         };
@@ -1104,13 +1134,13 @@ mod tests {
     fn an_opened_session_starts_from_its_snapshot_then_follows_updates() {
         let mut fanout = every_chunk(1 << 20);
         assert_eq!(
-            fanout.open(A),
+            fanout.open(A, false),
             None,
             "no run named yet: the daemon can't answer"
         );
         fanout.hello(7);
         fanout.output(b"before anyone looked");
-        let id = fanout.open(A).expect("asks");
+        let id = fanout.open(A, false).expect("asks");
         fanout.output(b"while the snapshot is made");
         fanout.snapshot_part(id, b"the ");
         fanout.snapshot_part(id, b"screen");
@@ -1142,6 +1172,111 @@ mod tests {
             [(3, "after".to_string())],
             "only what the snapshot doesn't show"
         );
+    }
+
+    /// A device's screen as it would draw what reached it: `(screens,
+    /// output since the last screen, resyncs asked)`.
+    fn drawn(
+        fanout: &mut SessionFanout,
+        device: &EndpointId,
+        screen: &mut crate::device_view::SessionScreen,
+    ) -> (usize, String, usize) {
+        use crate::device_view::ScreenEvent;
+        let (messages, _) = drain(fanout, device);
+        let (mut screens, mut output, mut resyncs) = (0, Vec::new(), 0);
+        for message in messages {
+            for event in screen.on_message(message, Instant::now()) {
+                match event {
+                    ScreenEvent::Screen { .. } => {
+                        screens += 1;
+                        output.clear();
+                    }
+                    ScreenEvent::Output(bytes) => output.extend(bytes),
+                    ScreenEvent::Resync => resyncs += 1,
+                    _ => {}
+                }
+            }
+        }
+        (screens, String::from_utf8(output).expect("utf8"), resyncs)
+    }
+
+    fn streamed_screen() -> crate::device_view::SessionScreen {
+        crate::device_view::SessionScreen::for_host(crate::compress::STREAMED_UPDATES_MINOR)
+            .expect("screen")
+    }
+
+    /// Open `device` with its updates streamed and give it its snapshot.
+    fn following_streamed(fanout: &mut SessionFanout, device: EndpointId) {
+        let id = fanout.open(device, true).expect("asks");
+        finish(fanout, id);
+    }
+
+    #[test]
+    fn streamed_updates_follow_each_snapshot_held_ones_and_resyncs_included() {
+        let mut fanout = every_chunk(1 << 20);
+        fanout.hello(1);
+        let mut screen = streamed_screen();
+        following_streamed(&mut fanout, A);
+        fanout.output(b"one ");
+        fanout.output(b"two");
+        assert_eq!(
+            drawn(&mut fanout, &A, &mut screen),
+            (1, "one two".into(), 0)
+        );
+        // A resync: updates queued before it, one made while its snapshot
+        // is packed, then more; all drawn from the stream started anew.
+        fanout.output(b"before ");
+        let again = fanout.resync(&A, Instant::now()).expect("asks");
+        let to_pack = fanout
+            .snapshot_end(again, SIZE, &mut Vec::new())
+            .expect("to pack");
+        fanout.output(b"held ");
+        let frames = pack(&to_pack);
+        fanout.snapshot_packed(&to_pack, frames);
+        fanout.output(b"after");
+        assert_eq!(
+            drawn(&mut fanout, &A, &mut screen),
+            (1, "held after".into(), 0)
+        );
+    }
+
+    #[test]
+    fn a_streamed_device_that_skipped_ahead_follows_its_fresh_stream() {
+        let mut fanout = every_chunk(4096);
+        fanout.hello(1);
+        let mut screen = streamed_screen();
+        following_streamed(&mut fanout, A);
+        fanout.output(b"seen");
+        assert_eq!(drawn(&mut fanout, &A, &mut screen), (1, "seen".into(), 0));
+        let mut asks = Vec::new();
+        for i in 0..200 {
+            asks.extend(fanout.output(format!("{i:03}{}", "x".repeat(64)).as_bytes()));
+        }
+        assert_eq!(asks.len(), 1, "it starts over once");
+        finish(&mut fanout, asks[0]);
+        fanout.output(b"next");
+        let (screens, output, resyncs) = drawn(&mut fanout, &A, &mut screen);
+        assert_eq!((screens, resyncs), (1, 0));
+        assert!(output.ends_with("next"), "{output}");
+    }
+
+    #[test]
+    fn streamed_and_framed_devices_and_a_late_joiner_each_draw_every_update() {
+        let mut fanout = every_chunk(1 << 20);
+        fanout.hello(1);
+        let (mut a, mut b, mut c) = (
+            streamed_screen(),
+            streamed_screen(),
+            crate::device_view::SessionScreen::new().expect("screen"),
+        );
+        following_streamed(&mut fanout, A);
+        following(&mut fanout, C, b"");
+        fanout.output(b"early ");
+        following_streamed(&mut fanout, B);
+        fanout.output(b"late");
+        assert_eq!(drawn(&mut fanout, &A, &mut a), (1, "early late".into(), 0));
+        assert_eq!(drawn(&mut fanout, &B, &mut b), (1, "late".into(), 0));
+        assert_eq!(drawn(&mut fanout, &C, &mut c), (1, "early late".into(), 0));
     }
 
     #[test]
@@ -1228,7 +1363,7 @@ mod tests {
     fn an_answer_to_an_older_ask_is_ignored() {
         let mut fanout = every_chunk(1 << 20);
         fanout.hello(1);
-        let old = fanout.open(A).expect("asks");
+        let old = fanout.open(A, false).expect("asks");
         let new = fanout.screen()[0];
         assert_ne!(old, new);
         fanout.snapshot_part(old, b"old");

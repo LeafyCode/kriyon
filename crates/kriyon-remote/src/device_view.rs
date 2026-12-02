@@ -10,7 +10,9 @@ use serde::Serialize;
 use std::collections::HashMap;
 use std::time::Instant;
 
-use crate::compress::{CompressError, Kind, SnapshotHead, SnapshotParts, Unpacker};
+use crate::compress::{
+    streams_updates, CompressError, Kind, SnapshotHead, SnapshotParts, StreamUnpacker, Unpacker,
+};
 use crate::message::{
     Epoch, FromDevice, Holder, ProjectInfo, RefuseReason, ReportOutcome, Role, SessionId,
     SessionInfo, ToDevice,
@@ -85,6 +87,8 @@ pub struct HostView {
     pub usage: Option<crate::message::PlanUsage>,
     /// Where the host can be reached now, as it last said (ADR-0065).
     pub reachable: Option<Reachable>,
+    /// The protocol minor the host's `Welcome` said.
+    pub protocol_minor: Option<u16>,
 }
 
 /// Where a host can be reached, as it said on a link: what the device dials
@@ -102,10 +106,11 @@ impl HostView {
         match message {
             ToDevice::Welcome {
                 host_name,
+                protocol_minor,
                 role,
                 sessions,
-                ..
             } => {
+                self.protocol_minor = Some(*protocol_minor);
                 self.host_name = Some(host_name.clone());
                 self.role = Some(*role);
                 self.sessions.clone_from(sessions);
@@ -195,6 +200,11 @@ pub struct SessionScreen {
     follower: ScreenFollower,
     parts: SnapshotParts,
     unpacker: Unpacker,
+    /// The host streams its updates ([`streams_updates`]) ...
+    streamed: bool,
+    /// ... through this, started anew with each snapshot: `None` before
+    /// one, or when it couldn't be.
+    stream: Option<StreamUnpacker>,
     /// The newest [Session run] the host named: in a snapshot, or in `Run`
     /// while the screen is off.
     run: Option<u64>,
@@ -217,6 +227,17 @@ impl SessionScreen {
         Self::new_at(Instant::now())
     }
 
+    /// A screen for a host whose `Welcome` said `host_minor`: its updates
+    /// come streamed when that says so ([`streams_updates`]).
+    ///
+    /// # Errors
+    /// [`CompressError`] if zstd can't make a context.
+    pub fn for_host(host_minor: u16) -> Result<Self, CompressError> {
+        let mut screen = Self::new()?;
+        screen.streamed = streams_updates(host_minor);
+        Ok(screen)
+    }
+
     /// A screen made at `now`, waiting for its first snapshot.
     ///
     /// # Errors
@@ -229,6 +250,8 @@ impl SessionScreen {
             run: None,
             sizes_sent: std::collections::VecDeque::new(),
             unpacker: Unpacker::new()?,
+            streamed: false,
+            stream: None,
         })
     }
 
@@ -277,7 +300,7 @@ impl SessionScreen {
                 }
             }
             ToDevice::Update { run, seq, bytes } => match self.follower.update(run, seq, now) {
-                Follow::Draw => match self.unpacker.unpack(Kind::Update, &bytes) {
+                Follow::Draw => match self.unpack_update(&bytes) {
                     Ok(output) => vec![ScreenEvent::Output(output)],
                     Err(_) => self.lost(now),
                 },
@@ -309,9 +332,24 @@ impl SessionScreen {
         }
     }
 
+    /// An update's bytes: its own frame, or the next of its stream.
+    fn unpack_update(&mut self, bytes: &[u8]) -> Result<Vec<u8>, CompressError> {
+        if !self.streamed {
+            return self.unpacker.unpack(Kind::Update, bytes);
+        }
+        self.stream
+            .as_mut()
+            .ok_or(CompressError::Malformed)?
+            .unpack(bytes)
+    }
+
     fn snapshot(&mut self, head: SnapshotHead, packed: &[u8], now: Instant) -> Vec<ScreenEvent> {
         match self.unpacker.unpack(Kind::Snapshot, packed) {
             Ok(bytes) => {
+                // The updates after it start a stream anew.
+                if self.streamed {
+                    self.stream = StreamUnpacker::new().ok();
+                }
                 self.waiting_since = None;
                 self.follower.snapshot(head.run, head.seq);
                 self.run = Some(head.run);
@@ -1480,6 +1518,7 @@ mod tests {
                 weekly: None,
             }),
             reachable: None,
+            protocol_minor: None,
         }
     }
 

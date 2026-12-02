@@ -14,8 +14,8 @@
 //! It prints the bytes of the encoded messages for:
 //! (a) one update per chunk, each its own zstd frame (before coalescing);
 //! (b) the fan-out as it ships (coalesced, each update its own frame);
-//! (c) (b), compressed by one zstd stream per device that keeps its window
-//!     across updates (context takeover, window 2^17).
+//! (c) (b), with the device's updates streamed: one zstd stream per device
+//!     that keeps its window across updates (context takeover, 2^17).
 
 // A measurement run by hand: readable string building and approximate
 // rates matter more here than allocations or exact casts.
@@ -25,12 +25,12 @@
     clippy::cast_possible_truncation
 )]
 
-use std::io::Write;
 use std::time::{Duration, Instant};
 
-use kriyon_remote::codec::encode;
-use kriyon_remote::compress::{compress, Kind};
-use kriyon_remote::fanout::{pack_snapshot, Pop, SessionFanout};
+use kriyon_remote::codec::{encode, Decoded, Decoder};
+use kriyon_remote::compress::{compress, Kind, Packer, STREAMED_UPDATES_MINOR};
+use kriyon_remote::device_view::{ScreenEvent, SessionScreen};
+use kriyon_remote::fanout::{pack_snapshot, Pop, SessionFanout, COALESCE};
 use kriyon_remote::message::ToDevice;
 
 const PHONE: [u8; 32] = [1; 32];
@@ -182,39 +182,44 @@ fn frame_len(seq: u64, bytes: Vec<u8>) -> usize {
     .len()
 }
 
-/// The updates the fan-out sends a following device, as its writer would
-/// pop them: their raw bytes and their encoded size.
-fn coalesced(chunks: &[(u64, Vec<u8>)], window: Duration) -> Vec<(Vec<u8>, usize)> {
+/// What the fan-out sends a following device over the session, as its
+/// writer would pop it, coalescing for `window` and with its updates
+/// `streamed` or not: `(updates, bytes)`. The device's screen draws all of
+/// it back, or this panics.
+fn through_fanout(chunks: &[(u64, Vec<u8>)], window: Duration, streamed: bool) -> (usize, usize) {
     let start = Instant::now();
     let mut fanout = SessionFanout::new(1 << 22)
         .expect("fanout")
         .with_coalesce(window);
+    let minor = if streamed { STREAMED_UPDATES_MINOR } else { 0 };
+    let mut screen = SessionScreen::for_host(minor).expect("screen");
     fanout.hello(1);
-    let id = fanout.open(PHONE).expect("asks");
+    let id = fanout.open(PHONE, streamed).expect("asks");
     fanout.snapshot_part(id, b"screen");
     let to_pack = fanout
         .snapshot_end(id, (WIDTH as u16, 40), &mut Vec::new())
         .expect("to pack");
-    let packed = pack_snapshot(
-        &mut kriyon_remote::compress::Packer::new().expect("packer"),
-        &to_pack,
-    );
+    let packed = pack_snapshot(&mut Packer::new().expect("packer"), &to_pack);
     fanout.snapshot_packed(&to_pack, packed);
-    let mut sent = Vec::new();
-    let mut drain = |fanout: &mut SessionFanout, until: Option<Instant>| loop {
+    let (mut updates, mut bytes, mut drawn) = (0, 0, Vec::new());
+    let mut pop_until = |fanout: &mut SessionFanout, until: Option<Instant>| loop {
         match fanout.pop(&PHONE) {
             Pop::Frame(frame) => {
-                if let Ok(Some(kriyon_remote::codec::Decoded::Message(ToDevice::Update {
-                    bytes,
-                    ..
-                }))) = {
-                    let mut decoder = kriyon_remote::codec::Decoder::<ToDevice>::new();
-                    decoder.push(&frame);
-                    decoder.next_message()
-                } {
-                    let raw =
-                        kriyon_remote::compress::decompress(Kind::Update, &bytes).expect("update");
-                    sent.push((raw, frame.len()));
+                let mut decoder = Decoder::<ToDevice>::new();
+                decoder.push(&frame);
+                let Ok(Some(Decoded::Message(message))) = decoder.next_message() else {
+                    panic!("a message");
+                };
+                if matches!(message, ToDevice::Update { .. }) {
+                    updates += 1;
+                    bytes += frame.len();
+                }
+                for event in screen.on_message(message, Instant::now()) {
+                    match event {
+                        ScreenEvent::Output(out) => drawn.extend(out),
+                        ScreenEvent::Screen { .. } => {}
+                        other => panic!("{other:?}"),
+                    }
                 }
             }
             Pop::Wait(at) if until.is_none_or(|until| at <= until) => {
@@ -223,32 +228,15 @@ fn coalesced(chunks: &[(u64, Vec<u8>)], window: Duration) -> Vec<(Vec<u8>, usize
             _ => break,
         }
     };
-    for (ms, bytes) in chunks {
+    for (ms, chunk) in chunks {
         let now = start + Duration::from_millis(*ms);
-        drain(&mut fanout, Some(now));
-        fanout.output_at(bytes, now);
+        pop_until(&mut fanout, Some(now));
+        fanout.output_at(chunk, now);
     }
-    drain(&mut fanout, None);
-    sent
-}
-
-/// (c): the coalesced updates through one zstd stream kept for the device.
-fn context_takeover(updates: &[(Vec<u8>, usize)]) -> usize {
-    use zstd::zstd_safe::CParameter;
-    let mut encoder = zstd::stream::write::Encoder::new(Vec::new(), 3).expect("encoder");
-    encoder
-        .set_parameter(CParameter::WindowLog(17))
-        .expect("window");
-    updates
-        .iter()
-        .enumerate()
-        .map(|(seq, (raw, _))| {
-            encoder.write_all(raw).expect("write");
-            encoder.flush().expect("flush");
-            let block = std::mem::take(encoder.get_mut());
-            frame_len(seq as u64, block)
-        })
-        .sum()
+    pop_until(&mut fanout, None);
+    let all: Vec<u8> = chunks.iter().flat_map(|(_, chunk)| chunk.clone()).collect();
+    assert!(drawn == all, "the device draws every byte");
+    (updates, bytes)
 }
 
 #[test]
@@ -261,35 +249,33 @@ fn screen_bytes_of_a_working_session() {
         let chunks = session(renderer);
         let raw: usize = chunks.iter().map(|(_, bytes)| bytes.len()).sum();
         let (a_count, a) = per_chunk(&chunks);
-        let updates = coalesced(&chunks, kriyon_remote::fanout::COALESCE);
-        let b: usize = updates.iter().map(|(_, len)| len).sum();
-        let c = context_takeover(&updates);
+        let (b_count, b) = through_fanout(&chunks, COALESCE, false);
+        let (c_count, c) = through_fanout(&chunks, COALESCE, true);
         let percent = |x: usize, of: usize| 100.0 * (1.0 - x as f64 / of as f64);
+        let rate = |x: usize| x as f64 / 60.0;
         println!("{name}: 60 s, {raw} raw bytes in {a_count} chunks");
         println!(
-            "  (a) per chunk:      {a_count:5} msgs {a:7} B  {:6.0} B/s",
-            a as f64 / 60.0
+            "  (a) per chunk:   {a_count:4} updates {a:7} B {:6.0} B/s",
+            rate(a)
         );
         println!(
-            "  (b) coalesced:      {:5} msgs {b:7} B  {:6.0} B/s  ({:.0}% under a)",
-            updates.len(),
-            b as f64 / 60.0,
+            "  (b) coalesced:   {b_count:4} updates {b:7} B {:6.0} B/s ({:.0}% under a)",
+            rate(b),
             percent(b, a)
         );
         println!(
-            "  (c) + takeover:     {:5} msgs {c:7} B  {:6.0} B/s  ({:.0}% under b)",
-            updates.len(),
-            c as f64 / 60.0,
+            "  (c) + streamed:  {c_count:4} updates {c:7} B {:6.0} B/s ({:.0}% under b)",
+            rate(c),
             percent(c, b)
         );
         for ms in [100, 200] {
-            let wider = coalesced(&chunks, Duration::from_millis(ms));
-            let size: usize = wider.iter().map(|(_, len)| len).sum();
+            let window = Duration::from_millis(ms);
+            let (count, framed) = through_fanout(&chunks, window, false);
+            let (_, streamed) = through_fanout(&chunks, window, true);
             println!(
-                "  (b) at {ms} ms:      {:5} msgs {size:7} B  {:6.0} B/s; with takeover {:6.0} B/s",
-                wider.len(),
-                size as f64 / 60.0,
-                context_takeover(&wider) as f64 / 60.0
+                "  at {ms} ms:       {count:4} updates {:6.0} B/s framed, {:6.0} B/s streamed",
+                rate(framed),
+                rate(streamed)
             );
         }
     }

@@ -1098,10 +1098,14 @@ async fn show_wanted(conn: &HostConn, session: &str) {
 /// view's, whatever order calls came in.
 async fn tell(conn: &HostConn, session: &str, stream: &Stream) -> Result<(), LinkError> {
     let mut writer = stream.writer.lock().await;
-    let (screen, read) = {
+    let (screen, read, host_minor) = {
         let c = conn.conn.lock().await;
         match c.wanted.get(session) {
-            Some(wanted) => (wanted.screen_now(), wanted.reading.clone()),
+            Some(wanted) => (
+                wanted.screen_now(),
+                wanted.reading.clone(),
+                c.view.protocol_minor.unwrap_or(0),
+            ),
             // Closed meanwhile: the close lets the stream go.
             None => return Ok(()),
         }
@@ -1116,7 +1120,7 @@ async fn tell(conn: &HostConn, session: &str, stream: &Stream) -> Result<(), Lin
         if screen.is_some() {
             // A new screen follows from the snapshot coming; what was queued
             // before it is not drawn.
-            if let Ok(fresh) = SessionScreen::new() {
+            if let Ok(fresh) = SessionScreen::for_host(host_minor) {
                 *lock(&stream.screen) = fresh;
             }
         }
@@ -1272,7 +1276,9 @@ async fn open_stream(
         })
         .await
         .map_err(link_err)?;
-    let screen = SessionScreen::new().map_err(|e| DeviceError::Link(format!("{e:?}")))?;
+    let host_minor = conn.conn.lock().await.view.protocol_minor.unwrap_or(0);
+    let screen =
+        SessionScreen::for_host(host_minor).map_err(|e| DeviceError::Link(format!("{e:?}")))?;
     let writer = Arc::new(Mutex::new(writer));
     let screen = Arc::new(std::sync::Mutex::new(screen));
     let reading: ReadingSlot = Arc::default();
