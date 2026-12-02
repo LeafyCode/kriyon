@@ -278,6 +278,19 @@ pub enum FromDevice {
     /// and answers `RelaySignInAnswer`. The device gets its token from its
     /// own poll; no token crosses the link.
     RelaySignInAsk { user_code: String },
+    /// Control stream: the folders inside `path`, or inside the home folder
+    /// when `None` ([Folder browsing], ADR-0068). Answered `Folders` or
+    /// `FolderRefused`, named by the device's `request` number.
+    ListFolders { request: u32, path: Option<String> },
+    /// Control stream: save the folder `path` as a project, or first make
+    /// the one folder `new_folder` inside it and save that (ADR-0068).
+    /// Answered `ProjectAdded` (a project already: its id) or
+    /// `FolderRefused`.
+    AddProject {
+        request: u32,
+        path: String,
+        new_folder: Option<String>,
+    },
 }
 
 /// The kind of a [`FromDevice`] message; its number is the message's tag on
@@ -299,10 +312,12 @@ pub enum FromDeviceKind {
     ReleaseControl = 12,
     ForgetPushToken = 13,
     RelaySignInAsk = 14,
+    ListFolders = 15,
+    AddProject = 16,
 }
 
 impl FromDeviceKind {
-    const ALL: [Self; 15] = [
+    const ALL: [Self; 17] = [
         Self::Hello,
         Self::Open,
         Self::Resync,
@@ -318,6 +333,8 @@ impl FromDeviceKind {
         Self::ReleaseControl,
         Self::ForgetPushToken,
         Self::RelaySignInAsk,
+        Self::ListFolders,
+        Self::AddProject,
     ];
 
     /// The kind with wire tag `tag`, if this side knows it.
@@ -349,6 +366,8 @@ impl FromDevice {
             Self::ReleaseControl { .. } => FromDeviceKind::ReleaseControl,
             Self::ForgetPushToken => FromDeviceKind::ForgetPushToken,
             Self::RelaySignInAsk { .. } => FromDeviceKind::RelaySignInAsk,
+            Self::ListFolders { .. } => FromDeviceKind::ListFolders,
+            Self::AddProject { .. } => FromDeviceKind::AddProject,
         }
     }
 }
@@ -481,6 +500,38 @@ pub enum ToDevice {
     RelaySignInAnswer {
         answer: SignInAnswer,
     },
+    /// Control stream: the answer to `ListFolders` `request`: the folder
+    /// listed (its canonical path, the home folder's for `None`), its
+    /// folders sorted by name, and `more` when there were more than sent.
+    Folders {
+        request: u32,
+        path: String,
+        #[serde(with = "crate::nested::list")]
+        folders: Vec<FolderInfo>,
+        more: bool,
+    },
+    /// Control stream: `AddProject` `request` saved (or found) project
+    /// `project_id`; a start may name it now.
+    ProjectAdded {
+        request: u32,
+        project_id: String,
+    },
+    /// Control stream: `ListFolders` or `AddProject` `request` was refused.
+    FolderRefused {
+        request: u32,
+        reason: RefuseReason,
+    },
+}
+
+/// One folder in a [Folder browsing] listing. A nested record (spec §3).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FolderInfo {
+    /// Its name, at most 255 bytes.
+    pub name: String,
+    /// A git repository's top.
+    pub is_git: bool,
+    /// A project on the host already.
+    pub is_project: bool,
 }
 
 /// How a host answered a [Shared sign-in].
@@ -748,7 +799,7 @@ mod tests {
         }
     }
 
-    fn device_samples() -> [(FromDevice, u8); 15] {
+    fn device_samples() -> [(FromDevice, u8); 17] {
         let s = || "s".to_string();
         [
             (
@@ -823,6 +874,21 @@ mod tests {
                 },
                 14,
             ),
+            (
+                FromDevice::ListFolders {
+                    request: 1,
+                    path: None,
+                },
+                15,
+            ),
+            (
+                FromDevice::AddProject {
+                    request: 1,
+                    path: s(),
+                    new_folder: None,
+                },
+                16,
+            ),
         ]
     }
 
@@ -835,8 +901,9 @@ mod tests {
             <FromDevice as Wire>::KNOWN_TAGS as usize,
             FromDeviceKind::ALL.len()
         );
-        let newest = ToDevice::RelaySignInAnswer {
-            answer: SignInAnswer::Approved,
+        let newest = ToDevice::FolderRefused {
+            request: 1,
+            reason: RefuseReason::FolderNotAllowed,
         };
         assert_eq!(<ToDevice as Wire>::KNOWN_TAGS, u32::from(tag(&newest)) + 1);
     }
@@ -860,6 +927,53 @@ mod tests {
         for (answer, expected) in answers {
             assert_eq!(tag(&answer), expected, "{answer:?}");
         }
+    }
+
+    /// Appended: [Folder browsing]'s answers (ADR-0068).
+    #[test]
+    fn folder_browsing_takes_the_next_tags() {
+        let listing = ToDevice::Folders {
+            request: 1,
+            path: "/Users/me".into(),
+            folders: vec![FolderInfo {
+                name: "app".into(),
+                is_git: true,
+                is_project: false,
+            }],
+            more: false,
+        };
+        assert_eq!(tag(&listing), 20);
+        let added = ToDevice::ProjectAdded {
+            request: 1,
+            project_id: "/Users/me/app".into(),
+        };
+        assert_eq!(tag(&added), 21);
+        let refused = ToDevice::FolderRefused {
+            request: 1,
+            reason: RefuseReason::FolderNotAllowed,
+        };
+        assert_eq!(tag(&refused), 22);
+    }
+
+    /// A listing's folders are nested records: a newer host may give each
+    /// more, and an older device still reads them.
+    #[test]
+    fn a_listing_round_trips() {
+        let listing = ToDevice::Folders {
+            request: 7,
+            path: "/Users/me".into(),
+            folders: vec![FolderInfo {
+                name: "app".into(),
+                is_git: true,
+                is_project: true,
+            }],
+            more: true,
+        };
+        let bytes = postcard::to_allocvec(&listing).expect("encodes");
+        assert_eq!(
+            postcard::from_bytes::<ToDevice>(&bytes).expect("decodes"),
+            listing
+        );
     }
 
     /// Appended (spec §8: only appends from the first release on): the host

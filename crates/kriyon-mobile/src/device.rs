@@ -1658,8 +1658,7 @@ pub(crate) mod tests {
             MobileError::from(StartError::Refused(RefuseReason::FolderNotAllowed)),
             MobileError::Refused {
                 reason: "FolderNotAllowed".into(),
-                words: "That project's folder isn't one sessions can start in on that computer."
-                    .into(),
+                words: "That folder isn't one Kriyon may use on that computer.".into(),
             }
         );
         assert_eq!(
