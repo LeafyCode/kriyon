@@ -151,6 +151,7 @@ func kind(_ error: MobileError) -> String {
   case .NotOpen: return "NotOpen"
   case .NoControl: return "NoControl"
   case .NoScreen: return "NoScreen"
+  case .Unsupported: return "Unsupported"
   }
 }
 
@@ -301,6 +302,17 @@ public final class KriyonNativeModule: Module {
     AsyncFunction("startSession") { (hostId: String, projectId: String, title: String?) -> String in
       try await rust {
         try await self.started().startSession(hostId: hostId, projectId: projectId, title: title)
+      }
+    }
+
+    // Folder browsing (ADR-0068): a listing as JSON, and a project's id.
+    AsyncFunction("listFolders") { (hostId: String, path: String?) -> String in
+      try await rust { try await self.started().listFolders(hostId: hostId, path: path) }
+    }
+
+    AsyncFunction("addProject") { (hostId: String, path: String, newFolder: String?) -> String in
+      try await rust {
+        try await self.started().addProject(hostId: hostId, path: path, newFolder: newFolder)
       }
     }
 

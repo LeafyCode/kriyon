@@ -954,7 +954,7 @@ impl DeviceRuntime {
         &self,
         host: &EndpointId,
         path: Option<String>,
-    ) -> Result<crate::host_runtime::FolderListing, StartError> {
+    ) -> Result<kriyon_remote::message::FolderListing, StartError> {
         let answer = self
             .ask_folders(host, |request| FromDevice::ListFolders { request, path })
             .await?;
@@ -964,7 +964,7 @@ impl DeviceRuntime {
                 folders,
                 more,
                 ..
-            } => Ok(crate::host_runtime::FolderListing {
+            } => Ok(kriyon_remote::message::FolderListing {
                 path,
                 folders,
                 more,

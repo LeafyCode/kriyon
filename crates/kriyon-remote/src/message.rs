@@ -534,6 +534,19 @@ pub struct FolderInfo {
     pub is_project: bool,
 }
 
+/// The folders of one folder, as a `Folders` answer carries them: what the
+/// host's app lists and what a device's caller gets.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FolderListing {
+    /// The folder listed, as its canonical path.
+    pub path: String,
+    /// Its folders, sorted by name, at most
+    /// `kriyon_core::folder_browse::MAX_LISTED_FOLDERS`.
+    pub folders: Vec<FolderInfo>,
+    /// There were more than those.
+    pub more: bool,
+}
+
 /// How a host answered a [Shared sign-in].
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum SignInAnswer {

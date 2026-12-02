@@ -236,17 +236,7 @@ pub trait ServeHost: Send + Sync + 'static {
     fn add_project(&self, path: &str, new_folder: Option<&str>) -> Result<String, RefuseReason>;
 }
 
-/// The folders of one folder, as a [Folder browsing] listing gives them.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct FolderListing {
-    /// The folder listed, as its canonical path.
-    pub path: String,
-    /// Its folders, sorted by name, at most
-    /// `kriyon_core::folder_browse::MAX_LISTED_FOLDERS`.
-    pub folders: Vec<kriyon_remote::message::FolderInfo>,
-    /// There were more than those.
-    pub more: bool,
-}
+pub use kriyon_remote::message::FolderListing;
 
 /// What a daemon event changed that the session's gate must hear.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]

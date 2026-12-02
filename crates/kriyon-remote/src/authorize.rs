@@ -318,7 +318,7 @@ pub fn authorize(
         // folder under home from a terminal.
         (FromDevice::ListFolders { .. } | FromDevice::AddProject { .. }, Stream::Control) => {
             controller()?;
-            check_folder_request(message)
+            check_folder_message(message)
         }
         // Giving back control, or alerts going off, takes nothing: any
         // paired device's own, even one it doesn't hold.
@@ -330,26 +330,46 @@ pub fn authorize(
     }
 }
 
-/// The spelling of a [Folder browsing] request's path and new folder name.
-/// The host checks the path on its disk against the home folder before it
-/// lists or saves anything.
-fn check_folder_request(message: &FromDevice) -> Verdict {
+/// The spelling of a [Folder browsing] request's message, by
+/// [`check_folder_request`]. Anything else fails closed.
+fn check_folder_message(message: &FromDevice) -> Verdict {
     match message {
-        FromDevice::ListFolders { path, .. } => path.as_deref().map_or(Ok(()), check_path_spelling),
+        FromDevice::ListFolders { path, .. } => check_folder_request(path.as_deref(), None),
         FromDevice::AddProject {
             path, new_folder, ..
-        } => {
-            check_path_spelling(path)?;
-            match new_folder {
-                Some(name) if !kriyon_core::folder_browse::new_folder_name_ok(name) => {
-                    Err(RefuseReason::OutOfRange)
-                }
-                _ => Ok(()),
-            }
-        }
-        // Only those two come here; anything else fails closed.
+        } => check_folder_request(Some(path), new_folder.as_deref()),
         _ => Err(RefuseReason::NotAllowed),
     }
+}
+
+/// A [Folder browsing] request's arguments, checked on the device before
+/// they are sent, by the rules the host's check holds them to: a path is a
+/// short one-line path ([`check_path_spelling`]); a new folder's name is one
+/// plain part (`kriyon_core::folder_browse::new_folder_name_ok`). The host
+/// checks the path on its disk against the home folder before it lists or
+/// saves anything.
+///
+/// # Errors
+/// [`RefuseReason::OutOfRange`] for either.
+pub fn check_folder_request(path: Option<&str>, new_folder: Option<&str>) -> Verdict {
+    path.map_or(Ok(()), check_path_spelling)?;
+    match new_folder {
+        Some(name) if !kriyon_core::folder_browse::new_folder_name_ok(name) => {
+            Err(RefuseReason::OutOfRange)
+        }
+        _ => Ok(()),
+    }
+}
+
+/// What a person reads when [`check_folder_request`] refuses a request.
+#[must_use]
+pub fn folder_request_words(path: Option<&str>, new_folder: Option<&str>) -> Option<&'static str> {
+    check_folder_request(path, new_folder).err()?;
+    Some(if check_folder_request(path, None).is_err() {
+        "That isn't a folder that computer listed."
+    } else {
+        "A folder's name is one plain name: no slashes, and not starting with a dot."
+    })
 }
 
 /// Run the write checks again inside the PTY-writer task, atomically with

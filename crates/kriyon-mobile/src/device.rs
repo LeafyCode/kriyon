@@ -11,7 +11,7 @@ use std::sync::Arc;
 use kriyon_relay_client::keeper::{now_s, InUse, PassKeeper, Rebind, CHECK_EVERY};
 use kriyon_relay_client::runtime::{RelayRuntime, RelaySetup, ThisDevice};
 use kriyon_remote::device_view::{host_summary, name_of, HostView, LinkFacts, Reachable};
-use kriyon_remote::message::{hex, parse_id_hex, EndpointId, Role};
+use kriyon_remote::message::{hex, parse_id_hex, EndpointId, RefuseReason, Role};
 use kriyon_remote::pairing::PairingInvite;
 use kriyon_remote_link::device::DevicePairing;
 use kriyon_remote_link::device_runtime::{
@@ -114,6 +114,41 @@ pub(crate) fn json(value: &impl serde::Serialize) -> String {
     serde_json::to_string(value).unwrap_or_default()
 }
 
+/// One folder of a [Folder browsing] listing, as the app reads it.
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct FolderJson<'a> {
+    name: &'a str,
+    is_git: bool,
+    is_project: bool,
+}
+
+/// A [Folder browsing] listing, as the app reads it.
+#[derive(serde::Serialize)]
+struct ListingJson<'a> {
+    path: &'a str,
+    folders: Vec<FolderJson<'a>>,
+    more: bool,
+}
+
+/// `listing` as the JSON the app reads: `{path, folders: [{name, isGit,
+/// isProject}], more}`.
+fn listing_json(listing: &kriyon_remote::message::FolderListing) -> String {
+    json(&ListingJson {
+        path: &listing.path,
+        folders: listing
+            .folders
+            .iter()
+            .map(|folder| FolderJson {
+                name: &folder.name,
+                is_git: folder.is_git,
+                is_project: folder.is_project,
+            })
+            .collect(),
+        more: listing.more,
+    })
+}
+
 /// Where one open session's screen goes: frames as the desktop's terminal
 /// view reads them (`kriyon_remote_link::device_runtime::screen_frame`).
 #[uniffi::export(with_foreign)]
@@ -159,6 +194,9 @@ pub enum MobileError {
     /// The computer refused a start: its reason by name (`FolderNotAllowed`),
     /// and in words to show.
     Refused { reason: String, words: String },
+    /// The computer's Kriyon is too old to know the request (it answered
+    /// `UnknownMessage`): the app hides what needs it.
+    Unsupported,
 }
 
 impl std::fmt::Display for MobileError {
@@ -172,6 +210,9 @@ impl std::fmt::Display for MobileError {
             Self::NotOpen => f.write_str("that session isn't open"),
             Self::NoControl => f.write_str("this phone doesn't have control"),
             Self::NoScreen => f.write_str("the screen hasn't arrived yet"),
+            Self::Unsupported => f.write_str(kriyon_remote::device_view::refusal_words(
+                RefuseReason::UnknownMessage,
+            )),
         }
     }
 }
@@ -179,6 +220,7 @@ impl std::fmt::Display for MobileError {
 impl From<StartError> for MobileError {
     fn from(error: StartError) -> Self {
         match error {
+            StartError::Refused(RefuseReason::UnknownMessage) => Self::Unsupported,
             StartError::Refused(reason) => Self::Refused {
                 reason: name_of(&reason),
                 words: error.words().to_string(),
@@ -1245,6 +1287,62 @@ impl MobileDevice {
             .await??)
     }
 
+    /// The folders inside `path` on a paired computer, or inside its home
+    /// folder for `None` ([Folder browsing], ADR-0068), as JSON: `{path,
+    /// folders: [{name, isGit, isProject}], more}`. Asked once, on the link
+    /// up now.
+    ///
+    /// # Errors
+    /// An id or path that isn't one, not connected, the computer's refusal,
+    /// or [`MobileError::Unsupported`] from one too old to browse.
+    pub async fn list_folders(
+        &self,
+        host_id: String,
+        path: Option<String>,
+    ) -> Result<String, MobileError> {
+        let host = parse_host_id(&host_id)?;
+        if let Some(words) = kriyon_remote::authorize::folder_request_words(path.as_deref(), None) {
+            return Err(MobileError::Invalid {
+                reason: words.to_string(),
+            });
+        }
+        let device = Arc::clone(&self.shared.device);
+        let listing = self
+            .shared
+            .on_runtime(async move { device.list_folders(&host, path).await })
+            .await??;
+        Ok(listing_json(&listing))
+    }
+
+    /// Save the folder `path` on a paired computer as a project, or first
+    /// make the one folder `new_folder` inside it and save that: the
+    /// project's id (one it had already, if it was one), which a start may
+    /// name once the computer answers.
+    ///
+    /// # Errors
+    /// As [`Self::list_folders`]; a new folder's name must be one plain part.
+    pub async fn add_project(
+        &self,
+        host_id: String,
+        path: String,
+        new_folder: Option<String>,
+    ) -> Result<String, MobileError> {
+        let host = parse_host_id(&host_id)?;
+        let new_folder = new_folder.map(|name| name.trim().to_string());
+        if let Some(words) =
+            kriyon_remote::authorize::folder_request_words(Some(&path), new_folder.as_deref())
+        {
+            return Err(MobileError::Invalid {
+                reason: words.to_string(),
+            });
+        }
+        let device = Arc::clone(&self.shared.device);
+        Ok(self
+            .shared
+            .on_runtime(async move { device.add_project(&host, &path, new_folder).await })
+            .await??)
+    }
+
     /// Type `bytes` into a session this phone has control of.
     ///
     /// # Errors
@@ -1669,6 +1767,62 @@ pub(crate) mod tests {
             MobileError::from(StartError::Gone),
             MobileError::Link { .. }
         ));
+    }
+
+    #[test]
+    fn a_computer_too_old_to_browse_folders_says_so_by_its_own_kind() {
+        assert_eq!(
+            MobileError::from(StartError::Refused(RefuseReason::UnknownMessage)),
+            MobileError::Unsupported
+        );
+    }
+
+    #[test]
+    fn a_folder_request_is_checked_here_before_it_is_sent() {
+        let store = Arc::new(Memory::default());
+        let device = phone(&store);
+        let host = "ab".repeat(32);
+        let listed = run({
+            let device = Arc::clone(&device);
+            let host = host.clone();
+            async move { device.list_folders(host, None).await }
+        });
+        assert_eq!(listed, Err(MobileError::NotConnected));
+        let added = run({
+            let device = Arc::clone(&device);
+            let host = host.clone();
+            async move {
+                device
+                    .add_project(host, "/Users/me".into(), Some("a/b".into()))
+                    .await
+            }
+        });
+        assert!(
+            matches!(added, Err(MobileError::Invalid { .. })),
+            "{added:?}"
+        );
+        let bad_path = run({
+            let device = Arc::clone(&device);
+            async move { device.list_folders(host, Some("/a\nb".into())).await }
+        });
+        assert!(matches!(bad_path, Err(MobileError::Invalid { .. })));
+    }
+
+    #[test]
+    fn a_listing_reaches_the_app_as_json() {
+        let listing = kriyon_remote::message::FolderListing {
+            path: "/Users/me".into(),
+            folders: vec![kriyon_remote::message::FolderInfo {
+                name: "app".into(),
+                is_git: true,
+                is_project: false,
+            }],
+            more: true,
+        };
+        assert_eq!(
+            listing_json(&listing),
+            r#"{"path":"/Users/me","folders":[{"name":"app","isGit":true,"isProject":false}],"more":true}"#
+        );
     }
 
     #[test]

@@ -86,8 +86,27 @@ export type KriyonErrorCode =
   | "NoScreen"
   | "Link"
   | "Refused"
+  | "Unsupported"
   | "NotStarted"
   | "NoPairing";
+
+/** One folder in a computer's listing (Rust `FolderInfo`). */
+export interface FolderEntry {
+  /** A git repository's top. */
+  isGit: boolean;
+  /** A project on the computer already. */
+  isProject: boolean;
+  name: string;
+}
+
+/** The folders of one folder on a computer (Rust `FolderListing`). */
+export interface FolderListing {
+  folders: FolderEntry[];
+  /** More folders than the computer sent (it sends 500 at most). */
+  more: boolean;
+  /** The folder listed, as the computer spells it. */
+  path: string;
+}
 
 /** The module's events, by name. */
 interface KriyonNativeEvents {
@@ -101,6 +120,17 @@ interface KriyonNativeModule {
     event: E,
     listener: KriyonNativeEvents[E]
   ) => EventSubscription;
+  /**
+   * Saves a folder on a computer as a project, or first makes the one
+   * folder `newFolder` inside it; resolves to the project's id (one it had
+   * already, if the folder was one). Rejects `Unsupported` from a computer
+   * too old for it.
+   */
+  addProject: (
+    hostId: string,
+    path: string,
+    newFolder: string | null
+  ) => Promise<string>;
   /** Whether this phone's alerts are on, as the person left them. */
   alertsOn: () => boolean;
   /**
@@ -133,6 +163,12 @@ interface KriyonNativeModule {
     sessionId: string,
     bytes: Uint8Array
   ) => Promise<void>;
+  /**
+   * The folders inside `path` on a computer, or its home folder for null,
+   * as JSON ({@link FolderListing}). Rejects `Unsupported` from a computer
+   * too old to browse.
+   */
+  listFolders: (hostId: string, path: string | null) => Promise<string>;
   /**
    * Starts pairing; resolves to the code step as JSON: `{code, role,
    * expiresAtMs}`, the code to type into the computer, the role it offers
