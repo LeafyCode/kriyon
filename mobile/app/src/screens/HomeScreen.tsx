@@ -7,7 +7,13 @@
  * and diff, plan use) simply don't show.
  */
 import { useState } from "react";
-import { Pressable, ScrollView, Text, View } from "react-native";
+import {
+  Pressable,
+  RefreshControl,
+  ScrollView,
+  Text,
+  View,
+} from "react-native";
 import type {
   HostSummary,
   PlanUsage,
@@ -591,8 +597,16 @@ function Computer({
 export function HomeScreen() {
   const hosts = usePhone((state) => state.hosts);
   const states = usePhone((state) => state.states);
-  const { show } = usePhone.getState();
+  const { refresh, show } = usePhone.getState();
   const { t, text } = useLook();
+  // Pulled down: every computer is dialed at once. The spinner shows a
+  // moment, as the links answer on their own.
+  const [pulled, setPulled] = useState(false);
+  const pull = () => {
+    setPulled(true);
+    refresh();
+    setTimeout(() => setPulled(false), 800);
+  };
   // Each second while a running clock shows ("Running 3:12"), else each 30 s.
   const clock = Object.values(states).some((summary) =>
     summary.sessions.some((one) => Boolean(one.runningSinceMs))
@@ -609,6 +623,15 @@ export function HomeScreen() {
         paddingHorizontal: 16,
         paddingTop: 12,
       }}
+      refreshControl={
+        <RefreshControl
+          colors={[t.accentBright]}
+          onRefresh={pull}
+          progressBackgroundColor={t.card}
+          refreshing={pulled}
+          tintColor={t.accentBright}
+        />
+      }
       style={{ backgroundColor: t.bg, flex: 1 }}
     >
       <View style={{ gap: 16 }}>

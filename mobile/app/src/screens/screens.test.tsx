@@ -1,5 +1,5 @@
 import { beforeEach, expect, jest, test } from "@jest/globals";
-import { fireEvent, render, screen } from "@testing-library/react-native";
+import { act, fireEvent, render, screen } from "@testing-library/react-native";
 import fixture from "../../../../src/remote/fixtures/summaries.json" with {
   type: "json",
 };
@@ -416,4 +416,19 @@ test("a pairing asked through the relay account says nothing of a QR code", asyn
     screen.getByLabelText("Step 2 of 2: Confirm on the computer")
   ).toBeOnTheScreen();
   expect(screen.getByText("1 · Ask the computer")).toBeOnTheScreen();
+});
+
+test("pulling Home down dials every computer again at once", async () => {
+  usePhone.setState({ hosts: [paired], states: { [MAC]: connected } });
+  const view = await render(<HomeScreen />);
+  // The pull, as the scroll view's refresh control hears it.
+  const scroll = view.root;
+  if (!scroll) {
+    throw new Error("Home renders a scroll view");
+  }
+  const control = (
+    scroll.props.refreshControl as { props: { onRefresh: () => void } }
+  ).props;
+  await act(() => control.onRefresh());
+  expect(native.wake).toHaveBeenCalledTimes(1);
 });

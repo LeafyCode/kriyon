@@ -225,6 +225,8 @@ interface PhoneStore {
   readEntries: (hostId: string, sessionId: string, on: boolean) => void;
   /** The sessions being read now, by [`readableKey`]. */
   reading: Record<string, true>;
+  /** Dial every computer not linked now, at once: pull down on Home. */
+  refresh: () => void;
   /** Read a session's entries again, after it had none. */
   retryReadable: (hostId: string, sessionId: string) => void;
   screen: Screen;
@@ -581,6 +583,14 @@ export const usePhone = create<PhoneStore>((set, get) => ({
   views: {},
   sendMessage: (hostId, sessionId, text) =>
     KriyonNative.compose(hostId, sessionId, text),
+
+  refresh: () => {
+    try {
+      KriyonNative.wake();
+    } catch {
+      // Not started yet: nothing to dial.
+    }
+  },
 
   show: (screen) =>
     set({
