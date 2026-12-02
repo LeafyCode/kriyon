@@ -215,7 +215,28 @@ pub trait ServeHost: Send + Sync + 'static {
     /// `device` gives back control of session `id`, if it holds it: as
     /// [`ServeHost::release`] for that one session. May block.
     fn give_back(&self, id: &str, device: &EndpointId);
+    /// The folders inside `path`, or inside the home folder for `None`, for
+    /// a Controller's [Folder browsing] (ADR-0068): `path` checked first
+    /// against the home folder alone (`kriyon_core::folder::check_folder`).
+    /// Blocking: it reads the disk.
+    ///
+    /// # Errors
+    /// [`RefuseReason::FolderNotAllowed`] for a path the check refuses, or a
+    /// folder that can't be read.
+    fn list_folders(&self, path: Option<&str>) -> Result<FolderListing, RefuseReason>;
+    /// Save the folder `path` as a project, or first make the one folder
+    /// `new_folder` inside it and save that, held to the same check as
+    /// [`ServeHost::list_folders`]: the project's id, an existing one's when
+    /// the folder is a project already. The desktop shows it at once.
+    /// Blocking: it touches the disk and the store.
+    ///
+    /// # Errors
+    /// [`RefuseReason::FolderNotAllowed`] when the check refuses, or the
+    /// folder can't be made or saved.
+    fn add_project(&self, path: &str, new_folder: Option<&str>) -> Result<String, RefuseReason>;
 }
+
+pub use kriyon_remote::message::FolderListing;
 
 /// What a daemon event changed that the session's gate must hear.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -1106,6 +1127,21 @@ impl Serve {
                 ));
                 continue;
             }
+            if let Decoded::Message(
+                FromDevice::ListFolders { request, .. } | FromDevice::AddProject { request, .. },
+            ) = &message
+            {
+                let request = *request;
+                // On its own task: it reads the disk.
+                tokio::spawn(self.clone().folders(
+                    device,
+                    role,
+                    message,
+                    request,
+                    Arc::clone(&out),
+                ));
+                continue;
+            }
             let facts = self
                 .facts(device, role, named_session(None, &message), false)
                 .await;
@@ -1231,6 +1267,57 @@ impl Serve {
             },
             Err(reason) => refused(reason),
         });
+    }
+
+    /// Answer one [Folder browsing] request, named by its `request`: the
+    /// check, then the listing (`Folders`) or the add (`ProjectAdded`, after
+    /// every device heard the new project list), or `FolderRefused`.
+    async fn folders(
+        self,
+        device: EndpointId,
+        role: Role,
+        message: Decoded<FromDevice>,
+        request: u32,
+        out: Arc<ControlOut>,
+    ) {
+        let refused = |reason| ToDevice::FolderRefused { request, reason };
+        let facts = self.facts(device, role, None, false).await;
+        if let Err(reason) = authorize(&device, Stream::Control, &message, &facts) {
+            out.send(&refused(reason));
+            return;
+        }
+        let Decoded::Message(message) = message else {
+            return;
+        };
+        let serve = self.clone();
+        let answer = self
+            .blocking(move |host| match message {
+                FromDevice::ListFolders { path, .. } => {
+                    let listing = host.list_folders(path.as_deref())?;
+                    Ok(ToDevice::Folders {
+                        request,
+                        path: listing.path,
+                        folders: listing.folders,
+                        more: listing.more,
+                    })
+                }
+                FromDevice::AddProject {
+                    path, new_folder, ..
+                } => {
+                    let project_id = host.add_project(&path, new_folder.as_deref())?;
+                    // Told first, so the device can start a session in it
+                    // as soon as it hears the answer.
+                    serve.projects_changed();
+                    Ok(ToDevice::ProjectAdded {
+                        request,
+                        project_id,
+                    })
+                }
+                _ => Err(RefuseReason::NotAllowed),
+            })
+            .await
+            .unwrap_or(Err(RefuseReason::FolderNotAllowed));
+        out.send(&answer.unwrap_or_else(refused));
     }
 
     /// The first message on a session stream, `Open`, checked: the session
@@ -2478,6 +2565,124 @@ mod tests {
                 }
             );
             assert!(world.fake.starts.lock().is_empty(), "nothing started again");
+        });
+    }
+
+    #[test]
+    fn a_controller_lists_folders_and_hears_them_by_its_request() {
+        run(async {
+            let world = world().await;
+            let listing = FolderListing {
+                path: "/Users/me".into(),
+                folders: vec![kriyon_remote::message::FolderInfo {
+                    name: "app".into(),
+                    is_git: true,
+                    is_project: false,
+                }],
+                more: false,
+            };
+            *world.fake.folder_listing.lock() = Ok(listing.clone());
+            let (_c, _cl, mut cw, mut cr) = device(&world, 3, Role::Controller).await;
+            cw.send(&FromDevice::ListFolders {
+                request: 4,
+                path: None,
+            })
+            .await
+            .expect("sent");
+            assert_eq!(
+                next(&mut cr).await,
+                ToDevice::Folders {
+                    request: 4,
+                    path: listing.path,
+                    folders: listing.folders,
+                    more: false,
+                }
+            );
+            *world.fake.folder_listing.lock() = Err(RefuseReason::FolderNotAllowed);
+            cw.send(&FromDevice::ListFolders {
+                request: 5,
+                path: Some("/etc".into()),
+            })
+            .await
+            .expect("sent");
+            assert_eq!(
+                next(&mut cr).await,
+                ToDevice::FolderRefused {
+                    request: 5,
+                    reason: RefuseReason::FolderNotAllowed,
+                }
+            );
+            assert_eq!(
+                world.fake.listed.lock().clone(),
+                vec![None, Some("/etc".to_string())]
+            );
+        });
+    }
+
+    #[test]
+    fn an_added_project_is_in_the_project_list_before_its_answer() {
+        run(async {
+            let world = world().await;
+            let (_c, _cl, mut cw, mut cr) = device(&world, 3, Role::Controller).await;
+            cw.send(&FromDevice::AddProject {
+                request: 9,
+                path: "/Users/me".into(),
+                new_folder: Some("fresh".into()),
+            })
+            .await
+            .expect("sent");
+            let ToDevice::ProjectList { projects } = next(&mut cr).await else {
+                panic!("the project list first");
+            };
+            assert!(projects.iter().any(|p| p.id == "/Users/me/fresh"));
+            assert_eq!(
+                next(&mut cr).await,
+                ToDevice::ProjectAdded {
+                    request: 9,
+                    project_id: "/Users/me/fresh".into(),
+                }
+            );
+            assert_eq!(
+                world.fake.added.lock().clone(),
+                vec![("/Users/me".to_string(), Some("fresh".to_string()))]
+            );
+        });
+    }
+
+    #[test]
+    fn a_viewer_may_not_browse_or_add_and_the_host_is_not_asked() {
+        run(async {
+            let world = world().await;
+            let (_v, _vl, mut vw, mut vr) = device(&world, 3, Role::Viewer).await;
+            vw.send(&FromDevice::ListFolders {
+                request: 1,
+                path: None,
+            })
+            .await
+            .expect("sent");
+            assert_eq!(
+                next(&mut vr).await,
+                ToDevice::FolderRefused {
+                    request: 1,
+                    reason: RefuseReason::NotAllowed,
+                }
+            );
+            vw.send(&FromDevice::AddProject {
+                request: 2,
+                path: "/Users/me".into(),
+                new_folder: None,
+            })
+            .await
+            .expect("sent");
+            assert_eq!(
+                next(&mut vr).await,
+                ToDevice::FolderRefused {
+                    request: 2,
+                    reason: RefuseReason::NotAllowed,
+                }
+            );
+            assert!(world.fake.listed.lock().is_empty());
+            assert!(world.fake.added.lock().is_empty());
         });
     }
 

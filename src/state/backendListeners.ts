@@ -2,6 +2,7 @@ import {
   onCompanionChanged,
   onFocusSession,
   onPlanLimits,
+  onProjectAdded,
   onSessionActivity,
   onSessionAdded,
   onSessionBaseline,
@@ -38,6 +39,8 @@ export function installSessionListeners(): () => void {
     onEvent(onCompanionChanged, () => {
       handleSessionRequests();
     }),
+    // A device added a project (ADR-0068): it joins the sidebar.
+    onEvent(onProjectAdded, (row) => sessions().addProject(row)),
     // A device started a session: it joins the sidebar.
     onEvent(onSessionAdded, (row) => sessions().noteSessionAdded(row)),
     // A baseline slower than the start's wait (ADR 0015) came later.

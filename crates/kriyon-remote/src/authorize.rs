@@ -69,14 +69,22 @@ pub const MAX_PROJECT_ID: usize = 4096;
 /// # Errors
 /// [`RefuseReason::OutOfRange`] for either.
 pub fn check_start_request(project_id: &str, title: Option<&str>) -> Result<(), RefuseReason> {
-    if project_id.is_empty()
-        || project_id.len() > MAX_PROJECT_ID
-        || project_id.chars().any(char::is_control)
-    {
-        return Err(RefuseReason::OutOfRange);
-    }
+    check_path_spelling(project_id)?;
     if let Some(title) = title {
         crate::text::check_shown_text(title, MAX_TITLE)?;
+    }
+    Ok(())
+}
+
+/// A project id or a folder path from a device: not empty, at most
+/// [`MAX_PROJECT_ID`] bytes, one line (no control characters). Whether it
+/// names a folder the device may have is the host's to check on its disk.
+///
+/// # Errors
+/// [`RefuseReason::OutOfRange`].
+pub fn check_path_spelling(path: &str) -> Result<(), RefuseReason> {
+    if path.is_empty() || path.len() > MAX_PROJECT_ID || path.chars().any(char::is_control) {
+        return Err(RefuseReason::OutOfRange);
     }
     Ok(())
 }
@@ -306,6 +314,12 @@ pub fn authorize(
             }
             Ok(())
         }
+        // [Folder browsing] (ADR-0068): a Controller may already reach every
+        // folder under home from a terminal.
+        (FromDevice::ListFolders { .. } | FromDevice::AddProject { .. }, Stream::Control) => {
+            controller()?;
+            check_folder_message(message)
+        }
         // Giving back control, or alerts going off, takes nothing: any
         // paired device's own, even one it doesn't hold.
         (FromDevice::ReleaseControl { .. } | FromDevice::ForgetPushToken, Stream::Control) => {
@@ -314,6 +328,48 @@ pub fn authorize(
         // A known message on a stream it doesn't belong to.
         _ => Err(RefuseReason::NotAllowed),
     }
+}
+
+/// The spelling of a [Folder browsing] request's message, by
+/// [`check_folder_request`]. Anything else fails closed.
+fn check_folder_message(message: &FromDevice) -> Verdict {
+    match message {
+        FromDevice::ListFolders { path, .. } => check_folder_request(path.as_deref(), None),
+        FromDevice::AddProject {
+            path, new_folder, ..
+        } => check_folder_request(Some(path), new_folder.as_deref()),
+        _ => Err(RefuseReason::NotAllowed),
+    }
+}
+
+/// A [Folder browsing] request's arguments, checked on the device before
+/// they are sent, by the rules the host's check holds them to: a path is a
+/// short one-line path ([`check_path_spelling`]); a new folder's name is one
+/// plain part (`kriyon_core::folder_browse::new_folder_name_ok`). The host
+/// checks the path on its disk against the home folder before it lists or
+/// saves anything.
+///
+/// # Errors
+/// [`RefuseReason::OutOfRange`] for either.
+pub fn check_folder_request(path: Option<&str>, new_folder: Option<&str>) -> Verdict {
+    path.map_or(Ok(()), check_path_spelling)?;
+    match new_folder {
+        Some(name) if !kriyon_core::folder_browse::new_folder_name_ok(name) => {
+            Err(RefuseReason::OutOfRange)
+        }
+        _ => Ok(()),
+    }
+}
+
+/// What a person reads when [`check_folder_request`] refuses a request.
+#[must_use]
+pub fn folder_request_words(path: Option<&str>, new_folder: Option<&str>) -> Option<&'static str> {
+    check_folder_request(path, new_folder).err()?;
+    Some(if check_folder_request(path, None).is_err() {
+        "That isn't a folder that computer listed."
+    } else {
+        "A folder's name is one plain name: no slashes, and not starting with a dot."
+    })
 }
 
 /// Run the write checks again inside the PTY-writer task, atomically with
@@ -708,6 +764,81 @@ mod tests {
             );
         }
         assert_eq!(check(&h, PHONE, Stream::Control, ask("ABCD-1234")), Ok(()));
+    }
+
+    // Row: ListFolders and AddProject — role, stream, spelling (ADR-0068).
+    // The disk check (`check_folder` against the home folder) is the host's.
+
+    fn list(path: Option<&str>) -> FromDevice {
+        FromDevice::ListFolders {
+            request: 1,
+            path: path.map(str::to_string),
+        }
+    }
+
+    fn add(path: &str, new_folder: Option<&str>) -> FromDevice {
+        FromDevice::AddProject {
+            request: 1,
+            path: path.into(),
+            new_folder: new_folder.map(str::to_string),
+        }
+    }
+
+    #[test]
+    fn only_a_controller_may_browse_folders_or_add_a_project() {
+        let (h, _) = host();
+        for message in [list(None), list(Some("/Users/me")), add("/Users/me", None)] {
+            assert_eq!(check(&h, PHONE, Stream::Control, message.clone()), Ok(()));
+            assert_eq!(
+                check(&h, VIEWER, Stream::Control, message.clone()),
+                Err(RefuseReason::NotAllowed),
+                "{message:?}"
+            );
+            assert_eq!(
+                check(&h, STRANGER, Stream::Control, message.clone()),
+                Err(RefuseReason::NotPaired)
+            );
+            assert_eq!(
+                check(&h, PHONE, SESSION, message.clone()),
+                Err(RefuseReason::NotAllowed),
+                "only on the control stream"
+            );
+        }
+    }
+
+    #[test]
+    fn a_folder_path_is_a_short_one_line_path() {
+        let (h, _) = host();
+        let long = "/".to_string() + &"a".repeat(MAX_PROJECT_ID);
+        for bad in ["", "/Users/me\n/x", long.as_str()] {
+            assert_eq!(
+                check(&h, PHONE, Stream::Control, list(Some(bad))),
+                Err(RefuseReason::OutOfRange),
+                "{bad:?}"
+            );
+            assert_eq!(
+                check(&h, PHONE, Stream::Control, add(bad, None)),
+                Err(RefuseReason::OutOfRange),
+                "{bad:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_new_folder_is_one_plain_name() {
+        let (h, _) = host();
+        assert_eq!(
+            check(&h, PHONE, Stream::Control, add("/Users/me", Some("app"))),
+            Ok(())
+        );
+        let long = "x".repeat(256);
+        for bad in ["", ".", "..", ".git", "a/b", "a\\b", "a\tb", long.as_str()] {
+            assert_eq!(
+                check(&h, PHONE, Stream::Control, add("/Users/me", Some(bad))),
+                Err(RefuseReason::OutOfRange),
+                "{bad:?}"
+            );
+        }
     }
 
     #[test]

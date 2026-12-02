@@ -252,7 +252,14 @@ struct Conn {
     starting: HashMap<RequestId, PendingStart>,
     /// A [Shared sign-in] asked for and not yet answered.
     sign_in: Option<tokio::sync::oneshot::Sender<SignInAnswer>>,
+    /// [Folder browsing] requests not yet answered, by request number. Not
+    /// sent again: a link that ends drops them, and whoever waits hears so.
+    folders: HashMap<u32, FolderWait>,
 }
+
+/// Where the host's answer to a [Folder browsing] request goes: its answer
+/// message, or why it was refused.
+type FolderWait = tokio::sync::oneshot::Sender<Result<ToDevice, RefuseReason>>;
 
 struct PendingStart {
     message: FromDevice,
@@ -279,7 +286,8 @@ impl Drop for Waiting {
     }
 }
 
-/// Why a session couldn't be started on a host.
+/// Why a session couldn't be started on a host, or a [Folder browsing]
+/// request couldn't be answered.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum StartError {
     /// The host refused it, or it failed there.
@@ -610,7 +618,11 @@ impl DeviceRuntime {
             })
             .await;
             // Only the host saying this device isn't paired ends it.
-            staying.conn.lock().await.starting.clear();
+            {
+                let mut c = staying.conn.lock().await;
+                c.starting.clear();
+                c.folders.clear();
+            }
             set_state(&staying, host.id, LinkState::Removed, events.as_ref()).await;
         });
         let old = conn
@@ -637,8 +649,10 @@ impl DeviceRuntime {
             task.abort();
         }
         drop_link(&conn).await;
-        // Whoever waits on a start hears it's gone.
-        conn.conn.lock().await.starting.clear();
+        // Whoever waits on a start or a folder request hears it's gone.
+        let mut c = conn.conn.lock().await;
+        c.starting.clear();
+        c.folders.clear();
     }
 
     /// How many starts on `host` wait for an answer.
@@ -928,6 +942,96 @@ impl DeviceRuntime {
         )
         .await?;
         Ok(answered.await.unwrap_or(SignInAnswer::Unknown))
+    }
+
+    /// The folders inside `path` on `host`, or inside its home folder for
+    /// `None` ([Folder browsing], ADR-0068), once it answers.
+    ///
+    /// # Errors
+    /// [`StartError`]: refused (`UnknownMessage` from a host too old to
+    /// browse), not paired here, or the link ended before the answer.
+    pub async fn list_folders(
+        &self,
+        host: &EndpointId,
+        path: Option<String>,
+    ) -> Result<kriyon_remote::message::FolderListing, StartError> {
+        let answer = self
+            .ask_folders(host, |request| FromDevice::ListFolders { request, path })
+            .await?;
+        match answer {
+            ToDevice::Folders {
+                path,
+                folders,
+                more,
+                ..
+            } => Ok(kriyon_remote::message::FolderListing {
+                path,
+                folders,
+                more,
+            }),
+            _ => Err(StartError::Gone),
+        }
+    }
+
+    /// Have `host` save its folder `path` as a project, or first make the
+    /// one folder `new_folder` inside it and save that: the project's id
+    /// (an existing project's when it is one already), once it answers.
+    ///
+    /// # Errors
+    /// As [`Self::list_folders`].
+    pub async fn add_project(
+        &self,
+        host: &EndpointId,
+        path: &str,
+        new_folder: Option<String>,
+    ) -> Result<String, StartError> {
+        let path = path.to_string();
+        let answer = self
+            .ask_folders(host, |request| FromDevice::AddProject {
+                request,
+                path,
+                new_folder,
+            })
+            .await?;
+        match answer {
+            ToDevice::ProjectAdded { project_id, .. } => Ok(project_id),
+            _ => Err(StartError::Gone),
+        }
+    }
+
+    /// Send the [Folder browsing] request `ask` makes with a fresh request
+    /// number, and wait for its answer on this link.
+    async fn ask_folders(
+        &self,
+        host: &EndpointId,
+        ask: impl FnOnce(u32) -> FromDevice,
+    ) -> Result<ToDevice, StartError> {
+        let conn = self
+            .host(host)
+            .await
+            .map_err(|_| StartError::NotConnected)?;
+        // Never 0 and rising, as a write's id.
+        let request = fresh_write_id();
+        let (answer, answered) = tokio::sync::oneshot::channel();
+        let control = {
+            let mut c = conn.conn.lock().await;
+            let control = c
+                .control
+                .clone()
+                .filter(|_| c.state == Some(LinkState::Connected))
+                .ok_or(StartError::NotConnected)?;
+            c.folders.insert(request, answer);
+            control
+        };
+        if control.lock().await.send(&ask(request)).await.is_err() {
+            conn.conn.lock().await.folders.remove(&request);
+            return Err(StartError::Gone);
+        }
+        match answered.await {
+            Ok(Ok(message)) => Ok(message),
+            Ok(Err(reason)) => Err(StartError::Refused(reason)),
+            Err(_) => Err(StartError::Gone),
+        }
     }
 
     /// Have `host` forget this device's push token: its alerts are off.
@@ -1353,6 +1457,8 @@ async fn run_link(
         let mut c = conn.conn.lock().await;
         c.link = None;
         c.control = None;
+        // Asked on this link only: whoever waits hears it's gone.
+        c.folders.clear();
         for (_, open) in c.sessions.drain() {
             open.reader.abort();
         }
@@ -1379,10 +1485,10 @@ async fn run_link(
     (welcomed, code)
 }
 
-/// Hand `message` to whoever waits on it here: a start's answer, or a
-/// [Shared sign-in]'s (or a host too old to know that ask: the only ask an
-/// `UnknownMessage` can be about while one waits). Returns whether it was
-/// one of those.
+/// Hand `message` to whoever waits on it here: a start's answer, a
+/// [Folder browsing] request's, or a [Shared sign-in]'s (or a host too old
+/// to know those asks: the only asks an `UnknownMessage` can be about while
+/// one waits). Returns whether it was one of those.
 fn answer_waiting(c: &mut Conn, message: &ToDevice) -> bool {
     let start = match message {
         ToDevice::StartResult {
@@ -1395,6 +1501,33 @@ fn answer_waiting(c: &mut Conn, message: &ToDevice) -> bool {
     if let Some((request_id, answer)) = start {
         if let Some(pending) = c.starting.remove(&request_id) {
             let _ = pending.answer.send(answer);
+        }
+        return true;
+    }
+    let folder = match message {
+        ToDevice::Folders { request, .. } | ToDevice::ProjectAdded { request, .. } => {
+            Some((*request, Ok(message.clone())))
+        }
+        ToDevice::FolderRefused { request, reason } => Some((*request, Err(*reason))),
+        _ => None,
+    };
+    if let Some((request, answer)) = folder {
+        if let Some(waiting) = c.folders.remove(&request) {
+            let _ = waiting.send(answer);
+        }
+        return true;
+    }
+    // A host too old for [Folder browsing] knows a shared sign-in (older),
+    // so its `UnknownMessage` is about the folder requests while any wait.
+    if matches!(
+        message,
+        ToDevice::Refused {
+            reason: RefuseReason::UnknownMessage
+        }
+    ) && !c.folders.is_empty()
+    {
+        for (_, waiting) in c.folders.drain() {
+            let _ = waiting.send(Err(RefuseReason::UnknownMessage));
         }
         return true;
     }
@@ -2245,6 +2378,18 @@ mod tests {
         EndpointId,
         tokio::task::JoinHandle<Option<FromDevice>>,
     ) {
+        one_ask_host(move |_| answer).await
+    }
+
+    /// A host that welcomes the device, reads one control message, and
+    /// answers it with what `answer` makes of it.
+    async fn one_ask_host(
+        answer: impl FnOnce(Option<&FromDevice>) -> ToDevice + Send + 'static,
+    ) -> (
+        DeviceRuntime,
+        EndpointId,
+        tokio::task::JoinHandle<Option<FromDevice>>,
+    ) {
         let (rt, me) = device_runtime().await;
         let paired = Arc::new(MemoryPaired::of([(me, Role::Controller)]));
         let host = Arc::new(
@@ -2271,7 +2416,7 @@ mod tests {
                 Ok(Some(Decoded::Message(message))) => Some(message),
                 _ => None,
             };
-            out.send(&answer).await.expect("answer");
+            out.send(&answer(asked.as_ref())).await.expect("answer");
             // Keep the link up until the device heard it.
             tokio::time::sleep(Duration::from_secs(2)).await;
             drop(serving);
@@ -2329,6 +2474,81 @@ mod tests {
                 rt.ask_relay_sign_in(&host, "ABCD1234").await,
                 Ok(SignInAnswer::Unknown),
                 "sign in in the browser instead"
+            );
+        });
+    }
+
+    /// The request number the host answers is the one the device asked with.
+    fn request_of(asked: Option<&FromDevice>) -> u32 {
+        match asked {
+            Some(
+                FromDevice::ListFolders { request, .. } | FromDevice::AddProject { request, .. },
+            ) => *request,
+            other => panic!("not a folder request: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_device_lists_a_hosts_folders_and_hears_them() {
+        use kriyon_remote::message::FolderInfo;
+        run(async {
+            let (rt, host, heard) = one_ask_host(|asked| ToDevice::Folders {
+                request: request_of(asked),
+                path: "/Users/me".into(),
+                folders: vec![FolderInfo {
+                    name: "app".into(),
+                    is_git: true,
+                    is_project: false,
+                }],
+                more: true,
+            })
+            .await;
+            let listing = rt.list_folders(&host, None).await.expect("listed");
+            assert_eq!(listing.path, "/Users/me");
+            assert_eq!(listing.folders.len(), 1);
+            assert!(listing.more);
+            assert!(matches!(
+                heard.await.expect("host task"),
+                Some(FromDevice::ListFolders { path: None, .. })
+            ));
+        });
+    }
+
+    #[test]
+    fn a_device_adds_a_project_and_hears_its_id_or_why_not() {
+        run(async {
+            let (rt, host, _heard) = one_ask_host(|asked| ToDevice::ProjectAdded {
+                request: request_of(asked),
+                project_id: "/Users/me/app".into(),
+            })
+            .await;
+            assert_eq!(
+                rt.add_project(&host, "/Users/me", Some("app".into())).await,
+                Ok("/Users/me/app".to_string())
+            );
+            let (rt, host, _heard) = one_ask_host(|asked| ToDevice::FolderRefused {
+                request: request_of(asked),
+                reason: RefuseReason::FolderNotAllowed,
+            })
+            .await;
+            assert_eq!(
+                rt.add_project(&host, "/etc", None).await,
+                Err(StartError::Refused(RefuseReason::FolderNotAllowed))
+            );
+        });
+    }
+
+    #[test]
+    fn a_host_too_old_to_browse_folders_says_so() {
+        run(async {
+            let (rt, host, _heard) = sign_in_host(ToDevice::Refused {
+                reason: RefuseReason::UnknownMessage,
+            })
+            .await;
+            assert_eq!(
+                rt.list_folders(&host, None).await.map(|_| ()),
+                Err(StartError::Refused(RefuseReason::UnknownMessage)),
+                "the phone hides its folder picker"
             );
         });
     }

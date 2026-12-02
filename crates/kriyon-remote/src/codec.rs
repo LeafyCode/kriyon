@@ -32,7 +32,7 @@ pub trait Wire: Serialize + DeserializeOwned {
 }
 
 impl Wire for FromDevice {
-    const KNOWN_TAGS: u32 = 15;
+    const KNOWN_TAGS: u32 = 17;
     const MAX_LEN: usize = 64 * KIB;
     fn max_len(tag: u32) -> usize {
         match FromDeviceKind::from_tag(tag) {
@@ -40,13 +40,15 @@ impl Wire for FromDevice {
                 crate::message::MAX_INPUT_MESSAGE
             }
             Some(FromDeviceKind::PushToken) => 2 * KIB,
+            // A path of up to `MAX_PROJECT_ID` bytes, and a folder name.
+            Some(FromDeviceKind::ListFolders | FromDeviceKind::AddProject) => 8 * KIB,
             _ => 4 * KIB,
         }
     }
 }
 
 impl Wire for ToDevice {
-    const KNOWN_TAGS: u32 = 20;
+    const KNOWN_TAGS: u32 = 23;
     const MAX_LEN: usize = 1024 * KIB;
     fn max_len(_tag: u32) -> usize {
         Self::MAX_LEN
@@ -357,6 +359,13 @@ mod tests {
         };
         assert!(encode(&token(KIB)).is_ok());
         assert!(encode(&token(2 * KIB)).is_err(), "PushToken is 2 KiB");
+        // The longest path a start may name, and a new folder's name.
+        let add = FromDevice::AddProject {
+            request: 1,
+            path: "p".repeat(crate::authorize::MAX_PROJECT_ID),
+            new_folder: Some("n".repeat(255)),
+        };
+        assert!(encode(&add).is_ok(), "AddProject fits its longest path");
     }
 
     #[test]

@@ -156,6 +156,73 @@ fn projects_changed(app: &tauri::AppHandle) {
     }
 }
 
+/// The event that tells the window a project was saved without it (by a
+/// [Remote device]'s `AddProject`): the project's row, for its sidebar.
+pub const PROJECT_ADDED_EVENT: &str = "project-added";
+
+/// Every saved project's id and canonical folder (one that no longer
+/// resolves is left out). The folders are resolved after the store's lock
+/// is let go.
+pub(crate) fn project_folders(store: &StoreState) -> Vec<(String, std::path::PathBuf)> {
+    use kriyon_core::paths::Canonical as _;
+    let projects = store.0.lock().list_projects().unwrap_or_default();
+    projects
+        .into_iter()
+        .filter_map(|p| Some((p.id, Path::new(&p.path).canonical().ok()?)))
+        .collect()
+}
+
+/// Save `folder` as a new project, as a Controller's `AddProject` asks
+/// (ADR-0068): it passed `check_folder` against the home folder, which is
+/// the phone's way to choose a folder where the desktop has its dialog. Named
+/// after the folder, its id its path, as the desktop makes one. A folder that
+/// is a project already gives that project. The project's id, and its row
+/// when one was saved.
+///
+/// # Errors
+/// The store failed, the path isn't UTF-8, or another project has its id.
+pub(crate) fn save_remote_project(
+    store: &StoreState,
+    folder: &kriyon_core::folder::CheckedFolder,
+) -> Result<(String, Option<ProjectRow>), String> {
+    if let Some((id, _)) = project_folders(store)
+        .into_iter()
+        .find(|(_, path)| path == folder.canonical())
+    {
+        return Ok((id, None));
+    }
+    let path = folder
+        .canonical()
+        .to_str()
+        .ok_or_else(|| "folder path is not valid UTF-8".to_string())?
+        .to_string();
+    let name = folder
+        .canonical()
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or(&path)
+        .to_string();
+    let row = ProjectRow {
+        id: path.clone(),
+        name,
+        path,
+        color: None,
+        setup_command: None,
+        pinned_at: None,
+        folder_id: None,
+    };
+    // Under the lock: a second ask for the same folder (a resend) that got
+    // past the look above finds the first one's row.
+    let store = store.0.lock();
+    match store.project_row(&row.id).map_err(|e| e.to_string())? {
+        Some(saved) if saved.path == row.path => return Ok((saved.id, None)),
+        Some(_) => return Err("another project has that folder's id".to_string()),
+        None => {}
+    }
+    store.upsert_project(&row).map_err(|e| e.to_string())?;
+    Ok((row.id.clone(), Some(row)))
+}
+
 /// Save a session's rows, its project's first when given, each through the
 /// same checks as [`upsert_project`] and [`upsert_session`]: what every start
 /// does before its shell opens, since the shell's folder must be one a saved
@@ -539,5 +606,39 @@ mod tests {
             &session("p", &gone, Some(&gone)),
         )
         .unwrap();
+    }
+
+    fn checked(dir: &Path) -> kriyon_core::folder::CheckedFolder {
+        kriyon_core::folder::check_folder(dir.to_str().unwrap(), &[dir.to_path_buf()]).unwrap()
+    }
+
+    #[test]
+    fn a_folder_a_phone_adds_is_saved_as_a_project_named_after_it() {
+        let home = tempfile::tempdir().unwrap();
+        std::fs::create_dir(home.path().join("app")).unwrap();
+        let store = empty_store();
+        let folder = checked(&home.path().join("app"));
+        let (id, added) = save_remote_project(&store, &folder).unwrap();
+        let path = folder.canonical().to_string_lossy().into_owned();
+        assert_eq!(id, path);
+        let row = added.expect("a new row");
+        assert_eq!(
+            (row.name.as_str(), row.path.as_str()),
+            ("app", path.as_str())
+        );
+        assert_eq!(store.0.lock().project_row(&id).unwrap(), Some(row.clone()));
+        // The webview saving the same row again passes ADR-0058's check.
+        check_project_row(&store, &ChosenFolders::default(), home.path(), &row).unwrap();
+    }
+
+    #[test]
+    fn a_folder_that_is_a_project_already_answers_that_project() {
+        let folder = tempfile::tempdir().unwrap();
+        let store = empty_store();
+        saved(&store, &project("mine", folder.path()));
+        let (id, added) = save_remote_project(&store, &checked(folder.path())).unwrap();
+        assert_eq!(id, "mine");
+        assert_eq!(added, None, "nothing new is saved");
+        assert_eq!(store.0.lock().list_projects().unwrap().len(), 1);
     }
 }

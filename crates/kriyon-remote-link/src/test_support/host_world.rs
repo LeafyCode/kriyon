@@ -29,7 +29,9 @@ use parking_lot::Mutex;
 pub use super::{loopback, on_loopback, run, wait_until, RecordingEvents};
 use kriyon_core::daemon::DaemonEvent;
 
-use crate::host_runtime::{EntriesBuilt, LiveSession, RemoteStart, Serve, ServeHost};
+use crate::host_runtime::{
+    EntriesBuilt, FolderListing, LiveSession, RemoteStart, Serve, ServeHost,
+};
 use kriyon_remote::authorize::ProjectFolder;
 use kriyon_remote::message::EntriesUnavailable;
 
@@ -74,6 +76,12 @@ pub struct FakeHost {
     pub sign_in_asks: Mutex<Vec<(EndpointId, String)>>,
     /// How the person answers them; `None`: nobody answers (dropped).
     pub sign_in_answer: Mutex<Option<kriyon_remote::message::SignInAnswer>>,
+    /// The folder paths devices asked to list, and what each listing is.
+    pub listed: Mutex<Vec<Option<String>>>,
+    pub folder_listing: Mutex<Result<FolderListing, RefuseReason>>,
+    /// The projects devices asked to add (path, new folder). Each is added
+    /// to `projects` under the path it comes to.
+    pub added: Mutex<Vec<(String, Option<String>)>>,
 }
 
 impl FakeHost {
@@ -116,6 +124,9 @@ impl Default for FakeHost {
             serve: Mutex::default(),
             sign_in_asks: Mutex::default(),
             sign_in_answer: Mutex::default(),
+            listed: Mutex::default(),
+            folder_listing: Mutex::new(Err(RefuseReason::FolderNotAllowed)),
+            added: Mutex::default(),
         }
     }
 }
@@ -327,6 +338,26 @@ impl ServeHost for FakeHost {
             let _ = answer.send(said);
         }
     }
+    fn list_folders(&self, path: Option<&str>) -> Result<FolderListing, RefuseReason> {
+        self.called();
+        self.listed.lock().push(path.map(str::to_string));
+        self.folder_listing.lock().clone()
+    }
+
+    fn add_project(&self, path: &str, new_folder: Option<&str>) -> Result<String, RefuseReason> {
+        self.called();
+        self.added
+            .lock()
+            .push((path.to_string(), new_folder.map(str::to_string)));
+        let id = new_folder.map_or_else(|| path.to_string(), |name| format!("{path}/{name}"));
+        self.projects.lock().push(ProjectInfo {
+            id: id.clone(),
+            name: new_folder.unwrap_or(path).to_string(),
+            parked: false,
+        });
+        Ok(id)
+    }
+
     fn set_onlooked(&self, id: &str, onlooked: bool) {
         self.called();
         let mut set = self.onlooked.lock();

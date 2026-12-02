@@ -414,9 +414,7 @@ pub fn refusal_words(reason: RefuseReason) -> &'static str {
         }
         RefuseReason::OutOfRange => "That is too big to send.",
         RefuseReason::DialogOpen => "A question is showing there. Answer it first.",
-        RefuseReason::FolderNotAllowed => {
-            "That project's folder isn't one sessions can start in on that computer."
-        }
+        RefuseReason::FolderNotAllowed => "That folder isn't one Kriyon may use on that computer.",
         RefuseReason::UnknownMessage => "That computer's Kriyon doesn't know that request.",
         RefuseReason::TooOld { .. } => "Update Kriyon on this device to use that computer.",
         RefuseReason::NoSuchProject => "That project isn't on that computer any more.",
@@ -1020,7 +1018,7 @@ mod tests {
         assert_eq!(words.len(), reasons.len());
         assert_eq!(
             refusal_words(RefuseReason::FolderNotAllowed),
-            "That project's folder isn't one sessions can start in on that computer."
+            "That folder isn't one Kriyon may use on that computer."
         );
     }
 

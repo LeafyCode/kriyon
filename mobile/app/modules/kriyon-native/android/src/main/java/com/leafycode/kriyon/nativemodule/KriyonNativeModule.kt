@@ -223,6 +223,15 @@ class KriyonNativeModule : Module() {
       rust { started().startSession(hostId, projectId, title) }
     }
 
+    // Folder browsing (ADR-0068): a listing as JSON, and a project's id.
+    AsyncFunction("listFolders") Coroutine { hostId: String, path: String? ->
+      rust { started().listFolders(hostId, path) }
+    }
+
+    AsyncFunction("addProject") Coroutine { hostId: String, path: String, newFolder: String? ->
+      rust { started().addProject(hostId, path, newFolder) }
+    }
+
     AsyncFunction("takeControl") Coroutine { hostId: String, sessionId: String ->
       rust { started().takeControl(hostId, sessionId) }
     }
