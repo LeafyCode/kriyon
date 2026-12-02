@@ -15,7 +15,10 @@
 //! Instead of a token, `KRIYON_RELAY_LIVE_APPROVE` may name a script that
 //! approves a sign-in code: `<script> <user code> [email] [password]` (a
 //! local API's helper). `KRIYON_RELAY_LIVE_FREE` names an account with no
-//! active subscription, as `email:password`, and needs the script.
+//! active subscription, as `email:password`, and needs the script; or
+//! `KRIYON_RELAY_LIVE_FREE_TOKEN` is that account's token.
+//! `KRIYON_RELAY_LIVE_BLOCKED_TOKEN` is the token of a subscribed account the
+//! relay's operator bans while the ban test waits (it prints when).
 //!
 //! Every test registers fresh device keys and removes them at the end, so the
 //! account's devices are left as they were. The relay tests reach the relay
@@ -92,6 +95,21 @@ async fn subscribed() -> Option<(String, RelayApi)> {
     };
     let api = sign_in(&base, &approve, None).await;
     Some((base, api))
+}
+
+/// The account with no active subscription, by token or by the helper.
+async fn free_account(base: &str) -> Option<RelayApi> {
+    if let Some(token) = env("KRIYON_RELAY_LIVE_FREE_TOKEN") {
+        return Some(
+            RelayApi::new(base, DESKTOP_CLIENT_ID)
+                .expect("client")
+                .signed_in(&token),
+        );
+    }
+    let free = env("KRIYON_RELAY_LIVE_FREE")?;
+    let approve = env("KRIYON_RELAY_LIVE_APPROVE")?;
+    let (email, password) = free.split_once(':').expect("email:password");
+    Some(sign_in(base, &approve, Some((email, password))).await)
 }
 
 fn refused(result: Result<impl std::fmt::Debug, ApiError>) -> ApiRefusal {
@@ -312,12 +330,7 @@ async fn the_contract_refusals_reach_the_app_as_named() {
     assert_eq!(refused(api.pass(&never).await), ApiRefusal::DeviceUnknown);
 
     // An account without a subscription.
-    if let (Some(free), Some(approve)) = (
-        env("KRIYON_RELAY_LIVE_FREE"),
-        env("KRIYON_RELAY_LIVE_APPROVE"),
-    ) {
-        let (email, password) = free.split_once(':').expect("email:password");
-        let free_api = sign_in(&base, &approve, Some((email, password))).await;
+    if let Some(free_api) = free_account(&base).await {
         // Never subscribed, or a first payment still pending: no pass either way.
         let status = free_api.status().await.expect("status");
         assert!(status
@@ -473,5 +486,46 @@ async fn a_computer_signs_a_phone_in_with_its_own_account() {
         status.subscription.map(|sub| sub.state).as_deref(),
         Some("active"),
         "the same, subscribed account"
+    );
+}
+
+#[tokio::test]
+#[ignore = "needs a BisBig API, its relay and an operator to ban: see the file's header"]
+async fn a_banned_account_is_dropped_and_refused() {
+    let Some(base) = env("KRIYON_RELAY_LIVE_API") else {
+        return;
+    };
+    let Some(token) = env("KRIYON_RELAY_LIVE_BLOCKED_TOKEN") else {
+        eprintln!("skipped: KRIYON_RELAY_LIVE_BLOCKED_TOKEN not set");
+        return;
+    };
+    let api = RelayApi::new(&base, DESKTOP_CLIENT_ID)
+        .expect("client")
+        .signed_in(&token);
+    let device = register(&api, "Kriyon test banned").await;
+    let pass = api.pass(&device.key).await.expect("pass");
+    let url = relay_url(&pass);
+    let connected = relay_only(device.secret, &url, Some(&pass.pass)).await;
+    assert_eq!(
+        relay_word(&connected, Duration::from_secs(20)).await,
+        Ok(())
+    );
+    eprintln!("connected: ban the account now");
+    // The relay reads the block list every minute; the ban may take a while
+    // to be made.
+    let dropped = relay_refusal(&connected, Duration::from_secs(300)).await;
+    connected.close().await;
+    assert_eq!(dropped, RelayAction::CheckStatus, "the live connection");
+    let fresh = relay_only(device.secret, &url, Some(&pass.pass)).await;
+    let fresh_word = relay_word(&fresh, Duration::from_secs(20)).await;
+    fresh.close().await;
+    assert_eq!(
+        fresh_word,
+        Err(RelayAction::CheckStatus),
+        "a new connection"
+    );
+    assert_eq!(
+        refused(api.pass(&device.key).await),
+        ApiRefusal::AccountBlocked
     );
 }
