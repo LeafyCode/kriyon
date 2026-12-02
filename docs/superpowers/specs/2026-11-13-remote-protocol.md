@@ -301,13 +301,19 @@ the source of truth; entries are best-effort and say so.
 `kriyon_remote::message`):
 
 - device → host `RequestEntries { since: u64 }`: start sending entries. Sent
-  again after a reconnect, with the highest `seq` the device has. The host
-  answers with the whole window and `reset: true`: an entry may have changed
-  while the device was away, or the host numbered afresh, and `since` can't
-  tell. (`since` is kept so a later host can send less.)
+  again after a reconnect, or when the readable view shows again, with the
+  highest `seq` the device has (it keeps its entries while not reading). The
+  host keeps what it last sent each device (`kriyon_remote::entries`), and
+  sends only what changed meanwhile, with no reset, when the device surely
+  has all it was sent: `since` is the newest entry it was sent, in the same
+  numbering, and either the stream it read on is still open (what went on
+  it arrived) or that entry came last of all it was sent (so every message
+  before it arrived). Otherwise the whole window with `reset: true`: an
+  entry may have changed in a message lost with the stream, and `since`
+  can't tell.
 - device → host `StopEntries`: stop sending entries (the device went back to
   the terminal); the screen goes on. The host stops building them for that
-  device.
+  device. A phone sends it while its terminal view shows.
 - host → device `Entries { entries: Vec<Entry>, reset: bool, from: u64 }`.
   `reset`: drop every entry you have; these start the window again. `from`:
   the lowest `seq` still in the host's window past the "older" note; drop

@@ -220,8 +220,9 @@ pub enum FromDevice {
     /// Session stream: send a fresh snapshot.
     Resync,
     /// Session stream: send [Readable view] entries, and keep sending them
-    /// (spec §6). `since`, the highest `seq` the device has, is not trusted
-    /// now: the host sends the window with a reset.
+    /// (spec §6). `since`, the highest `seq` the device has: with all it
+    /// was sent, only what changed comes, else the window with a reset
+    /// (`crate::entries::EntryReader::resume`).
     RequestEntries { since: u64 },
     /// Control stream.
     TakeControl { session_id: SessionId },

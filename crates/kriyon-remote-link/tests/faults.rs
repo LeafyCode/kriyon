@@ -321,6 +321,38 @@ fn a_phone_reading_entries_turns_the_screen_on_and_off_without_closing_the_sessi
     });
 }
 
+/// Entries off behind the terminal, then on again: the phone asks from what
+/// it kept, and shows every entry, those that came while it didn't read too.
+#[test]
+fn entries_read_again_after_the_terminal_show_all_of_them() {
+    use kriyon_remote::device_view::EntriesEvent;
+    run(async {
+        let world = world().await;
+        let _beats = Beats::start(&world);
+        *world.fake.entries.lock() = Ok(vec![note("a", "A")]);
+        let phone = Phone::connect(&world, 3, Role::Viewer).await;
+        let seen: Arc<Mutex<Vec<EntriesEvent>>> = Arc::default();
+        let into = Arc::clone(&seen);
+        let entries: EntriesSink = Arc::new(move |event| into.lock().push(event));
+        phone.view("s", false, Some(Arc::clone(&entries))).await;
+        wait_until("the entries", || !seen.lock().is_empty()).await;
+        // The terminal, entries off.
+        phone.view("s", true, None).await;
+        let id = asked(&world).await;
+        answer(&world, id, b"the screen");
+        phone.until_screen(b"the screen").await;
+        *world.fake.entries.lock() = Ok(vec![note("a", "A"), note("b", "B")]);
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        // Readable again.
+        phone.view("s", false, Some(entries)).await;
+        wait_until(
+            "both entries",
+            || matches!(seen.lock().last(), Some(EntriesEvent::Entries(all)) if all.len() == 2),
+        )
+        .await;
+    });
+}
+
 #[test]
 fn a_session_gone_says_so_in_the_readable_view_with_the_screen_off() {
     use kriyon_remote::device_view::EntriesEvent;

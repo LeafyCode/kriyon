@@ -115,6 +115,9 @@ struct Wanted {
     /// Counts the fresh screens asked for: each starts from a snapshot.
     fresh: u64,
     reading: Option<Arc<Reading>>,
+    /// Its entries while not read (the terminal shows): read again, it asks
+    /// from what it has, and the host sends only what changed.
+    paused: Option<Arc<Reading>>,
 }
 
 impl Wanted {
@@ -755,6 +758,7 @@ impl DeviceRuntime {
                             screen: Arc::default(),
                             fresh: 0,
                             reading: None,
+                            paused: None,
                         });
                     match screen {
                         ScreenView::Off => *shown(&wanted.screen) = None,
@@ -764,7 +768,8 @@ impl DeviceRuntime {
                         }
                         ScreenView::Kept => {}
                     }
-                    wanted.reading = match (entries, wanted.reading.take()) {
+                    let kept = wanted.reading.take().or_else(|| wanted.paused.take());
+                    wanted.reading = match (entries, kept) {
                         (Some(sink), Some(read)) => {
                             *read
                                 .sink
@@ -773,7 +778,10 @@ impl DeviceRuntime {
                             Some(read)
                         }
                         (Some(sink), None) => Some(Arc::new(Reading::new(sink))),
-                        (None, _) => None,
+                        (None, kept) => {
+                            wanted.paused = kept;
+                            None
+                        }
                     };
                     None
                 }
