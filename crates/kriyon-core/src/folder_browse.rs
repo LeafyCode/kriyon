@@ -36,7 +36,7 @@ pub fn new_folder_name_ok(name: &str) -> bool {
 }
 
 /// The folders inside `dir`, for a picker: sorted by name, hidden ones
-/// (a leading `.`) and files left out, as are symlinks whose target is not
+/// (a leading `.`, or hidden by the computer itself) and files left out, as are symlinks whose target is not
 /// a folder inside `root` and names that aren't UTF-8 (no path could name
 /// them). At most `limit`, and whether there were more.
 ///
@@ -52,7 +52,7 @@ pub fn list_folders(
         .filter_map(Result::ok)
         .filter_map(|entry| {
             let name = entry.file_name().into_string().ok()?;
-            if name.starts_with('.') {
+            if name.starts_with('.') || entry.metadata().is_ok_and(|meta| hidden_by_os(&meta)) {
                 return None;
             }
             let kind = entry.file_type().ok()?;
@@ -78,6 +78,29 @@ pub fn list_folders(
     let more = found.len() > limit;
     found.truncate(limit);
     Ok((found, more))
+}
+
+/// Whether the computer itself hides this entry: macOS's hidden flag (as
+/// on `~/Library`), or Windows' hidden or system attribute (as on `AppData`
+/// and the old junctions beside it). Read from the entry, not its target.
+fn hidden_by_os(meta: &std::fs::Metadata) -> bool {
+    #[cfg(target_os = "macos")]
+    {
+        use std::os::macos::fs::MetadataExt as _;
+        const UF_HIDDEN: u32 = 0x8000;
+        meta.st_flags() & UF_HIDDEN != 0
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt as _;
+        const HIDDEN_OR_SYSTEM: u32 = 0x2 | 0x4;
+        meta.file_attributes() & HIDDEN_OR_SYSTEM != 0
+    }
+    #[cfg(not(any(target_os = "macos", windows)))]
+    {
+        let _ = meta;
+        false
+    }
 }
 
 /// Make the one folder `name` inside `parent` (never its parents), and
@@ -115,6 +138,26 @@ mod tests {
 
     fn names(listed: &[FolderEntry]) -> Vec<&str> {
         listed.iter().map(|entry| entry.name.as_str()).collect()
+    }
+
+    /// A folder the computer itself hides (macOS's hidden flag, as on
+    /// `~/Library`; Windows' hidden or system attribute, as on `AppData`) is
+    /// left out like a dot folder.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_folder_the_computer_hides_is_left_out() {
+        let root = tempfile::tempdir().unwrap();
+        for dir in ["Library", "shown"] {
+            std::fs::create_dir(root.path().join(dir)).unwrap();
+        }
+        let hid = std::process::Command::new("chflags")
+            .arg("hidden")
+            .arg(root.path().join("Library"))
+            .status()
+            .unwrap();
+        assert!(hid.success());
+        let (listed, _) = list_folders(&checked(root.path()), root.path(), 10).unwrap();
+        assert_eq!(names(&listed), ["shown"]);
     }
 
     #[test]
