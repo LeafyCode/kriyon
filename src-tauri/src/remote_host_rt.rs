@@ -158,6 +158,23 @@ impl AppServeHost {
             .get(id)
             .map(|session| std::sync::Arc::clone(&session.engine))
     }
+
+    /// The home folder, and `path` (the home folder for `None`) checked
+    /// against it alone: [Folder browsing]'s one root (ADR-0068).
+    fn browsed(
+        &self,
+        path: Option<&str>,
+    ) -> Result<(std::path::PathBuf, kriyon_core::folder::CheckedFolder), RefuseReason> {
+        let home =
+            crate::commands::resolve_home(&self.0).map_err(|_| RefuseReason::FolderNotAllowed)?;
+        let path = match path {
+            Some(path) => path.to_string(),
+            None => home.to_string_lossy().into_owned(),
+        };
+        let folder = kriyon_core::folder::check_folder(&path, std::slice::from_ref(&home))
+            .map_err(|_| RefuseReason::FolderNotAllowed)?;
+        Ok((home, folder))
+    }
 }
 
 impl ServeHost for AppServeHost {
@@ -362,6 +379,56 @@ impl ServeHost for AppServeHost {
             .0
             .lock()
             .forget_push_token(device);
+    }
+
+    fn list_folders(
+        &self,
+        path: Option<&str>,
+    ) -> Result<kriyon_remote_link::host_runtime::FolderListing, RefuseReason> {
+        use kriyon_core::folder_browse::{list_folders, MAX_LISTED_FOLDERS};
+        let (home, folder) = self.browsed(path)?;
+        let (found, more) = list_folders(&folder, &home, MAX_LISTED_FOLDERS)
+            .map_err(|_| RefuseReason::FolderNotAllowed)?;
+        let projects: Vec<std::path::PathBuf> =
+            crate::store_cmd::project_folders(&self.0.state::<StoreState>())
+                .into_iter()
+                .map(|(_, path)| path)
+                .collect();
+        let folders = found
+            .into_iter()
+            .map(|entry| kriyon_remote::message::FolderInfo {
+                is_project: projects.contains(&folder.canonical().join(&entry.name)),
+                is_git: entry.is_git,
+                name: entry.name,
+            })
+            .collect();
+        Ok(kriyon_remote_link::host_runtime::FolderListing {
+            path: folder.canonical().to_string_lossy().into_owned(),
+            folders,
+            more,
+        })
+    }
+
+    fn add_project(&self, path: &str, new_folder: Option<&str>) -> Result<String, RefuseReason> {
+        use tauri::Emitter as _;
+        let (home, parent) = self.browsed(Some(path))?;
+        let folder = match new_folder {
+            Some(name) => kriyon_core::folder_browse::make_folder(&parent, name, &home)
+                .map_err(|_| RefuseReason::FolderNotAllowed)?,
+            None => parent,
+        };
+        let (id, added) =
+            crate::store_cmd::save_remote_project(&self.0.state::<StoreState>(), &folder).map_err(
+                |why| {
+                    eprintln!("kriyon: a project a device added couldn't be saved: {why}");
+                    RefuseReason::FolderNotAllowed
+                },
+            )?;
+        // The sidebar shows it at once, as a project the desktop added.
+        if let Some(row) = added {
+            let _ = self.0.emit(crate::store_cmd::PROJECT_ADDED_EVENT, row);
+        }
+        Ok(id)
     }
 
     fn set_onlooked(&self, id: &str, onlooked: bool) {

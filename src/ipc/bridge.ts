@@ -320,6 +320,9 @@ export interface HooksOffUpdate {
  */
 export const onSessionHooksOff = subscribe<HooksOffUpdate>("session-hooks-off");
 
+/** A project saved without the window (a remote device's folder): its row. */
+export const onProjectAdded = subscribe<ProjectRow>("project-added");
+
 /** A session started without the window (by a remote device): its row. */
 export const onSessionAdded = subscribe<SessionRow>("session-added");
 

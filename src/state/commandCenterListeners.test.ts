@@ -6,6 +6,7 @@ import type {
 } from "../ipc/bridge.ts";
 import {
   onFocusSession,
+  onProjectAdded,
   onSessionActivity,
   onSessionBaseline,
   onSessionClaudeId,
@@ -16,6 +17,7 @@ import {
   onSessionTitle,
   onSessionUsage,
 } from "../ipc/bridge.ts";
+import type { ProjectRow } from "../types.ts";
 import { installSessionListeners } from "./backendListeners.ts";
 import { useCommandCenter } from "./commandCenter.ts";
 import {
@@ -30,6 +32,7 @@ function noop(): void {
 }
 
 vi.mock("../ipc/bridge", () => ({
+  onProjectAdded: vi.fn(() => Promise.resolve(noop)),
   onSessionAdded: vi.fn(() => Promise.resolve(noop)),
   onSessionBaseline: vi.fn(() => Promise.resolve(noop)),
   onSessionStatus: vi.fn(() => Promise.resolve(noop)),
@@ -164,6 +167,28 @@ test("a baseline that came after the start's wait lands on its session", async (
   cb({ baselineOid: "late-oid", sessionId: "s1" });
 
   expect(useSessions.getState().sessions.s1?.baselineOid).toBe("late-oid");
+});
+
+test("a project a device added joins the sidebar", async () => {
+  useSessions.setState({ projects: [] });
+  stops.push(installSessionListeners());
+  await Promise.resolve();
+
+  const cb = captured<ProjectRow>(
+    onProjectAdded as unknown as { mock: { calls: unknown[][] } }
+  );
+  const row: ProjectRow = {
+    color: null,
+    id: "/Users/me/app",
+    name: "app",
+    path: "/Users/me/app",
+    setupCommand: null,
+  };
+  cb(row);
+  // Heard twice: still one project.
+  cb(row);
+
+  expect(useSessions.getState().projects).toEqual([row]);
 });
 
 test("a launch replay never moves a session's recency", async () => {

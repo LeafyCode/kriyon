@@ -439,6 +439,41 @@ impl ServeHost for DevApp {
         ProjectFolder::NoSuchProject
     }
 
+    /// A made-up home folder of three folders, each empty inside.
+    fn list_folders(
+        &self,
+        path: Option<&str>,
+    ) -> Result<kriyon_remote_link::host_runtime::FolderListing, RefuseReason> {
+        const HOME: &str = "/Users/dev";
+        let path = path.unwrap_or(HOME);
+        let folder =
+            |name: &str, is_git: bool, is_project: bool| kriyon_remote::message::FolderInfo {
+                name: name.into(),
+                is_git,
+                is_project,
+            };
+        let folders = if path == HOME {
+            vec![
+                folder("api-server", true, true),
+                folder("notes", false, false),
+                folder("website", true, false),
+            ]
+        } else if path.starts_with(HOME) {
+            Vec::new()
+        } else {
+            return Err(RefuseReason::FolderNotAllowed);
+        };
+        Ok(kriyon_remote_link::host_runtime::FolderListing {
+            path: path.into(),
+            folders,
+            more: false,
+        })
+    }
+
+    fn add_project(&self, path: &str, new_folder: Option<&str>) -> Result<String, RefuseReason> {
+        Ok(new_folder.map_or_else(|| path.to_string(), |name| format!("{path}/{name}")))
+    }
+
     fn started(
         &self,
         _device: &EndpointId,
