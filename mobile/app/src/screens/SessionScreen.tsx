@@ -73,13 +73,17 @@ export function SessionScreen({
   const [note, setNote] = useState<string | null>(null);
   useLayoutEffect(() => {
     const { closeReadable, openReadable } = usePhone.getState();
-    openReadable(hostId, sessionId).catch((error: unknown) =>
-      setNote(wordsOf(error))
+    openReadable(hostId, sessionId, initialView === "readable").catch(
+      (error: unknown) => setNote(wordsOf(error))
     );
     return () => {
       closeReadable(hostId, sessionId).catch(() => undefined);
     };
-  }, [hostId, sessionId]);
+  }, [hostId, sessionId, initialView]);
+  // Its entries cross the link only while the readable view is chosen.
+  useEffect(() => {
+    usePhone.getState().readEntries(hostId, sessionId, view === "readable");
+  }, [hostId, sessionId, view]);
   // Leaving the session forgets why it had no entries: back, it reads afresh.
   useEffect(
     () => () => usePhone.getState().forgetReadable(hostId, sessionId),
