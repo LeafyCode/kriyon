@@ -46,7 +46,7 @@ pub enum Pop {
 /// The longest output waits to be coalesced into one update: at most one
 /// update this often per session, and none later than this behind its
 /// output. Output after a quiet spell goes at once.
-pub const COALESCE: Duration = Duration::from_millis(50);
+pub const COALESCE: Duration = Duration::from_millis(100);
 
 /// Output waiting this many bytes goes at once, however soon.
 pub const FLUSH_AT: usize = 32 * 1024;

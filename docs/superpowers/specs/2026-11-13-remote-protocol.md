@@ -264,7 +264,7 @@ never waits on a network write. A full session queue means [Skip ahead]
   the session exists, then, with `screen`, sends `Snapshot { run, seq, cols,
   rows, bytes, skipped }` (the [Screen snapshot], ADR-0004) followed by
   `Update { run, seq, bytes }` for the output that follows, coalesced: one
-  update at most every 50 ms (sooner at 32 KiB), output after a quiet spell
+  update at most every 100 ms (sooner at 32 KiB), output after a quiet spell
   at once, and what waits always sent before a snapshot or a dialog takes
   its `seq` (`kriyon_remote::fanout`). Without it the
   stream is open for [Readable view] entries only: no snapshot or update
