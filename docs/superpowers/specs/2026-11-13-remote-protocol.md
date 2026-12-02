@@ -193,8 +193,11 @@ shows "Removed from this computer".
    the app's main loop so it proves the app is alive, not just the socket. A
    device with no heartbeat for 40 s shows "Disconnected, reconnecting" and
    turns typing off.
-4. Reconnect backs off from 1 s to at most 30 s. The app wakes it at once on a
-   network change or when it comes to the front. It stops only on `NotPaired`.
+4. Reconnect backs off from 1 s to at most 30 s for about two and a half
+   minutes, then to at most 5 minutes: a computer that is off costs a phone
+   one dial in 5 minutes, not one in 30 s. The app wakes it at once on a
+   network change, when it comes to the front, or when Home is pulled down.
+   It stops only on `NotPaired`.
 5. **When a connection closes,** the host releases any typing control that
    device held and bumps the epoch. A reconnected device must send
    `TakeControl` again, so input buffered before the drop can never land.

@@ -51,8 +51,16 @@ pub const HEARTBEAT_EVERY: Duration = Duration::from_secs(15);
 /// reconnecting" and turns typing off.
 pub const HEARTBEAT_LOST_AFTER: Duration = Duration::from_secs(40);
 
-/// The longest wait between reconnects.
+/// The longest wait between reconnects while a host is newly unreachable.
 pub const MAX_BACKOFF: Duration = Duration::from_secs(30);
+
+/// The longest wait between reconnects to a host unreachable for minutes:
+/// most likely off, so a phone's data isn't spent dialing it every 30 s.
+pub const MAX_BACKOFF_OFFLINE: Duration = Duration::from_secs(300);
+
+/// Tries at [`MAX_BACKOFF`] or less before waits grow to
+/// [`MAX_BACKOFF_OFFLINE`]: about two and a half minutes of quick tries.
+const QUICK_TRIES: u32 = 9;
 
 /// A device's watch on the host's heartbeat.
 #[derive(Clone, Copy, Debug)]
@@ -90,9 +98,11 @@ impl HeartbeatWatch {
     }
 }
 
-/// The device's wait between reconnects: 1 s, doubling to [`MAX_BACKOFF`].
-/// A network change or the app coming to the front retries at once (the
-/// caller skips the wait); a connection that worked starts it over.
+/// The device's wait between reconnects: 1 s, doubling to [`MAX_BACKOFF`]
+/// for about two and a half minutes, then doubling again to
+/// [`MAX_BACKOFF_OFFLINE`]. A network change or the app coming to the front
+/// retries at once (the caller skips the wait); a connection that worked
+/// starts it over.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Backoff {
     failures: u32,
@@ -101,10 +111,21 @@ pub struct Backoff {
 impl Backoff {
     /// How long to wait before the next try, counting this failure.
     pub fn next_delay(&mut self) -> Duration {
-        let delay = 1_u64
-            .checked_shl(self.failures)
-            .map_or(MAX_BACKOFF, Duration::from_secs)
-            .min(MAX_BACKOFF);
+        let doubled = |from: Duration, times: u32, max: Duration| {
+            1_u32
+                .checked_shl(times)
+                .and_then(|factor| from.checked_mul(factor))
+                .map_or(max, |delay| delay.min(max))
+        };
+        let delay = if self.failures < QUICK_TRIES {
+            doubled(Duration::from_secs(1), self.failures, MAX_BACKOFF)
+        } else {
+            doubled(
+                MAX_BACKOFF,
+                self.failures - QUICK_TRIES + 1,
+                MAX_BACKOFF_OFFLINE,
+            )
+        };
         self.failures = self.failures.saturating_add(1);
         delay
     }
@@ -379,11 +400,17 @@ mod tests {
         assert!(watch.lost(t + secs(70)));
     }
 
+    /// Quick tries for the first two minutes or so, as a host back from a
+    /// short sleep or a network change wants; then slower to five minutes,
+    /// so a computer that is off doesn't cost a phone's data every 30 s.
     #[test]
-    fn reconnects_back_off_to_thirty_seconds_and_start_over_after_success() {
+    fn reconnects_back_off_to_thirty_seconds_then_to_five_minutes_and_start_over_after_success() {
         let mut backoff = Backoff::default();
-        let delays: Vec<u64> = (0..8).map(|_| backoff.next_delay().as_secs()).collect();
-        assert_eq!(delays, [1, 2, 4, 8, 16, 30, 30, 30]);
+        let delays: Vec<u64> = (0..14).map(|_| backoff.next_delay().as_secs()).collect();
+        assert_eq!(
+            delays,
+            [1, 2, 4, 8, 16, 30, 30, 30, 30, 60, 120, 240, 300, 300]
+        );
         backoff.reset();
         assert_eq!(backoff.next_delay(), secs(1));
     }
