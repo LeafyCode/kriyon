@@ -695,8 +695,11 @@ impl Serve {
                 DaemonEvent::Output(bytes) => fanout.output(bytes),
                 DaemonEvent::Screen(_) => fanout.screen(),
                 DaemonEvent::Dialog(state) => {
-                    note.dialog = fanout.dialog(state.generation).map(|at| (state, at));
-                    Vec::new()
+                    let mut asks = Vec::new();
+                    note.dialog = fanout
+                        .dialog(state.generation, &mut asks)
+                        .map(|at| (state, at));
+                    asks
                 }
                 DaemonEvent::Snapshot { id, bytes } => {
                     fanout.snapshot_part(id, bytes);
@@ -705,8 +708,12 @@ impl Serve {
                 DaemonEvent::SnapshotEnd { id } => {
                     // Compressing a big screen takes a while: never on the
                     // daemon's reader, never under this lock.
-                    let snapshot = fanout
-                        .snapshot_end(id, size.unwrap_or(kriyon_remote::writer::DEFAULT_SCREEN));
+                    let mut asks = Vec::new();
+                    let snapshot = fanout.snapshot_end(
+                        id,
+                        size.unwrap_or(kriyon_remote::writer::DEFAULT_SCREEN),
+                        &mut asks,
+                    );
                     let unsent = snapshot.and_then(|snapshot| match served.packs.lock().as_ref() {
                         // Too many waiting, or no packing thread: it counts
                         // as not packed, its held updates go, and it is asked
@@ -721,10 +728,10 @@ impl Serve {
                         None => Some(snapshot),
                     });
                     // Not packed: asked for again, through the gate.
-                    unsent
-                        .and_then(|snapshot| fanout.snapshot_packed(&snapshot, None))
-                        .into_iter()
-                        .collect()
+                    asks.extend(
+                        unsent.and_then(|snapshot| fanout.snapshot_packed(&snapshot, None)),
+                    );
+                    asks
                 }
                 DaemonEvent::Busy(_)
                 | DaemonEvent::History { .. }
@@ -1638,6 +1645,12 @@ async fn write_session(
                 return;
             }
         }
+        // Coalesced output whose time came goes to every device following.
+        let flushed = served.fanout.lock().flush_due(Instant::now());
+        if let Some(asks) = flushed {
+            served.ask_all(asks);
+            served.wake_all();
+        }
         let next = served.fanout.lock().pop(&device);
         match next {
             Pop::Frame(frame) => {
@@ -1646,6 +1659,12 @@ async fn write_session(
                 }
             }
             Pop::Ask(ask) => (served.ask)(ask),
+            Pop::Wait(at) => {
+                tokio::select! {
+                    () = wake.notified() => {}
+                    () = tokio::time::sleep_until(at.into()) => {}
+                }
+            }
             Pop::Empty => {
                 if served.ended.load(Ordering::Relaxed) {
                     writer.finish();
@@ -1704,6 +1723,31 @@ mod tests {
             };
             assert_eq!(seq, 1);
             assert_eq!(decompress(Kind::Update, &bytes).expect("update"), b"typed");
+        });
+    }
+
+    /// A burst of output right after an update waits out the coalescing
+    /// window, then reaches the device as one update.
+    #[test]
+    fn a_burst_of_output_reaches_the_device_as_one_update() {
+        run(async {
+            let world = world().await;
+            let (_phone, link, _cw, _cr) = device(&world, 3, Role::Viewer).await;
+            let (_sw, mut sr) = open(&link).await;
+            let id = asked(&world).await;
+            answer(&world, id, b"the screen");
+            assert!(matches!(next(&mut sr).await, ToDevice::Snapshot { .. }));
+            for chunk in [&b"first"[..], b"a", b"b", b"c"] {
+                let _ = world.serve.on_event("s", DaemonEvent::Output(chunk));
+            }
+            let mut got = Vec::new();
+            while got.len() < 2 {
+                let ToDevice::Update { seq, bytes, .. } = next(&mut sr).await else {
+                    panic!("an update")
+                };
+                got.push((seq, decompress(Kind::Update, &bytes).expect("update")));
+            }
+            assert_eq!(got, [(1, b"first".to_vec()), (2, b"abc".to_vec())]);
         });
     }
 

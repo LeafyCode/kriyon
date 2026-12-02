@@ -9,11 +9,15 @@
 //! updates: the snapshot already shows them. Each ask uses a fresh requester
 //! id, so an answer to an older ask is ignored.
 //!
+//! Output is coalesced: the session's chunks wait at most [`COALESCE`] (or
+//! until [`FLUSH_AT`] bytes, a snapshot's end or a dialog change) and go as
+//! one update, so a busy TUI's many small redraws cost one frame, not dozens.
+//!
 //! Pure: the caller feeds it the daemon's events in order, sends the asks to
 //! the daemon, and drains each device's queue onto its stream.
 
 use std::collections::HashMap;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use crate::codec::encode;
 use crate::compress::{snapshot_messages, CompressError, Kind, Packer, SnapshotHead};
@@ -34,7 +38,18 @@ pub enum Pop {
     Ask(RequesterId),
     /// Nothing to send.
     Empty,
+    /// Nothing to send yet: output is waiting to be coalesced. Pop again at
+    /// this time (or when woken), after [`SessionFanout::flush_due`].
+    Wait(Instant),
 }
+
+/// The longest output waits to be coalesced into one update: at most one
+/// update this often per session, and none later than this behind its
+/// output. Output after a quiet spell goes at once.
+pub const COALESCE: Duration = Duration::from_millis(50);
+
+/// Output waiting this many bytes goes at once, however soon.
+pub const FLUSH_AT: usize = 32 * 1024;
 
 /// A fresh requester id from `counter`, never 0 or `u32::MAX` (the host's
 /// own window's).
@@ -116,6 +131,12 @@ pub struct SessionFanout {
     devices: HashMap<EndpointId, DeviceStream>,
     next_requester: RequesterId,
     packer: Packer,
+    /// How long output may wait to be coalesced ([`COALESCE`]).
+    coalesce: Duration,
+    /// Output not yet sent as an update.
+    pending: Vec<u8>,
+    /// When the last update went.
+    flushed_at: Option<Instant>,
 }
 
 impl SessionFanout {
@@ -131,7 +152,18 @@ impl SessionFanout {
             devices: HashMap::new(),
             next_requester: 1,
             packer: Packer::new()?,
+            coalesce: COALESCE,
+            pending: Vec::new(),
+            flushed_at: None,
         })
+    }
+
+    /// This fan-out, coalescing output for at most `window` (zero: every
+    /// chunk is its own update).
+    #[must_use]
+    pub fn with_coalesce(mut self, window: Duration) -> Self {
+        self.coalesce = window;
+        self
     }
 
     /// Start `device` over from a snapshot: the requester id to ask for.
@@ -167,6 +199,8 @@ impl SessionFanout {
             return Vec::new();
         }
         self.seq = Some(ScreenSeq::new(run));
+        // The old run's output: every device starts over from a snapshot.
+        self.pending.clear();
         // Another daemon counts its dialogs afresh, and its updates.
         self.dialog_generation = None;
         for stream in self.devices.values_mut() {
@@ -183,20 +217,80 @@ impl SessionFanout {
         self.ask_all(false)
     }
 
-    /// Output the session made: one update for every device that follows. A
-    /// device whose queue overflows, or whose update can't be made, starts
-    /// over from a snapshot: the requester ids to ask for.
+    /// Output the session made, coalesced into updates for every device that
+    /// follows ([`COALESCE`]). A device whose queue overflows, or whose
+    /// update can't be made, starts over from a snapshot: the requester ids
+    /// to ask for.
     pub fn output(&mut self, bytes: &[u8]) -> Vec<RequesterId> {
+        self.output_at(bytes, Instant::now())
+    }
+
+    /// [`Self::output`] at `now`.
+    pub fn output_at(&mut self, bytes: &[u8], now: Instant) -> Vec<RequesterId> {
+        let idle = self.pending.is_empty() && !self.following();
+        let Some(seq) = self.seq.as_mut() else {
+            return Vec::new();
+        };
+        if idle {
+            // Nobody to send it to: numbered, so a snapshot counts it.
+            seq.next_update();
+            return Vec::new();
+        }
+        self.pending.extend_from_slice(bytes);
+        if self.pending.len() >= FLUSH_AT || self.due(now) {
+            self.flush(now)
+        } else {
+            Vec::new()
+        }
+    }
+
+    /// Whether some device takes updates now.
+    fn following(&self) -> bool {
+        self.devices
+            .values()
+            .any(|d| d.screen && d.awaiting.is_none())
+    }
+
+    /// When waiting output is to go; `None` with none waiting.
+    fn deadline(&self) -> Option<Instant> {
+        if self.pending.is_empty() {
+            return None;
+        }
+        Some(
+            self.flushed_at
+                .map_or_else(Instant::now, |at| at + self.coalesce),
+        )
+    }
+
+    fn due(&self, now: Instant) -> bool {
+        self.flushed_at.is_none_or(|at| now >= at + self.coalesce)
+    }
+
+    /// Send waiting output whose time has come: `None` when none went, else
+    /// the requester ids to ask for (as [`Self::output`]).
+    pub fn flush_due(&mut self, now: Instant) -> Option<Vec<RequesterId>> {
+        (!self.pending.is_empty() && self.due(now)).then(|| self.flush(now))
+    }
+
+    /// Send what output is waiting as one update now: before anything that
+    /// stamps a `seq` (a snapshot's, a dialog's), so it counts that output.
+    fn flush(&mut self, now: Instant) -> Vec<RequesterId> {
+        if self.pending.is_empty() {
+            return Vec::new();
+        }
+        let bytes = std::mem::take(&mut self.pending);
+        self.flushed_at = Some(now);
+        self.send_update(&bytes)
+    }
+
+    /// `bytes` as one update for every device that follows.
+    fn send_update(&mut self, bytes: &[u8]) -> Vec<RequesterId> {
         let Some(seq) = self.seq.as_mut() else {
             return Vec::new();
         };
         let number = seq.next_update();
         let run = seq.run();
-        let following = self
-            .devices
-            .values()
-            .any(|d| d.screen && d.awaiting.is_none());
-        if !following {
+        if !self.following() {
             return Vec::new();
         }
         let frame = self
@@ -265,11 +359,15 @@ impl SessionFanout {
     /// The daemon's [Dialog generation] moved: the `seq` a dialog appeared or
     /// changed at, for the input check; `None` when it didn't move. The dialog
     /// frame follows the output that drew it, so that is the last update.
-    pub fn dialog(&mut self, generation: u64) -> Option<u64> {
+    ///
+    /// Output waiting to be coalesced goes first, so the stamp counts it;
+    /// the requester ids that sending asks for go in `asks`.
+    pub fn dialog(&mut self, generation: u64, asks: &mut Vec<RequesterId>) -> Option<u64> {
         if self.dialog_generation == Some(generation) {
             return None;
         }
         self.dialog_generation = Some(generation);
+        asks.extend(self.flush(Instant::now()));
         let seq = self.seq.as_mut()?;
         seq.dialog_changed();
         seq.dialog_changed_at()
@@ -292,7 +390,18 @@ impl SessionFanout {
     /// The end of the snapshot for requester `id`, taken at the session's
     /// `size` (columns, rows): to be packed, after which its device follows.
     /// Updates made meanwhile wait for it ([`Self::snapshot_packed`]).
-    pub fn snapshot_end(&mut self, id: RequesterId, size: (u16, u16)) -> Option<SnapshotToPack> {
+    ///
+    /// The snapshot shows every output before it: what waits to be
+    /// coalesced goes first, so its `seq` counts that output; the requester
+    /// ids sending it asks for go in `asks`.
+    pub fn snapshot_end(
+        &mut self,
+        id: RequesterId,
+        size: (u16, u16),
+        asks: &mut Vec<RequesterId>,
+    ) -> Option<SnapshotToPack> {
+        self.awaiting_mut(id)?;
+        asks.extend(self.flush(Instant::now()));
         let seq = self.seq.as_ref()?;
         let (run, at) = (seq.run(), seq.snapshot_seq());
         let (device, awaiting) = self.devices.iter_mut().find_map(|(device, stream)| {
@@ -509,14 +618,19 @@ impl SessionFanout {
     }
 
     /// The next thing to write to `device`'s stream. A queue that skipped
-    /// ahead starts its device over from a snapshot, marked skipped.
+    /// ahead starts its device over from a snapshot, marked skipped. With
+    /// output waiting to be coalesced that it would get, when to look again.
     pub fn pop(&mut self, device: &EndpointId) -> Pop {
+        let deadline = self.deadline();
         let Some(stream) = self.devices.get_mut(device) else {
             return Pop::Empty;
         };
         match stream.queue.pop() {
             Next::Frame(bytes) => Pop::Frame(bytes),
-            Next::Empty => Pop::Empty,
+            Next::Empty => match deadline {
+                Some(at) if stream.screen && stream.awaiting.is_none() => Pop::Wait(at),
+                _ => Pop::Empty,
+            },
             Next::SkipAhead => {
                 stream.dropped = true;
                 self.ask(device, true).map_or(Pop::Empty, Pop::Ask)
@@ -560,6 +674,93 @@ mod tests {
     const A: EndpointId = [1; 32];
     const B: EndpointId = [2; 32];
     const SIZE: (u16, u16) = (80, 24);
+    const MS: Duration = Duration::from_millis(1);
+
+    /// A fan-out that sends every chunk as its own update.
+    fn every_chunk(limit: usize) -> SessionFanout {
+        SessionFanout::new(limit)
+            .expect("fanout")
+            .with_coalesce(Duration::ZERO)
+    }
+
+    /// A fan-out coalescing as the host's does, `A` following it.
+    fn coalescing() -> SessionFanout {
+        let mut fanout = SessionFanout::new(1 << 20).expect("fanout");
+        fanout.hello(7);
+        following(&mut fanout, A, b"screen");
+        drain(&mut fanout, &A);
+        fanout
+    }
+
+    fn updates(messages: &[ToDevice]) -> Vec<(u64, String)> {
+        messages.iter().filter_map(update_text).collect()
+    }
+
+    #[test]
+    fn output_after_a_quiet_spell_goes_at_once_and_a_burst_goes_as_one_update() {
+        let mut fanout = coalescing();
+        let t0 = Instant::now();
+        fanout.output_at(b"a", t0);
+        assert_eq!(updates(&drain(&mut fanout, &A).0), [(1, "a".into())]);
+        fanout.output_at(b"b", t0 + 10 * MS);
+        fanout.output_at(b"c", t0 + 20 * MS);
+        assert_eq!(fanout.pop(&A), Pop::Wait(t0 + COALESCE));
+        assert_eq!(fanout.flush_due(t0 + 30 * MS), None, "not yet");
+        assert_eq!(fanout.flush_due(t0 + COALESCE), Some(Vec::new()));
+        assert_eq!(updates(&drain(&mut fanout, &A).0), [(2, "bc".into())]);
+        assert_eq!(fanout.flush_due(t0 + 200 * MS), None, "nothing waits");
+    }
+
+    #[test]
+    fn waiting_output_reaching_the_limit_goes_at_once() {
+        let mut fanout = coalescing();
+        let t0 = Instant::now();
+        fanout.output_at(b"a", t0);
+        fanout.output_at(&vec![b'x'; FLUSH_AT], t0 + MS);
+        let (messages, _) = drain(&mut fanout, &A);
+        assert_eq!(updates(&messages).len(), 2, "{messages:?}");
+    }
+
+    #[test]
+    fn a_dialog_is_stamped_with_the_waiting_output_that_drew_it() {
+        let mut fanout = coalescing();
+        let t0 = Instant::now();
+        fanout.output_at(b"one", t0);
+        fanout.output_at(b"the dialog", t0 + MS);
+        assert_eq!(fanout.dialog(4, &mut Vec::new()), Some(2));
+        assert_eq!(
+            updates(&drain(&mut fanout, &A).0),
+            [(1, "one".into()), (2, "the dialog".into())]
+        );
+    }
+
+    #[test]
+    fn a_snapshot_counts_the_output_waiting_before_it() {
+        let mut fanout = coalescing();
+        let t0 = Instant::now();
+        fanout.output_at(b"one", t0);
+        let id = fanout.open(B).expect("asks");
+        fanout.output_at(b"two", t0 + MS);
+        assert_eq!(fanout.pop(&B), Pop::Empty, "B waits for its snapshot");
+        let to_pack = fanout
+            .snapshot_end(id, SIZE, &mut Vec::new())
+            .expect("to pack");
+        assert_eq!(to_pack.head.seq, 2, "the snapshot shows \"two\"");
+        assert_eq!(
+            updates(&drain(&mut fanout, &A).0),
+            [(1, "one".into()), (2, "two".into())]
+        );
+    }
+
+    #[test]
+    fn a_new_run_drops_the_old_runs_waiting_output() {
+        let mut fanout = coalescing();
+        let t0 = Instant::now();
+        fanout.output_at(b"one", t0);
+        fanout.output_at(b"old run", t0 + MS);
+        fanout.hello(8);
+        assert_eq!(fanout.flush_due(t0 + COALESCE), None);
+    }
 
     /// Every message waiting for `device`, the asks it would make included.
     fn drain(fanout: &mut SessionFanout, device: &EndpointId) -> (Vec<ToDevice>, Vec<RequesterId>) {
@@ -569,7 +770,7 @@ mod tests {
             match fanout.pop(device) {
                 Pop::Frame(bytes) => decoder.push(&bytes),
                 Pop::Ask(id) => asks.push(id),
-                Pop::Empty => break,
+                Pop::Empty | Pop::Wait(_) => break,
             }
         }
         let mut messages = Vec::new();
@@ -595,7 +796,7 @@ mod tests {
 
     /// The end of snapshot `id`, packed and queued as the host does it.
     fn finish(fanout: &mut SessionFanout, id: RequesterId) -> Option<RequesterId> {
-        let to_pack = fanout.snapshot_end(id, SIZE)?;
+        let to_pack = fanout.snapshot_end(id, SIZE, &mut Vec::new())?;
         let frames = pack(&to_pack);
         fanout.snapshot_packed(&to_pack, frames)
     }
@@ -609,11 +810,11 @@ mod tests {
 
     #[test]
     fn updates_made_while_a_snapshot_is_packed_follow_it_in_order() {
-        let mut fanout = SessionFanout::new(1 << 20).expect("fanout");
+        let mut fanout = every_chunk(1 << 20);
         fanout.hello(7);
         let id = fanout.open(A).expect("asks");
         fanout.snapshot_part(id, b"screen");
-        let Some(to_pack) = fanout.snapshot_end(id, SIZE) else {
+        let Some(to_pack) = fanout.snapshot_end(id, SIZE, &mut Vec::new()) else {
             panic!("a snapshot to pack");
         };
         // Packed elsewhere, meanwhile output goes on.
@@ -639,12 +840,16 @@ mod tests {
     /// waiting on one: what follows reaches it, and its gap asks again.
     #[test]
     fn a_snapshot_not_packed_again_and_again_is_asked_for_once_a_second() {
-        let mut fanout = SessionFanout::new(1 << 20).expect("fanout");
+        let mut fanout = every_chunk(1 << 20);
         fanout.hello(7);
         let id = fanout.open(A).expect("asks");
-        let to_pack = fanout.snapshot_end(id, SIZE).expect("a snapshot");
+        let to_pack = fanout
+            .snapshot_end(id, SIZE, &mut Vec::new())
+            .expect("a snapshot");
         let again = fanout.snapshot_packed(&to_pack, None).expect("asked again");
-        let to_pack = fanout.snapshot_end(again, SIZE).expect("a snapshot");
+        let to_pack = fanout
+            .snapshot_end(again, SIZE, &mut Vec::new())
+            .expect("a snapshot");
         assert_eq!(
             fanout.snapshot_packed(&to_pack, None),
             None,
@@ -662,10 +867,10 @@ mod tests {
 
     #[test]
     fn a_snapshot_that_couldnt_be_packed_or_came_too_late_is_asked_again_or_dropped() {
-        let mut fanout = SessionFanout::new(1 << 20).expect("fanout");
+        let mut fanout = every_chunk(1 << 20);
         fanout.hello(7);
         let id = fanout.open(A).expect("asks");
-        let Some(to_pack) = fanout.snapshot_end(id, SIZE) else {
+        let Some(to_pack) = fanout.snapshot_end(id, SIZE, &mut Vec::new()) else {
             panic!("a snapshot to pack");
         };
         assert!(
@@ -674,7 +879,7 @@ mod tests {
         );
         // A new run meanwhile: a pack for the old one is dropped.
         let id = fanout.open(B).expect("asks");
-        let Some(old) = fanout.snapshot_end(id, SIZE) else {
+        let Some(old) = fanout.snapshot_end(id, SIZE, &mut Vec::new()) else {
             panic!("a snapshot to pack");
         };
         fanout.hello(8);
@@ -686,12 +891,16 @@ mod tests {
 
     #[test]
     fn a_slow_pack_of_a_snapshot_since_asked_again_never_takes_the_new_ones_place() {
-        let mut fanout = SessionFanout::new(1 << 20).expect("fanout");
+        let mut fanout = every_chunk(1 << 20);
         fanout.hello(7);
         let first = fanout.open(A).expect("asks");
-        let old = fanout.snapshot_end(first, SIZE).expect("to pack");
+        let old = fanout
+            .snapshot_end(first, SIZE, &mut Vec::new())
+            .expect("to pack");
         let again = fanout.resync(&A, Instant::now()).expect("asks again");
-        let new = fanout.snapshot_end(again, SIZE).expect("to pack");
+        let new = fanout
+            .snapshot_end(again, SIZE, &mut Vec::new())
+            .expect("to pack");
         fanout.output(b"after");
         // The old pack finishes first: dropped, the new one still waits.
         let frames = pack(&old);
@@ -715,7 +924,7 @@ mod tests {
 
     #[test]
     fn a_message_for_one_device_goes_in_its_queue_and_a_dropped_queue_is_told() {
-        let mut fanout = SessionFanout::new(1024).expect("fanout");
+        let mut fanout = every_chunk(1024);
         fanout.hello(7);
         following(&mut fanout, A, b"x");
         following(&mut fanout, B, b"x");
@@ -749,7 +958,7 @@ mod tests {
 
     #[test]
     fn a_device_with_its_screen_off_gets_no_screen_until_it_turns_it_on() {
-        let mut fanout = SessionFanout::new(1 << 20).expect("fanout");
+        let mut fanout = every_chunk(1 << 20);
         fanout.hello(7);
         fanout.open_without_screen(A);
         assert!(fanout.is_open(&A), "still open: an onlooker");
@@ -782,7 +991,7 @@ mod tests {
     /// What each device was given, for holding its `seen_seq` to it.
     #[test]
     fn the_newest_update_given_each_device_is_known() {
-        let mut fanout = SessionFanout::new(1 << 20).expect("fanout");
+        let mut fanout = every_chunk(1 << 20);
         fanout.hello(7);
         assert_eq!(fanout.sent_seq(&A), None, "not open");
         following(&mut fanout, A, b"x");
@@ -797,7 +1006,7 @@ mod tests {
 
     #[test]
     fn a_screen_off_stream_opened_before_the_run_is_named_hears_it_once_it_is() {
-        let mut fanout = SessionFanout::new(1 << 20).expect("fanout");
+        let mut fanout = every_chunk(1 << 20);
         fanout.open_without_screen(A);
         assert_eq!(drain(&mut fanout, &A).0, Vec::new());
         fanout.hello(3);
@@ -809,7 +1018,7 @@ mod tests {
 
     #[test]
     fn turning_the_screen_off_drops_what_was_queued_and_on_again_asks_afresh() {
-        let mut fanout = SessionFanout::new(1 << 20).expect("fanout");
+        let mut fanout = every_chunk(1 << 20);
         fanout.hello(7);
         following(&mut fanout, A, b"x");
         fanout.output(b"queued");
@@ -830,7 +1039,7 @@ mod tests {
     /// device flipping it on and off, or on and on, asks once a second.
     #[test]
     fn turning_the_screen_on_again_and_again_asks_once_a_second() {
-        let mut fanout = SessionFanout::new(1 << 20).expect("fanout");
+        let mut fanout = every_chunk(1 << 20);
         fanout.hello(7);
         fanout.open_without_screen(A);
         let t = Instant::now();
@@ -851,7 +1060,7 @@ mod tests {
 
     #[test]
     fn a_screen_turned_on_before_the_daemon_names_its_run_comes_with_its_hello() {
-        let mut fanout = SessionFanout::new(1024).expect("fanout");
+        let mut fanout = every_chunk(1024);
         fanout.open_without_screen(A);
         assert_eq!(fanout.set_screen(&A, true), None);
         assert_eq!(fanout.hello(7).len(), 1, "its snapshot asked for then");
@@ -859,7 +1068,7 @@ mod tests {
 
     #[test]
     fn a_message_too_big_for_a_screen_off_queue_is_told_as_dropped() {
-        let mut fanout = SessionFanout::new(1024).expect("fanout");
+        let mut fanout = every_chunk(1024);
         fanout.hello(7);
         fanout.open_without_screen(A);
         assert_eq!(drain(&mut fanout, &A).0, vec![ToDevice::Run { run: 7 }]);
@@ -875,10 +1084,10 @@ mod tests {
 
     #[test]
     fn too_much_output_while_a_snapshot_is_packed_starts_the_device_over() {
-        let mut fanout = SessionFanout::new(64).expect("fanout");
+        let mut fanout = every_chunk(64);
         fanout.hello(7);
         let id = fanout.open(A).expect("asks");
-        let Some(_) = fanout.snapshot_end(id, SIZE) else {
+        let Some(_) = fanout.snapshot_end(id, SIZE, &mut Vec::new()) else {
             panic!("a snapshot to pack");
         };
         let noise: Vec<u8> = (0..4096_u32)
@@ -893,7 +1102,7 @@ mod tests {
 
     #[test]
     fn an_opened_session_starts_from_its_snapshot_then_follows_updates() {
-        let mut fanout = SessionFanout::new(1 << 20).expect("fanout");
+        let mut fanout = every_chunk(1 << 20);
         assert_eq!(
             fanout.open(A),
             None,
@@ -937,7 +1146,7 @@ mod tests {
 
     #[test]
     fn a_slow_device_skips_ahead_alone() {
-        let mut fanout = SessionFanout::new(4096).expect("fanout");
+        let mut fanout = every_chunk(4096);
         fanout.hello(1);
         following(&mut fanout, A, b"a");
         following(&mut fanout, B, b"b");
@@ -973,7 +1182,7 @@ mod tests {
 
     #[test]
     fn a_new_run_starts_every_device_over() {
-        let mut fanout = SessionFanout::new(1 << 20).expect("fanout");
+        let mut fanout = every_chunk(1 << 20);
         fanout.hello(1);
         following(&mut fanout, A, b"a");
         fanout.output(b"x");
@@ -1000,7 +1209,7 @@ mod tests {
 
     #[test]
     fn a_skip_the_daemon_made_for_the_window_restarts_every_device() {
-        let mut fanout = SessionFanout::new(1 << 20).expect("fanout");
+        let mut fanout = every_chunk(1 << 20);
         fanout.hello(1);
         following(&mut fanout, A, b"a");
         let asks = fanout.screen();
@@ -1017,7 +1226,7 @@ mod tests {
 
     #[test]
     fn an_answer_to_an_older_ask_is_ignored() {
-        let mut fanout = SessionFanout::new(1 << 20).expect("fanout");
+        let mut fanout = every_chunk(1 << 20);
         fanout.hello(1);
         let old = fanout.open(A).expect("asks");
         let new = fanout.screen()[0];
@@ -1035,7 +1244,7 @@ mod tests {
 
     #[test]
     fn a_device_resyncs_at_most_once_a_second() {
-        let mut fanout = SessionFanout::new(1 << 20).expect("fanout");
+        let mut fanout = every_chunk(1 << 20);
         fanout.hello(1);
         following(&mut fanout, A, b"a");
         let now = Instant::now();
@@ -1052,19 +1261,23 @@ mod tests {
 
     #[test]
     fn a_dialog_change_is_stamped_with_the_update_that_drew_it() {
-        let mut fanout = SessionFanout::new(1 << 20).expect("fanout");
+        let mut fanout = every_chunk(1 << 20);
         fanout.hello(1);
         fanout.output(b"one");
         fanout.output(b"the dialog");
-        assert_eq!(fanout.dialog(40), Some(2));
-        assert_eq!(fanout.dialog(40), None, "the same generation is no change");
+        assert_eq!(fanout.dialog(40, &mut Vec::new()), Some(2));
+        assert_eq!(
+            fanout.dialog(40, &mut Vec::new()),
+            None,
+            "the same generation is no change"
+        );
         fanout.output(b"three");
-        assert_eq!(fanout.dialog(41), Some(3));
+        assert_eq!(fanout.dialog(41, &mut Vec::new()), Some(3));
     }
 
     #[test]
     fn closing_stops_the_stream_and_counts_the_onlookers() {
-        let mut fanout = SessionFanout::new(1 << 20).expect("fanout");
+        let mut fanout = every_chunk(1 << 20);
         fanout.hello(1);
         following(&mut fanout, A, b"a");
         following(&mut fanout, B, b"b");
@@ -1079,7 +1292,7 @@ mod tests {
     fn an_overflowing_device_is_asked_for_at_once_not_when_its_writer_comes_back() {
         // The writer of a slow device is stuck in a network write, so it
         // can't pop the skip; the snapshot is asked for as the queue skips.
-        let mut fanout = SessionFanout::new(4096).expect("fanout");
+        let mut fanout = every_chunk(4096);
         fanout.hello(1);
         following(&mut fanout, A, b"a");
         let mut asks = Vec::new();
@@ -1102,18 +1315,22 @@ mod tests {
 
     #[test]
     fn a_new_run_counts_its_first_dialog_even_at_a_generation_seen_before() {
-        let mut fanout = SessionFanout::new(1 << 20).expect("fanout");
+        let mut fanout = every_chunk(1 << 20);
         fanout.hello(1);
         fanout.output(b"x");
-        assert_eq!(fanout.dialog(1), Some(1));
+        assert_eq!(fanout.dialog(1, &mut Vec::new()), Some(1));
         fanout.hello(2);
         fanout.output(b"y");
-        assert_eq!(fanout.dialog(1), Some(1), "another daemon, another count");
+        assert_eq!(
+            fanout.dialog(1, &mut Vec::new()),
+            Some(1),
+            "another daemon, another count"
+        );
     }
 
     #[test]
     fn a_device_has_a_session_open_once() {
-        let mut fanout = SessionFanout::new(1 << 20).expect("fanout");
+        let mut fanout = every_chunk(1 << 20);
         fanout.hello(1);
         assert!(!fanout.is_open(&A));
         following(&mut fanout, A, b"a");
