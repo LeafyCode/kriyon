@@ -27,6 +27,7 @@ import {
 } from "react-native-safe-area-context";
 import { KriyonNative } from "../modules/kriyon-native/index.ts";
 import { useLook } from "./kit.tsx";
+import { ComputersScreen } from "./screens/ComputersScreen.tsx";
 import { HomeScreen } from "./screens/HomeScreen.tsx";
 import { Cover, LockScreen } from "./screens/LockScreen.tsx";
 import { NewSessionSheet } from "./screens/NewSessionScreen.tsx";
@@ -70,6 +71,8 @@ function Current() {
       return <PairScreen />;
     case "settings":
       return <SettingsScreen />;
+    case "computers":
+      return <ComputersScreen />;
     case "session":
       return (
         <SessionScreen
@@ -86,7 +89,7 @@ function Current() {
         <>
           <HomeScreen />
           {screen.kind === "new" ? (
-            <NewSessionSheet hostId={screen.hostId} />
+            <NewSessionSheet hostId={screen.hostId} key={screen.hostId} />
           ) : null}
         </>
       );

@@ -13,9 +13,6 @@ import {
 /** What a session needs, most first. */
 export type Kind = "asking" | "yourTurn" | "running" | "idle";
 
-/** Which sessions Home shows. */
-export type Filter = "all" | "needsYou" | "running";
-
 /** A status pill's colour family; its word is what it says. */
 export type Tone = "amber" | "green" | "blue" | "plain";
 
@@ -30,45 +27,6 @@ export function kindOf(session: SessionSummary): Kind {
   return session.standing === "running" ? "running" : "idle";
 }
 
-export interface Glance {
-  asking: number;
-  idle: number;
-  needsYou: number;
-  running: number;
-  total: number;
-  yourTurn: number;
-}
-
-/** Sessions on paired, connected computers, by kind. */
-export function glance<Host extends { hostId: string }>(
-  hosts: Host[],
-  states: Record<string, HostSummary>
-): Glance {
-  const counts: Glance = {
-    asking: 0,
-    idle: 0,
-    needsYou: 0,
-    running: 0,
-    total: 0,
-    yourTurn: 0,
-  };
-  for (const host of hosts) {
-    const summary = states[host.hostId];
-    if (summary?.link !== "connected") {
-      continue;
-    }
-    for (const session of summary.sessions) {
-      const kind = kindOf(session);
-      counts[kind] += 1;
-      counts.total += 1;
-      if (kind === "asking" || kind === "yourTurn") {
-        counts.needsYou += 1;
-      }
-    }
-  }
-  return counts;
-}
-
 /** The cards under Needs you, in each computer's order: asking or your turn. */
 export function needsYouCards<Host extends { hostId: string }>(
   hosts: Host[],
@@ -81,20 +39,54 @@ export function needsYouCards<Host extends { hostId: string }>(
   }));
 }
 
-/** A computer's own rows under `filter`: what needs you is on top instead. */
-export function hostRows(
-  summary: HostSummary,
-  filter: Filter
-): { idle: SessionSummary[]; running: SessionSummary[] } {
-  if (filter === "needsYou") {
-    return { idle: [], running: [] };
+/** A session with the computer it runs on. */
+export interface Placed<Host> {
+  host: Host;
+  session: SessionSummary;
+}
+
+/**
+ * Home's lists below Needs you: running sessions, idle ones newest first
+ * (across every connected computer), and the computers that aren't
+ * connected, which Home names in one line.
+ */
+export function homeLists<Host extends { hostId: string }>(
+  hosts: Host[],
+  states: Record<string, HostSummary>
+): { away: Host[]; idle: Placed<Host>[]; running: Placed<Host>[] } {
+  const running: Placed<Host>[] = [];
+  const idle: Placed<Host>[] = [];
+  const away: Host[] = [];
+  for (const host of hosts) {
+    const summary = states[host.hostId];
+    if (summary?.link !== "connected") {
+      away.push(host);
+      continue;
+    }
+    for (const session of summary.sessions) {
+      const kind = kindOf(session);
+      if (kind === "running") {
+        running.push({ host, session });
+      } else if (kind === "idle") {
+        idle.push({ host, session });
+      }
+    }
   }
-  const running = summary.sessions.filter((s) => kindOf(s) === "running");
-  const idle =
-    filter === "all"
-      ? summary.sessions.filter((s) => kindOf(s) === "idle")
-      : [];
-  return { idle, running };
+  idle.sort((a, b) => b.session.lastChangeMs - a.session.lastChangeMs);
+  return { away, idle, running };
+}
+
+/** The computer Home's New session starts on: the first that allows it. */
+export function startHost<Host extends { hostId: string }>(
+  hosts: Host[],
+  states: Record<string, HostSummary>
+): Host | null {
+  return (
+    hosts.find((host) => {
+      const summary = states[host.hostId];
+      return summary?.link === "connected" && summary.mayStart;
+    }) ?? null
+  );
 }
 
 /** How long ago `sinceMs` was, short ("4m"); `null` when it isn't known. */

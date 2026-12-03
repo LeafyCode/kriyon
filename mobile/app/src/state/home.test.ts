@@ -5,8 +5,7 @@ import type {
 } from "../../../../src/remote/hostSummary.ts";
 import {
   ageText,
-  glance,
-  hostRows,
+  homeLists,
   kindOf,
   linkWords,
   needsYouCards,
@@ -15,6 +14,7 @@ import {
   roleWord,
   runningFor,
   shortKey,
+  startHost,
 } from "./home.ts";
 
 const MAC = "ab".repeat(32);
@@ -90,19 +90,30 @@ test("a session is asking, your turn, running or idle, in that order of need", (
   expect(kindOf(session({ standing: "changed", status: "done" }))).toBe("idle");
 });
 
-test("at a glance counts the sessions of connected computers by kind", () => {
+test("home lists running and idle sessions across computers, newest idle first, and the computers away", () => {
+  const older = session({ id: "old", lastChangeMs: NOW - 86_400_000 });
   const states = {
-    [MAC]: host({}),
+    [MAC]: host({ sessions: [asking, older, running, idle] }),
     [STUDIO]: host({ hostId: STUDIO, link: "lost", sessions: [running] }),
   };
-  expect(glance(paired, states)).toEqual({
-    asking: 1,
-    idle: 1,
-    needsYou: 2,
-    running: 1,
-    total: 4,
-    yourTurn: 1,
-  });
+  const lists = homeLists(paired, states);
+  expect(lists.running.map((one) => one.session.id)).toEqual(["run"]);
+  expect(lists.idle.map((one) => one.session.id)).toEqual(["idle", "old"]);
+  expect(lists.running[0].host.hostId).toBe(MAC);
+  expect(lists.away.map((one) => one.hostId)).toEqual([STUDIO]);
+});
+
+test("a computer not heard from yet is away too", () => {
+  expect(homeLists(paired, { [MAC]: host({}) }).away).toEqual([paired[1]]);
+});
+
+test("a new session starts on the first connected computer that allows it", () => {
+  const states = {
+    [MAC]: host({ mayStart: false }),
+    [STUDIO]: host({ hostId: STUDIO }),
+  };
+  expect(startHost(paired, states)?.hostId).toBe(STUDIO);
+  expect(startHost(paired, { [MAC]: host({ link: "lost" }) })).toBeNull();
 });
 
 test("needs you lists asking and your-turn sessions in the computer's order, with their kind", () => {
@@ -111,18 +122,6 @@ test("needs you lists asking and your-turn sessions in the computer's order, wit
     ["asking", "ask"],
     ["yourTurn", "turn"],
   ]);
-});
-
-test("a computer's own rows leave out what needs you: running first, idle folded", () => {
-  expect(hostRows(host({}), "all")).toEqual({
-    idle: [idle],
-    running: [running],
-  });
-  expect(hostRows(host({}), "running")).toEqual({
-    idle: [],
-    running: [running],
-  });
-  expect(hostRows(host({}), "needsYou")).toEqual({ idle: [], running: [] });
 });
 
 test("status is always said in a word, with how long where it helps", () => {

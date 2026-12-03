@@ -1,5 +1,6 @@
 /**
- * A new session on a paired computer, as a sheet over Home: pick one of its
+ * A new session on a paired computer, full screen over Home: with more than
+ * one computer that allows it, pick the computer; then pick one of its
  * projects (each says how many sessions it has open, or that it's parked)
  * and, if you like, a title. The computer starts it and checks the request
  * again; its screen opens once it starts. "Open a folder…" swaps in the
@@ -15,11 +16,65 @@ import {
   TextInput,
   View,
 } from "react-native";
+import { SafeAreaView } from "react-native-safe-area-context";
 import { Button, IconButton, useLook, useReduceMotion } from "../kit.tsx";
 import { projectChoices } from "../state/home.ts";
 import { usePhone } from "../state/phone.ts";
 import { fonts } from "../theme.ts";
 import { FolderPicker } from "./FolderPicker.tsx";
+
+/** With more than one computer that allows it, which one to start on. */
+function ComputerChoice({ hostId }: { hostId: string }) {
+  const { t, text } = useLook();
+  const hosts = usePhone((state) => state.hosts);
+  const states = usePhone((state) => state.states);
+  const others = hosts
+    .filter((one) => {
+      const its = states[one.hostId];
+      return its?.link === "connected" && its.mayStart;
+    })
+    .map((one) => ({
+      hostId: one.hostId,
+      name: states[one.hostId]?.hostName || one.name,
+    }));
+  if (others.length < 2) {
+    return null;
+  }
+  return (
+    <View accessibilityRole="radiogroup" style={{ gap: 8 }}>
+      <Text style={text.label}>Computer</Text>
+      <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 8 }}>
+        {others.map((other) => {
+          const on = other.hostId === hostId;
+          return (
+            <Pressable
+              accessibilityLabel={other.name}
+              accessibilityRole="radio"
+              accessibilityState={{ checked: on }}
+              key={other.hostId}
+              onPress={() =>
+                usePhone.getState().show({ hostId: other.hostId, kind: "new" })
+              }
+              style={{
+                backgroundColor: on ? t.accentWash : t.card,
+                borderColor: on ? t.accentBright : t.line,
+                borderRadius: 22,
+                borderWidth: on ? 1.5 : 1,
+                justifyContent: "center",
+                minHeight: 44,
+                paddingHorizontal: 16,
+              }}
+            >
+              <Text style={[text.body, { color: on ? t.ink : t.ink1 }]}>
+                {other.name}
+              </Text>
+            </Pressable>
+          );
+        })}
+      </View>
+    </View>
+  );
+}
 
 export function NewSessionSheet({ hostId }: { hostId: string }) {
   const { t, text } = useLook();
@@ -51,69 +106,50 @@ export function NewSessionSheet({ hostId }: { hostId: string }) {
     <Modal
       animationType={reduceMotion ? "none" : "slide"}
       onRequestClose={close}
-      transparent
       visible
     >
-      {/* A modal is its own window: neither phone moves it for the
-          keyboard, which would cover the title and new folder fields. */}
-      <KeyboardAvoidingView
-        behavior="padding"
-        style={{
-          backgroundColor: `${t.scrim}cc`,
-          flex: 1,
-          justifyContent: "flex-end",
-        }}
-      >
-        <Pressable
-          // A tap outside closes the sheet; a screen reader has its Close
-          // button and Back for that, so this second "Close" is skipped.
-          accessibilityElementsHidden
-          importantForAccessibility="no-hide-descendants"
-          onPress={close}
-          style={{ flex: 1 }}
-        />
-        <View
-          accessibilityViewIsModal
-          style={{
-            backgroundColor: t.card,
-            borderColor: t.lineStrong,
-            borderTopLeftRadius: 20,
-            borderTopRightRadius: 20,
-            borderTopWidth: 1,
-            maxHeight: "85%",
-          }}
+      <SafeAreaView style={{ backgroundColor: t.bg, flex: 1 }}>
+        {/* A modal is its own window: neither phone moves it for the
+            keyboard, which would cover the title and new folder fields. */}
+        <KeyboardAvoidingView
+          behavior="padding"
+          style={{ backgroundColor: t.bg, flex: 1 }}
         >
+          <View
+            style={{
+              alignItems: "center",
+              borderBottomColor: t.lineSoft,
+              borderBottomWidth: 1,
+              flexDirection: "row",
+              gap: 4,
+              paddingBottom: 8,
+              paddingHorizontal: 8,
+              paddingTop: 4,
+            }}
+          >
+            <IconButton icon="close" label="Close" onPress={close} plain />
+            <View style={{ flex: 1, gap: 2 }}>
+              <Text accessibilityRole="header" style={text.title}>
+                {browsing ? "Open a folder" : "New session"}
+              </Text>
+              <Text numberOfLines={1} style={text.small}>
+                {`on ${name ?? "the computer"}`}
+              </Text>
+            </View>
+          </View>
           <ScrollView
             contentContainerStyle={{
-              gap: 18,
+              gap: 22,
               paddingBottom: 34,
               paddingHorizontal: 20,
-              paddingTop: 8,
+              paddingTop: 16,
             }}
             // A tap on a button while typing presses it, not only closes
             // the keyboard.
             keyboardShouldPersistTaps="handled"
+            style={{ flex: 1 }}
           >
-            <View
-              style={{
-                alignSelf: "center",
-                backgroundColor: t.grabber,
-                borderRadius: 3,
-                height: 5,
-                width: 36,
-              }}
-            />
-            <View style={{ alignItems: "center", flexDirection: "row" }}>
-              <View style={{ flex: 1, gap: 2 }}>
-                <Text accessibilityRole="header" style={text.h2}>
-                  {browsing ? "Open a folder" : "New session"}
-                </Text>
-                <Text style={[text.caption, { color: t.ink2 }]}>
-                  {`on ${name ?? "the computer"}`}
-                </Text>
-              </View>
-              <IconButton icon="close" label="Close" onPress={close} plain />
-            </View>
+            {browsing ? null : <ComputerChoice hostId={hostId} />}
             {summary?.mayStart && browsing ? <FolderPicker /> : null}
             {summary?.mayStart && !browsing ? (
               <>
@@ -130,7 +166,7 @@ export function NewSessionSheet({ hostId }: { hostId: string }) {
                         onPress={() => setChosen(choice.id)}
                         style={{
                           alignItems: "center",
-                          backgroundColor: on ? t.accentWash : t.bg,
+                          backgroundColor: on ? t.accentWash : t.card,
                           borderColor: on ? t.accentBright : t.line,
                           borderRadius: 12,
                           borderWidth: on ? 1.5 : 1,
@@ -195,7 +231,7 @@ export function NewSessionSheet({ hostId }: { hostId: string }) {
                     placeholder="Named after the project if left empty"
                     placeholderTextColor={t.muted}
                     style={{
-                      backgroundColor: t.bg,
+                      backgroundColor: t.card,
                       borderColor: t.lineStrong,
                       borderRadius: 12,
                       borderWidth: 1,
@@ -234,8 +270,8 @@ export function NewSessionSheet({ hostId }: { hostId: string }) {
               </Text>
             )}
           </ScrollView>
-        </View>
-      </KeyboardAvoidingView>
+        </KeyboardAvoidingView>
+      </SafeAreaView>
     </Modal>
   );
 }

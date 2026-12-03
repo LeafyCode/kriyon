@@ -29,6 +29,7 @@ import { wordsOf } from "./words.ts";
 /** Which screen shows. */
 export type Screen =
   | { kind: "home" }
+  | { kind: "computers" }
   | { kind: "pair" }
   | { kind: "settings" }
   | { hostId: string; kind: "new" }

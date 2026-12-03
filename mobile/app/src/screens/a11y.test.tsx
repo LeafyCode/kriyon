@@ -7,7 +7,6 @@ import { beforeEach, expect, jest, test } from "@jest/globals";
 import {
   act,
   fireEvent,
-  isHiddenFromAccessibility,
   render,
   renderHook,
   screen,
@@ -96,22 +95,10 @@ beforeEach(() => {
   usePhone.setState(usePhone.getInitialState());
 });
 
-test("home reads its count as one sentence, and the bar once, not again by its legend", async () => {
+test("home's sections say their counts with their headings", async () => {
   usePhone.setState({ hosts: [paired], states: { [MAC]: mac() } });
   await render(<HomeScreen />);
-  expect(screen.getByLabelText("2 sessions, 1 needs you")).toBeOnTheScreen();
-  // What's seen says the same words.
-  expect(screen.getByText("sessions · 1 needs you")).toBeOnTheScreen();
-  // Its own element on iOS too, where a label alone isn't read.
-  expect(
-    screen.getByLabelText("1 asking, 0 your turn, 1 running, 0 idle").props
-      .accessible
-  ).toBe(true);
-  expect(
-    isHiddenFromAccessibility(
-      screen.getByText("1 asking", { includeHiddenElements: true })
-    )
-  ).toBe(true);
+  expect(screen.getByRole("header", { name: "Running, 1" })).toBeOnTheScreen();
 });
 
 test("the Needs you heading says its count with it", async () => {
@@ -122,11 +109,11 @@ test("the Needs you heading says its count with it", async () => {
   ).toBeOnTheScreen();
 });
 
-test("the filter chips are tabs that say which is chosen", async () => {
+test("the tab bar's tabs say which is showing", async () => {
   usePhone.setState({ hosts: [paired], states: { [MAC]: mac() } });
   await render(<HomeScreen />);
-  expect(screen.getByRole("tab", { name: "All" })).toBeSelected();
-  expect(screen.getByRole("tab", { name: "Running · 1" })).not.toBeSelected();
+  expect(screen.getByRole("tab", { name: "Sessions" })).toBeSelected();
+  expect(screen.getByRole("tab", { name: "Computers" })).not.toBeSelected();
 });
 
 const CONVERSATION: ReadableSummary = {
@@ -207,7 +194,7 @@ test("the ctrl key is a switch that says when it's held", async () => {
   expect(screen.getByRole("switch", { name: "Control" })).toBeChecked();
 });
 
-test("the new session sheet reads its own Close only: the scrim behind is silent", async () => {
+test("the new session screen reads one Close", async () => {
   usePhone.setState({ hosts: [paired], states: { [MAC]: mac() } });
   await render(<NewSessionSheet hostId={MAC} />);
   expect(screen.getAllByRole("button", { name: "Close" })).toHaveLength(1);

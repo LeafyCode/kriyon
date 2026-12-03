@@ -9,6 +9,7 @@ import {
   type PairedHost,
 } from "../../modules/kriyon-native/index.ts";
 import { usePhone } from "../state/phone.ts";
+import { ComputersScreen } from "./ComputersScreen.tsx";
 import { HomeScreen } from "./HomeScreen.tsx";
 import { PairScreen } from "./PairScreen.tsx";
 import { SettingsScreen } from "./SettingsScreen.tsx";
@@ -21,9 +22,11 @@ jest.mock("../../modules/kriyon-native/index.ts", () => ({
     forget: jest.fn(() => Promise.resolve()),
     hosts: jest.fn(() => Promise.resolve([])),
     pair: jest.fn(),
+    input: jest.fn(() => Promise.resolve()),
     pairByAccount: jest.fn(),
     setAlerts: jest.fn(),
     setAppLock: jest.fn(() => Promise.resolve()),
+    setView: jest.fn(() => Promise.resolve()),
     setPrivateInSwitcher: jest.fn(() => Promise.resolve()),
     start: jest.fn(),
     wake: jest.fn(),
@@ -37,6 +40,7 @@ const MORE = /\+1 more/;
 const ASKING = /^Asking/;
 const MAC = "ab".repeat(32);
 const SCANNED = /scan/i;
+const MAC_HEADER = /^Mac/;
 
 const paired: PairedHost = {
   addrs: [],
@@ -112,19 +116,17 @@ test("with no computer yet, home offers pairing", async () => {
   expect(usePhone.getState().screen).toEqual({ kind: "pair" });
 });
 
-test("home leads with the sessions at a glance and what needs you, in words", async () => {
+test("home leads with what needs you, then what runs, in words", async () => {
   usePhone.setState({ hosts: [paired], states: { [MAC]: connected } });
   await render(<HomeScreen />);
-  expect(screen.getByText("sessions · 1 needs you")).toBeOnTheScreen();
   expect(
-    screen.getByLabelText("1 asking, 0 your turn, 1 running, 0 idle")
+    screen.getByRole("header", { name: "Needs you, 1" })
   ).toBeOnTheScreen();
-  expect(screen.getByText("Needs you")).toBeOnTheScreen();
-  // Under Needs you only: its computer lists the rest.
+  // Under Needs you only: it isn't listed again below.
   expect(screen.getAllByText("Fix the build")).toHaveLength(1);
   expect(screen.getByText(ASKING)).toBeOnTheScreen();
+  expect(screen.getByRole("header", { name: "Running, 1" })).toBeOnTheScreen();
   expect(screen.getByText("Write the docs")).toBeOnTheScreen();
-  expect(screen.getByText("Running")).toBeOnTheScreen();
   await fireEvent.press(screen.getByText("Fix the build"));
   expect(usePhone.getState().screen).toEqual({
     hostId: MAC,
@@ -134,7 +136,31 @@ test("home leads with the sessions at a glance and what needs you, in words", as
   });
 });
 
-test("a question opens where it is answered, with its first two options shown", async () => {
+test("a Controller answers Claude's question on home itself", async () => {
+  const question = { options: ["Yes", "No"], text: "Run npm install zod?" };
+  usePhone.setState({
+    hosts: [paired],
+    states: {
+      [MAC]: {
+        ...connected,
+        sessions: [{ ...connected.sessions[0], question }],
+      },
+    },
+  });
+  await render(<HomeScreen />);
+  expect(screen.getByText("Run npm install zod?")).toBeOnTheScreen();
+  expect(screen.getByRole("button", { name: "1. Yes" })).toBeOnTheScreen();
+  expect(screen.getByRole("button", { name: "2. No" })).toBeOnTheScreen();
+  expect(screen.queryByRole("button", { name: "Answer" })).toBeNull();
+  await fireEvent.press(screen.getByRole("button", { name: "1. Yes" }));
+  // The screen comes on for the answer first, as on the readable view.
+  expect(native.addListener).toHaveBeenCalledWith(
+    "onScreenFrame",
+    expect.any(Function)
+  );
+});
+
+test("a Viewer's question opens where it is answered, with its first two options shown", async () => {
   const question = {
     options: ["Attach the listener", "Mock the network", "Retry"],
     text: "Which fix do you want?",
@@ -144,6 +170,7 @@ test("a question opens where it is answered, with its first two options shown", 
     states: {
       [MAC]: {
         ...connected,
+        role: "viewer",
         sessions: [{ ...connected.sessions[0], question }],
       },
     },
@@ -195,7 +222,10 @@ test("a turn waiting for you shows its summary and diff once the computer sends 
   expect(usePhone.getState().screen).toMatchObject({ sessionId: "t" });
 });
 
-test("a computer folds its idle sessions, and says what a running one runs", async () => {
+test("home says what a running session runs, and shows the newest five idle ones", async () => {
+  const idle = Array.from({ length: 7 }, (_, i) =>
+    session({ id: `i${i}`, lastChangeMs: 100 - i, title: `Idle ${i}` })
+  );
   usePhone.setState({
     hosts: [paired],
     states: {
@@ -209,36 +239,32 @@ test("a computer folds its idle sessions, and says what a running one runs", asy
             status: "running",
             title: "Migrate auth",
           }),
-          session({ id: "i1", title: "Old one" }),
-          session({ id: "i2", title: "Older one" }),
+          ...idle,
         ],
-        usage: { resetsAtMs: null, usedPercent: 62, window: "5-hour window" },
       },
     },
   });
   await render(<HomeScreen />);
   expect(screen.getByText("Bash · pnpm test")).toBeOnTheScreen();
-  expect(screen.getByLabelText("62 percent used")).toBeOnTheScreen();
-  expect(screen.queryByText("Old one")).toBeNull();
+  expect(screen.getByRole("header", { name: "Idle, 7" })).toBeOnTheScreen();
+  expect(screen.getByText("Idle 4")).toBeOnTheScreen();
+  expect(screen.queryByText("Idle 5")).toBeNull();
   await fireEvent.press(
-    screen.getByRole("button", { name: "2 idle sessions" })
+    screen.getByRole("button", { name: "Show all idle sessions" })
   );
-  expect(screen.getByText("Old one")).toBeOnTheScreen();
-  expect(screen.getAllByText("Idle")).toHaveLength(2);
+  expect(screen.getByText("Idle 6")).toBeOnTheScreen();
 });
 
-test("the filters show what needs you, or only what runs", async () => {
+test("the tab bar goes to Computers and Settings", async () => {
   usePhone.setState({ hosts: [paired], states: { [MAC]: connected } });
   await render(<HomeScreen />);
-  await fireEvent.press(screen.getByRole("tab", { name: "Running · 1" }));
-  expect(screen.queryByText("Fix the build")).toBeNull();
-  expect(screen.getByText("Write the docs")).toBeOnTheScreen();
-  await fireEvent.press(screen.getByRole("tab", { name: "Needs you · 1" }));
-  expect(screen.getByText("Fix the build")).toBeOnTheScreen();
-  expect(screen.queryByText("Write the docs")).toBeNull();
+  await fireEvent.press(screen.getByRole("tab", { name: "Computers" }));
+  expect(usePhone.getState().screen).toEqual({ kind: "computers" });
+  await fireEvent.press(screen.getByRole("tab", { name: "Settings" }));
+  expect(usePhone.getState().screen).toEqual({ kind: "settings" });
 });
 
-test("a computer that is away is dimmed, says so, and its sessions don't need you here", async () => {
+test("a computer that is away takes one line that opens Computers, and its sessions don't need you here", async () => {
   usePhone.setState({
     hosts: [paired],
     states: { [MAC]: { ...connected, link: "lost" } },
@@ -246,6 +272,8 @@ test("a computer that is away is dimmed, says so, and its sessions don't need yo
   await render(<HomeScreen />);
   expect(screen.getByText("Reconnecting · Controller")).toBeOnTheScreen();
   expect(screen.queryByText("Needs you")).toBeNull();
+  await fireEvent.press(screen.getByText("Reconnecting · Controller"));
+  expect(usePhone.getState().screen).toEqual({ kind: "computers" });
 });
 
 test("pairing takes the pasted code and shows the digits to type there", async () => {
@@ -345,29 +373,35 @@ test("an Android build without Firebase says so in plain words", async () => {
   ).toBeOnTheScreen();
 });
 
-test("a computer can be forgotten from settings, and this phone's key shows", async () => {
-  usePhone.setState({
-    deviceId: "a09aa5f47a67beef",
-    hosts: [paired],
-    states: { [MAC]: connected },
-  });
+test("settings show this phone's key", async () => {
+  usePhone.setState({ deviceId: "a09aa5f47a67beef" });
   await render(<SettingsScreen />);
   expect(screen.getByText("a09a·a5f4·7a67")).toBeOnTheScreen();
+});
+
+test("a computer is forgotten from its details on Computers", async () => {
+  usePhone.setState({ hosts: [paired], states: { [MAC]: connected } });
+  await render(<ComputersScreen />);
+  expect(screen.queryByRole("button", { name: "Forget Mac" })).toBeNull();
+  await fireEvent.press(screen.getByRole("button", { name: MAC_HEADER }));
   await fireEvent.press(screen.getByRole("button", { name: "Forget Mac" }));
   expect(native.forget).toHaveBeenCalledWith(MAC);
   expect(usePhone.getState().hosts).toEqual([]);
 });
 
 // The computer's own words, from the fixture Rust writes and checks.
-test("home shows every part a computer sends, from Rust's own fixture", async () => {
+test("home and Computers show every part a computer sends, from Rust's own fixture", async () => {
   const sent = fixture.hostSummary as HostSummary;
   usePhone.setState({ hosts: [paired], states: { [MAC]: sent } });
-  await render(<HomeScreen />);
-  // The question and its options, the running tool, how the link runs, the plan's use.
+  const home = await render(<HomeScreen />);
+  // The question and its options, the running tool.
   expect(screen.getByText("Which db?")).toBeOnTheScreen();
   expect(screen.getByText("Postgres", { exact: false })).toBeOnTheScreen();
   expect(screen.getByText("SQLite", { exact: false })).toBeOnTheScreen();
   expect(screen.getByText("Bash · pnpm test")).toBeOnTheScreen();
+  await home.unmount();
+  // How the link runs, the plan's use.
+  await render(<ComputersScreen />);
   expect(screen.getByText("Connected · direct · Controller")).toBeOnTheScreen();
   expect(screen.getByText("Claude usage · 5-hour limit")).toBeOnTheScreen();
   expect(screen.getByLabelText("40 percent used")).toBeOnTheScreen();
@@ -422,10 +456,7 @@ test("pulling Home down dials every computer again at once", async () => {
   usePhone.setState({ hosts: [paired], states: { [MAC]: connected } });
   const view = await render(<HomeScreen />);
   // The pull, as the scroll view's refresh control hears it.
-  const scroll = view.root;
-  if (!scroll) {
-    throw new Error("Home renders a scroll view");
-  }
+  const scroll = view.getByTestId("home-scroll");
   const control = (
     scroll.props.refreshControl as { props: { onRefresh: () => void } }
   ).props;

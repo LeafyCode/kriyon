@@ -1,10 +1,10 @@
 /**
- * Home, as the mobile design draws it: the sessions at a glance, what needs
- * you (questions to answer in the terminal, turns waiting for a reply),
- * then each paired computer with its running sessions and the idle ones
- * folded. Every status is a word; colour only repeats it. Fields Rust
- * doesn't send yet (a question's text, the running tool, a turn's summary
- * and diff, plan use) simply don't show.
+ * Home: what needs you first (a question answered right here, or a turn
+ * waiting for a reply), then what runs, then the idle sessions, newest
+ * first, across every connected computer. Computers that aren't connected
+ * take one line, which opens Computers. Every status is a word; colour
+ * only repeats it. Fields Rust doesn't send yet (a question's text, the
+ * running tool, a turn's summary and diff) simply don't show.
  */
 import { useState } from "react";
 import {
@@ -16,7 +16,6 @@ import {
 } from "react-native";
 import type {
   HostSummary,
-  PlanUsage,
   SessionSummary,
 } from "../../../../src/remote/hostSummary.ts";
 import type { PairedHost } from "../../modules/kriyon-native/index.ts";
@@ -24,23 +23,26 @@ import {
   Button,
   Card,
   Dot,
-  Icon,
-  IconButton,
   Pill,
+  TabBar,
   useLargeText,
   useLook,
   useNow,
 } from "../kit.tsx";
 import {
-  type Filter,
-  glance,
-  hostRows,
+  homeLists,
   linkWords,
   needsYouCards,
+  type Placed,
   pillFor,
+  startHost,
 } from "../state/home.ts";
 import { usePhone } from "../state/phone.ts";
 import { fonts } from "../theme.ts";
+import { type Answered, Answers } from "./Answers.tsx";
+
+/** How many idle sessions show before "Show all". */
+const IDLE_SHOWN = 5;
 
 /** Opens a session, on the view it should start on. */
 function open(
@@ -56,169 +58,42 @@ function open(
   });
 }
 
-/** "MacBook Pro · api-server": where a session is. */
+/** "MacBook Pro · api-server", or only the project with one computer. */
 function placeOf(
   host: PairedHost,
   summary: HostSummary | undefined,
-  session: SessionSummary
+  session: SessionSummary,
+  withComputer: boolean
 ) {
   const project = summary?.projects.find((p) => p.id === session.projectId);
   const name = summary?.hostName || host.name;
-  return project ? `${name} · ${project.name}` : name;
-}
-
-function Glance({
-  hosts,
-  states,
-}: {
-  hosts: PairedHost[];
-  states: Record<string, HostSummary>;
-}) {
-  const { t, text } = useLook();
-  const counts = glance(hosts, states);
-  if (counts.total === 0) {
-    return null;
+  if (!project) {
+    return name;
   }
-  const parts = [
-    { color: t.amber, count: counts.asking, label: "asking" },
-    { color: t.green, count: counts.yourTurn, label: "your turn" },
-    { color: t.accentBright, count: counts.running, label: "running" },
-    { color: t.lineStrong, count: counts.idle, label: "idle" },
-  ];
-  const described = parts.map((p) => `${p.count} ${p.label}`).join(", ");
-  return (
-    <Card style={{ gap: 12 }}>
-      <View
-        // One reading: "7 sessions, 2 need you", not "7", then the rest.
-        accessibilityLabel={countWords(counts.total, counts.needsYou)}
-        accessible
-        style={{ alignItems: "baseline", flexDirection: "row", gap: 8 }}
-      >
-        <Text style={{ color: t.ink, fontFamily: fonts.mono, fontSize: 28 }}>
-          {counts.total}
-        </Text>
-        <Text style={[text.body, { color: t.ink2 }]}>
-          {counts.total === 1 ? "session" : "sessions"}
-          {counts.needsYou > 0 ? ` · ${needWords(counts.needsYou)}` : ""}
-        </Text>
-      </View>
-      <View
-        accessibilityLabel={described}
-        accessibilityRole="image"
-        accessible
-        style={{
-          borderRadius: 4,
-          flexDirection: "row",
-          gap: 3,
-          height: 8,
-          overflow: "hidden",
-        }}
-      >
-        {parts
-          .filter((p) => p.count > 0)
-          .map((p) => (
-            <View
-              key={p.label}
-              style={{ backgroundColor: p.color, flex: p.count }}
-            />
-          ))}
-      </View>
-      <View
-        // The bar above already says these: a screen reader skips them.
-        accessibilityElementsHidden
-        importantForAccessibility="no-hide-descendants"
-        style={{ flexDirection: "row", flexWrap: "wrap", gap: 12 }}
-      >
-        {parts.map((p) => (
-          <View
-            key={p.label}
-            style={{ alignItems: "center", flexDirection: "row", gap: 5 }}
-          >
-            {p.label === "idle" ? (
-              <View
-                style={{
-                  borderColor: t.muted,
-                  borderRadius: 4,
-                  borderWidth: 1.5,
-                  height: 7,
-                  width: 7,
-                }}
-              />
-            ) : (
-              <Dot color={p.color} size={7} />
-            )}
-            <Text style={text.small}>{`${p.count} ${p.label}`}</Text>
-          </View>
-        ))}
-      </View>
-    </Card>
-  );
+  return withComputer ? `${name} · ${project.name}` : project.name;
 }
 
-/** "1 needs you", "2 need you": seen and read the same. */
-function needWords(needsYou: number): string {
-  return `${needsYou} ${needsYou === 1 ? "needs" : "need"} you`;
-}
-
-/** "7 sessions, 2 need you": the glance's count, read as one sentence. */
-function countWords(total: number, needsYou: number): string {
-  const sessions = `${total} ${total === 1 ? "session" : "sessions"}`;
-  return needsYou === 0 ? sessions : `${sessions}, ${needWords(needsYou)}`;
-}
-
-function Chips({
-  filter,
-  needs,
-  running,
-  setFilter,
-}: {
-  filter: Filter;
-  needs: number;
-  running: number;
-  setFilter: (filter: Filter) => void;
-}) {
-  const { t } = useLook();
-  const chips: { label: string; value: Filter }[] = [
-    { label: "All", value: "all" },
-    { label: `Needs you · ${needs}`, value: "needsYou" },
-    { label: `Running · ${running}`, value: "running" },
-  ];
+/** A section's heading, read with its count: "Running, 2". */
+function Heading({ count, label }: { count?: number; label: string }) {
+  const { t, text } = useLook();
   return (
     <View
-      accessibilityLabel="Show"
-      accessibilityRole="tablist"
-      style={{ flexDirection: "row", flexWrap: "wrap", gap: 8 }}
+      accessibilityLabel={count === undefined ? label : `${label}, ${count}`}
+      accessibilityRole="header"
+      accessible
+      style={{
+        alignItems: "center",
+        flexDirection: "row",
+        gap: 8,
+        paddingHorizontal: 4,
+      }}
     >
-      {chips.map((chip) => {
-        const on = chip.value === filter;
-        return (
-          <Pressable
-            accessibilityRole="tab"
-            accessibilityState={{ selected: on }}
-            key={chip.value}
-            onPress={() => setFilter(chip.value)}
-            style={{
-              backgroundColor: on ? t.ink1 : "transparent",
-              borderColor: on ? t.ink1 : t.line,
-              borderRadius: 22,
-              borderWidth: 1,
-              justifyContent: "center",
-              minHeight: 44,
-              paddingHorizontal: 14,
-            }}
-          >
-            <Text
-              style={{
-                color: on ? t.bg : t.ink2,
-                fontFamily: on ? fonts.medium : fonts.regular,
-                fontSize: 14,
-              }}
-            >
-              {chip.label}
-            </Text>
-          </Pressable>
-        );
-      })}
+      <Text style={[text.title, { color: t.ink2 }]}>{label}</Text>
+      {count === undefined ? null : (
+        <Text style={[text.title, { color: t.muted, fontFamily: fonts.mono }]}>
+          {count}
+        </Text>
+      )}
     </View>
   );
 }
@@ -228,14 +103,14 @@ function CardHead({
   dot,
   host,
   now,
+  place,
   session,
-  summary,
 }: {
   dot: string;
   host: PairedHost;
   now: number;
+  place: string;
   session: SessionSummary;
-  summary: HostSummary | undefined;
 }) {
   const { text } = useLook();
   const pill = pillFor(session, now);
@@ -263,26 +138,34 @@ function CardHead({
           <Pill align="flex-start" label={pill.label} tone={pill.tone} />
         </View>
       ) : null}
-      <Text style={[text.caption, { paddingLeft: 16 }]}>
-        {placeOf(host, summary, session)}
-      </Text>
+      <Text style={[text.caption, { paddingLeft: 16 }]}>{place}</Text>
     </Pressable>
   );
 }
 
+/**
+ * Claude asking: its question and, on a Controller that knows the choices,
+ * the choices themselves, answered from here. Otherwise Answer opens the
+ * session, where the terminal shows the prompt.
+ */
 function AskingCard({
   host,
   now,
+  place,
   session,
   summary,
 }: {
   host: PairedHost;
   now: number;
+  place: string;
   session: SessionSummary;
   summary: HostSummary | undefined;
 }) {
   const { t, text } = useLook();
   const { question } = session;
+  const [answered, setAnswered] = useState<Answered | null>(null);
+  const here =
+    summary?.role === "controller" && (question?.options.length ?? 0) > 0;
   const shown = question?.options.slice(0, 2) ?? [];
   const more = (question?.options.length ?? 0) - shown.length;
   return (
@@ -291,12 +174,20 @@ function AskingCard({
         dot={t.amber}
         host={host}
         now={now}
+        place={place}
         session={session}
-        summary={summary}
       />
-      {question ? (
+      {question ? <Text style={text.body}>{question.text}</Text> : null}
+      {here ? (
+        <Answers
+          hostId={host.hostId}
+          onAnswered={setAnswered}
+          question={question}
+          screenOn={false}
+          sessionId={session.id}
+        />
+      ) : (
         <>
-          <Text style={text.body}>{question.text}</Text>
           {shown.length > 0 ? (
             <View style={{ gap: 4 }}>
               {shown.map((option, index) => (
@@ -317,15 +208,22 @@ function AskingCard({
               ) : null}
             </View>
           ) : null}
+          <Button
+            icon="arrowRight"
+            kind="amber"
+            label="Answer"
+            onPress={() => open(host, session, "readable")}
+          />
         </>
+      )}
+      {answered ? (
+        <Text
+          accessibilityLiveRegion="polite"
+          style={[text.caption, { color: answered.ok ? t.ink2 : t.red }]}
+        >
+          {answered.line}
+        </Text>
       ) : null}
-      {/* Its choices are buttons on the session's readable view. */}
-      <Button
-        icon="arrowRight"
-        kind="amber"
-        label="Answer"
-        onPress={() => open(host, session, "readable")}
-      />
     </Card>
   );
 }
@@ -333,13 +231,13 @@ function AskingCard({
 function YourTurnCard({
   host,
   now,
+  place,
   session,
-  summary,
 }: {
   host: PairedHost;
   now: number;
+  place: string;
   session: SessionSummary;
-  summary: HostSummary | undefined;
 }) {
   const { t, text } = useLook();
   const { diff } = session;
@@ -349,8 +247,8 @@ function YourTurnCard({
         dot={t.green}
         host={host}
         now={now}
+        place={place}
         session={session}
-        summary={summary}
       />
       {session.turnSummary ? (
         <Text style={text.bodyMuted}>{session.turnSummary}</Text>
@@ -386,29 +284,124 @@ function YourTurnCard({
   );
 }
 
-/** A session row under its computer: running ones say what they run. */
+/** A session row: its title, where it is (or what it runs), its word. */
 function Row({
-  host,
   last,
   now,
-  session,
+  place,
+  placed: { host, session },
 }: {
-  host: PairedHost;
   last: boolean;
   now: number;
-  session: SessionSummary;
+  place: string;
+  placed: Placed<PairedHost>;
 }) {
   const { t, text } = useLook();
   const pill = pillFor(session, now);
   const running = pill.tone === "blue";
+  const large = useLargeText();
   return (
     <Pressable
       accessibilityRole="button"
       onPress={() => open(host, session)}
-      style={{
-        alignItems: "center",
+      style={({ pressed }) => ({
+        alignItems: large ? "flex-start" : "center",
+        backgroundColor: pressed ? t.overlay : "transparent",
         borderBottomColor: t.lineSoft,
         borderBottomWidth: last ? 0 : 1,
+        flexDirection: large ? "column" : "row",
+        gap: large ? 6 : 12,
+        minHeight: 56,
+        paddingHorizontal: 16,
+        paddingVertical: 12,
+      })}
+    >
+      <View style={{ flex: large ? undefined : 1, gap: 3, minWidth: 0 }}>
+        <Text style={[text.body, { color: t.ink }]}>{session.title}</Text>
+        {running && session.activity ? (
+          <Text numberOfLines={1} style={[text.mono, { color: t.accentInk }]}>
+            {session.activity}
+          </Text>
+        ) : (
+          <Text numberOfLines={1} style={text.caption}>
+            {place}
+          </Text>
+        )}
+      </View>
+      <Pill
+        align={large ? "flex-start" : "center"}
+        label={pill.label}
+        tone={pill.tone}
+      />
+    </Pressable>
+  );
+}
+
+/** Rows in one card. */
+function Rows({
+  now,
+  placeFor,
+  rows,
+}: {
+  now: number;
+  placeFor: (placed: Placed<PairedHost>) => string;
+  rows: Placed<PairedHost>[];
+}) {
+  const { t } = useLook();
+  return (
+    <View
+      style={{
+        backgroundColor: t.card,
+        borderColor: t.lineSoft,
+        borderRadius: 16,
+        borderWidth: 1,
+        overflow: "hidden",
+      }}
+    >
+      {rows.map((placed, index) => (
+        <Row
+          key={`${placed.host.hostId}/${placed.session.id}`}
+          last={index === rows.length - 1}
+          now={now}
+          place={placeFor(placed)}
+          placed={placed}
+        />
+      ))}
+    </View>
+  );
+}
+
+/** The computers that aren't connected, in one line that opens Computers. */
+function Away({
+  hosts,
+  now,
+  states,
+}: {
+  hosts: PairedHost[];
+  now: number;
+  states: Record<string, HostSummary>;
+}) {
+  const { t, text } = useLook();
+  const [one] = hosts;
+  const title =
+    hosts.length === 1
+      ? states[one.hostId]?.hostName || one.name
+      : `${hosts.length} computers not connected`;
+  const line =
+    hosts.length === 1
+      ? linkWords(states[one.hostId], now)
+      : "Kriyon keeps trying. Pull down to try now.";
+  return (
+    <Pressable
+      accessibilityHint="Opens Computers"
+      accessibilityRole="button"
+      onPress={() => usePhone.getState().show({ kind: "computers" })}
+      style={{
+        alignItems: "center",
+        backgroundColor: t.card,
+        borderColor: t.lineSoft,
+        borderRadius: 16,
+        borderWidth: 1,
         flexDirection: "row",
         gap: 12,
         minHeight: 56,
@@ -416,181 +409,18 @@ function Row({
         paddingVertical: 12,
       }}
     >
-      <View
+      <View style={{ flex: 1, gap: 2 }}>
+        <Text style={[text.body, { color: t.ink2 }]}>{title}</Text>
+        <Text style={text.caption}>{line}</Text>
+      </View>
+      <Text
         accessibilityElementsHidden
         importantForAccessibility="no"
-        style={{
-          borderColor: running ? t.accentBright : t.muted,
-          borderRadius: 5,
-          borderRightColor: running ? "transparent" : t.muted,
-          borderWidth: 2,
-          height: 10,
-          width: 10,
-        }}
-      />
-      <View style={{ flex: 1, gap: 3, minWidth: 0 }}>
-        <Text style={[text.body, { color: t.ink1 }]}>{session.title}</Text>
-        {running && session.activity ? (
-          <Text numberOfLines={1} style={[text.mono, { color: t.accentInk }]}>
-            {session.activity}
-          </Text>
-        ) : null}
-      </View>
-      <Pill label={pill.label} tone={pill.tone} />
+        style={[text.title, { color: t.muted }]}
+      >
+        ›
+      </Text>
     </Pressable>
-  );
-}
-
-/** A computer's Claude plan use in its window, when it says. */
-function UsageBar({ usage }: { usage: PlanUsage }) {
-  const { t, text } = useLook();
-  const percent = Math.round(usage.usedPercent);
-  const resets = usage.resetsAtMs
-    ? ` · resets ${new Date(usage.resetsAtMs).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}`
-    : "";
-  return (
-    <View
-      style={{
-        backgroundColor: t.rail,
-        borderColor: t.lineSoft,
-        borderRadius: 12,
-        borderWidth: 1,
-        gap: 6,
-        paddingHorizontal: 14,
-        paddingVertical: 10,
-      }}
-    >
-      <View style={{ flexDirection: "row", justifyContent: "space-between" }}>
-        <Text style={text.small}>{`Claude usage · ${usage.window}`}</Text>
-        <Text style={[text.small, { fontFamily: fonts.mono }]}>
-          {`${percent}%${resets}`}
-        </Text>
-      </View>
-      <View
-        accessibilityLabel={`${percent} percent used`}
-        accessibilityRole="image"
-        style={{
-          backgroundColor: t.overlay,
-          borderRadius: 3,
-          height: 6,
-          overflow: "hidden",
-        }}
-      >
-        <View
-          style={{
-            backgroundColor: t.accentBright,
-            height: "100%",
-            width: `${Math.min(100, Math.max(0, usage.usedPercent))}%`,
-          }}
-        />
-      </View>
-    </View>
-  );
-}
-
-function Computer({
-  filter,
-  host,
-  now,
-  summary,
-}: {
-  filter: Filter;
-  host: PairedHost;
-  now: number;
-  summary: HostSummary | undefined;
-}) {
-  const { t, text } = useLook();
-  const [showIdle, setShowIdle] = useState(false);
-  const connected = summary?.link === "connected";
-  const name = summary?.hostName || host.name;
-  const rows =
-    summary && connected
-      ? hostRows(summary, filter)
-      : { idle: [], running: [] };
-  if (filter !== "all" && rows.running.length === 0) {
-    return null;
-  }
-  const listed = showIdle ? [...rows.running, ...rows.idle] : rows.running;
-  return (
-    <View style={{ gap: 10, opacity: connected ? 1 : 0.6 }}>
-      <View
-        style={{
-          alignItems: "center",
-          flexDirection: "row",
-          gap: 10,
-          paddingHorizontal: 4,
-        }}
-      >
-        <View style={{ flex: 1, gap: 2 }}>
-          <Text accessibilityRole="header" style={text.h2}>
-            {name}
-          </Text>
-          <View style={{ alignItems: "center", flexDirection: "row", gap: 6 }}>
-            {connected ? <Dot color={t.green} size={6} /> : null}
-            <Text style={[text.caption, { color: t.ink2 }]}>
-              {linkWords(summary, now)}
-            </Text>
-          </View>
-        </View>
-        {connected && summary?.mayStart ? (
-          <Button
-            accessibilityLabel={`New session on ${name}`}
-            icon="plus"
-            kind="soft"
-            label="New"
-            onPress={() =>
-              usePhone.getState().show({ hostId: host.hostId, kind: "new" })
-            }
-          />
-        ) : null}
-      </View>
-      {connected && summary?.usage ? <UsageBar usage={summary.usage} /> : null}
-      {listed.length > 0 ? (
-        <View
-          style={{
-            backgroundColor: t.card,
-            borderColor: t.lineSoft,
-            borderRadius: 16,
-            borderWidth: 1,
-          }}
-        >
-          {listed.map((session, index) => (
-            <Row
-              host={host}
-              key={session.id}
-              last={index === listed.length - 1}
-              now={now}
-              session={session}
-            />
-          ))}
-        </View>
-      ) : null}
-      {rows.idle.length > 0 ? (
-        <Pressable
-          accessibilityRole="button"
-          accessibilityState={{ expanded: showIdle }}
-          onPress={() => setShowIdle((shown) => !shown)}
-          style={{
-            alignItems: "center",
-            borderColor: t.lineStrong,
-            borderRadius: 12,
-            borderStyle: "dashed",
-            borderWidth: 1,
-            flexDirection: "row",
-            gap: 8,
-            minHeight: 48,
-            paddingHorizontal: 16,
-          }}
-        >
-          <Icon color={t.ink2} name="chevronDown" size={16} />
-          <Text style={[text.bodyMuted, { fontSize: 14 }]}>
-            {showIdle
-              ? "Hide idle sessions"
-              : `${rows.idle.length} idle ${rows.idle.length === 1 ? "session" : "sessions"}`}
-          </Text>
-        </Pressable>
-      ) : null}
-    </View>
   );
 }
 
@@ -612,154 +442,177 @@ export function HomeScreen() {
     summary.sessions.some((one) => Boolean(one.runningSinceMs))
   );
   const now = useNow(clock ? 1000 : 30_000);
-  const [filter, setFilter] = useState<Filter>("all");
-  const counts = glance(hosts, states);
+  const [allIdle, setAllIdle] = useState(false);
   const cards = needsYouCards(hosts, states);
+  const { away, idle, running } = homeLists(hosts, states);
+  const connected = hosts.length - away.length;
+  const placeFor = ({ host, session }: Placed<PairedHost>) =>
+    placeOf(host, states[host.hostId], session, connected > 1);
+  const starter = startHost(hosts, states);
+  const idleShown = allIdle ? idle : idle.slice(0, IDLE_SHOWN);
+  const nothing =
+    hosts.length > 0 &&
+    connected > 0 &&
+    cards.length + running.length + idle.length === 0;
   return (
-    <ScrollView
-      contentContainerStyle={{
-        gap: 24,
-        paddingBottom: 32,
-        paddingHorizontal: 16,
-        paddingTop: 12,
-      }}
-      refreshControl={
-        <RefreshControl
-          colors={[t.accentBright]}
-          onRefresh={pull}
-          progressBackgroundColor={t.card}
-          refreshing={pulled}
-          tintColor={t.accentBright}
-        />
-      }
-      style={{ backgroundColor: t.bg, flex: 1 }}
-    >
-      <View style={{ gap: 16 }}>
+    <View style={{ backgroundColor: t.bg, flex: 1 }}>
+      <ScrollView
+        contentContainerStyle={{
+          gap: 24,
+          paddingBottom: 32,
+          paddingHorizontal: 16,
+          paddingTop: 12,
+        }}
+        refreshControl={
+          <RefreshControl
+            colors={[t.accentBright]}
+            onRefresh={pull}
+            progressBackgroundColor={t.card}
+            refreshing={pulled}
+            tintColor={t.accentBright}
+          />
+        }
+        style={{ flex: 1 }}
+        testID="home-scroll"
+      >
         <View
           style={{
             alignItems: "center",
             flexDirection: "row",
+            gap: 12,
             paddingHorizontal: 4,
           }}
         >
-          <View style={{ flex: 1, gap: 2 }}>
-            <Text accessibilityRole="header" style={text.h1}>
-              Sessions
-            </Text>
-            {hosts.length > 0 ? (
-              <Text style={text.caption}>
-                {hosts.length === 1
-                  ? "1 computer"
-                  : `${hosts.length} computers`}
-              </Text>
-            ) : null}
-          </View>
-          <View style={{ flexDirection: "row", gap: 8 }}>
-            <IconButton
+          <Text accessibilityRole="header" style={[text.h1, { flex: 1 }]}>
+            Sessions
+          </Text>
+          {starter ? (
+            <Button
+              accessibilityLabel={`New session on ${states[starter.hostId]?.hostName || starter.name}`}
               icon="plus"
+              label="New session"
+              onPress={() => show({ hostId: starter.hostId, kind: "new" })}
+            />
+          ) : null}
+        </View>
+
+        {hosts.length === 0 ? (
+          <Card style={{ alignItems: "flex-start" }}>
+            <Text style={text.title}>No computers yet.</Text>
+            <Text style={text.bodyMuted}>
+              Pair a computer to see its sessions here: on the computer, open
+              Settings › Remote access › Pair a device.
+            </Text>
+            <Button
               label="Pair a computer"
               onPress={() => show({ kind: "pair" })}
             />
-            <IconButton
-              icon="settings"
-              label="Settings"
-              onPress={() => show({ kind: "settings" })}
-            />
-          </View>
-        </View>
-        <Glance hosts={hosts} states={states} />
-        {counts.total > 0 ? (
-          <Chips
-            filter={filter}
-            needs={counts.needsYou}
-            running={counts.running}
-            setFilter={setFilter}
-          />
+          </Card>
         ) : null}
-      </View>
 
-      {hosts.length === 0 ? (
-        <Card style={{ alignItems: "flex-start" }}>
-          <Text style={text.title}>No computers yet.</Text>
-          <Text style={text.bodyMuted}>
-            Pair a computer to see its sessions here: on the computer, open
-            Settings › Remote access › Pair a device.
-          </Text>
-          <Button
-            label="Pair a computer"
-            onPress={() => show({ kind: "pair" })}
-          />
-        </Card>
-      ) : null}
-
-      {filter !== "running" && cards.length > 0 ? (
-        <View style={{ gap: 10 }}>
-          <View
-            // A heading read with its count: "Needs you, 2".
-            accessibilityLabel={`Needs you, ${cards.length}`}
-            accessibilityRole="header"
-            accessible
-            style={{
-              alignItems: "center",
-              flexDirection: "row",
-              gap: 8,
-              paddingHorizontal: 4,
-            }}
-          >
-            <Text style={text.h2}>Needs you</Text>
+        {cards.length > 0 ? (
+          <View style={{ gap: 10 }}>
             <View
+              // A heading read with its count: "Needs you, 2".
+              accessibilityLabel={`Needs you, ${cards.length}`}
+              accessibilityRole="header"
+              accessible
               style={{
                 alignItems: "center",
-                backgroundColor: t.amberFill,
-                borderRadius: 12,
-                justifyContent: "center",
-                minHeight: 24,
-                minWidth: 24,
-                paddingHorizontal: 7,
+                flexDirection: "row",
+                gap: 8,
+                paddingHorizontal: 4,
               }}
             >
-              <Text
+              <Text style={text.h2}>Needs you</Text>
+              <View
                 style={{
-                  color: t.onAmber,
-                  fontFamily: fonts.bold,
-                  fontSize: 13,
+                  alignItems: "center",
+                  backgroundColor: t.amberFill,
+                  borderRadius: 12,
+                  justifyContent: "center",
+                  minHeight: 24,
+                  minWidth: 24,
+                  paddingHorizontal: 7,
                 }}
               >
-                {cards.length}
-              </Text>
+                <Text
+                  style={{
+                    color: t.onAmber,
+                    fontFamily: fonts.bold,
+                    fontSize: 13,
+                  }}
+                >
+                  {cards.length}
+                </Text>
+              </View>
             </View>
+            {cards.map(({ host, kind, session }) => {
+              const key = `${host.hostId}/${session.id}`;
+              const place = placeFor({ host, session });
+              return kind === "asking" ? (
+                <AskingCard
+                  host={host}
+                  key={key}
+                  now={now}
+                  place={place}
+                  session={session}
+                  summary={states[host.hostId]}
+                />
+              ) : (
+                <YourTurnCard
+                  host={host}
+                  key={key}
+                  now={now}
+                  place={place}
+                  session={session}
+                />
+              );
+            })}
           </View>
-          {cards.map(({ host, kind, session }) =>
-            kind === "asking" ? (
-              <AskingCard
-                host={host}
-                key={`${host.hostId}/${session.id}`}
-                now={now}
-                session={session}
-                summary={states[host.hostId]}
-              />
-            ) : (
-              <YourTurnCard
-                host={host}
-                key={`${host.hostId}/${session.id}`}
-                now={now}
-                session={session}
-                summary={states[host.hostId]}
-              />
-            )
-          )}
-        </View>
-      ) : null}
+        ) : null}
 
-      {hosts.map((host) => (
-        <Computer
-          filter={filter}
-          host={host}
-          key={host.hostId}
-          now={now}
-          summary={states[host.hostId]}
-        />
-      ))}
-    </ScrollView>
+        {running.length > 0 ? (
+          <View style={{ gap: 10 }}>
+            <Heading count={running.length} label="Running" />
+            <Rows now={now} placeFor={placeFor} rows={running} />
+          </View>
+        ) : null}
+
+        {idle.length > 0 ? (
+          <View style={{ gap: 10 }}>
+            <Heading count={idle.length} label="Idle" />
+            <Rows now={now} placeFor={placeFor} rows={idleShown} />
+            {idle.length > IDLE_SHOWN ? (
+              <Button
+                accessibilityLabel={
+                  allIdle
+                    ? "Show fewer idle sessions"
+                    : "Show all idle sessions"
+                }
+                kind="ghost"
+                label={allIdle ? "Show fewer" : `Show all ${idle.length}`}
+                onPress={() => setAllIdle((all) => !all)}
+                wide
+              />
+            ) : null}
+          </View>
+        ) : null}
+
+        {nothing ? (
+          <Card style={{ alignItems: "flex-start" }}>
+            <Text style={text.title}>No sessions yet.</Text>
+            <Text style={text.bodyMuted}>
+              Start one here, or on the computer: it shows up here as it starts.
+            </Text>
+          </Card>
+        ) : null}
+
+        {away.length > 0 ? (
+          <Away hosts={away} now={now} states={states} />
+        ) : null}
+      </ScrollView>
+      <TabBar current="home" onChange={(tab) => show({ kind: tab })} />
+    </View>
   );
 }

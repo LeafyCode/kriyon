@@ -1,31 +1,16 @@
 /**
- * Settings, as the mobile design draws it: alerts, our relay (in a build
- * that has one), the paired computers (forget one here), and this phone's
- * key as computers show it.
+ * Settings: alerts, the app lock, our relay (in a build that has one),
+ * and this phone's key as computers show it. Computers, and forgetting
+ * one, are on the Computers tab.
  */
 import { ScrollView, Switch, Text, View } from "react-native";
-import {
-  Button,
-  Pill,
-  Segmented,
-  TopBar,
-  useLargeText,
-  useLook,
-} from "../kit.tsx";
-import { roleWord, shortKey } from "../state/home.ts";
+import { Pill, Segmented, TabBar, useLargeText, useLook } from "../kit.tsx";
+import { shortKey } from "../state/home.ts";
 import { LOCK_AFTER, lockIsOn } from "../state/lock.ts";
 import { usePhone } from "../state/phone.ts";
 import { alertsWord, pushLine } from "../state/push.ts";
 import { fonts } from "../theme.ts";
 import { RelaySection } from "./RelaySection.tsx";
-
-/** "13 Nov": when a computer was paired. */
-function pairedOn(ms: number): string {
-  return new Date(ms).toLocaleDateString(undefined, {
-    day: "numeric",
-    month: "short",
-  });
-}
 
 /** "5 min": a lock time, short, for the choice. */
 function shortTime(afterS: number): string {
@@ -106,11 +91,9 @@ function AppLockSection() {
 
 export function SettingsScreen() {
   const { t, text } = useLook();
-  const hosts = usePhone((state) => state.hosts);
-  const states = usePhone((state) => state.states);
   const push = usePhone((state) => state.push);
   const deviceId = usePhone((state) => state.deviceId);
-  const { forget, show } = usePhone.getState();
+  const { show } = usePhone.getState();
   const alerts = alertsWord(push);
   const alertsOn = usePhone((state) => state.alertsOn);
   const alertsError = usePhone((state) => state.alertsError);
@@ -124,17 +107,21 @@ export function SettingsScreen() {
   };
   return (
     <View style={{ backgroundColor: t.bg, flex: 1 }}>
-      <View style={{ paddingHorizontal: 8, paddingTop: 4 }}>
-        <TopBar back={() => show({ kind: "home" })} title="Settings" />
-      </View>
       <ScrollView
         contentContainerStyle={{
           gap: 22,
           paddingBottom: 32,
           paddingHorizontal: 16,
-          paddingTop: 8,
+          paddingTop: 12,
         }}
+        style={{ flex: 1 }}
       >
+        <Text
+          accessibilityRole="header"
+          style={[text.h1, { paddingHorizontal: 4 }]}
+        >
+          Settings
+        </Text>
         <View style={{ gap: 8 }}>
           <Text
             accessibilityRole="header"
@@ -200,64 +187,6 @@ export function SettingsScreen() {
 
         <RelaySection />
 
-        <View style={{ gap: 8 }}>
-          <Text
-            accessibilityRole="header"
-            style={[text.label, { paddingHorizontal: 4 }]}
-          >
-            Computers
-          </Text>
-          {hosts.length === 0 ? (
-            <Text style={[text.caption, { paddingHorizontal: 4 }]}>
-              No computers yet.
-            </Text>
-          ) : (
-            <View style={box}>
-              {hosts.map((host, index) => {
-                const summary = states[host.hostId];
-                const role = roleWord(summary?.role ?? null);
-                const name = summary?.hostName || host.name;
-                return (
-                  <View
-                    key={host.hostId}
-                    style={{
-                      alignItems: "center",
-                      borderBottomColor: t.lineSoft,
-                      borderBottomWidth: index === hosts.length - 1 ? 0 : 1,
-                      flexDirection: "row",
-                      gap: 12,
-                      minHeight: 56,
-                      paddingHorizontal: 16,
-                      paddingVertical: 8,
-                    }}
-                  >
-                    <View style={{ flex: 1 }}>
-                      <Text style={text.body}>{name}</Text>
-                      <Text style={text.caption}>
-                        {[role, `paired ${pairedOn(host.pairedAtMs)}`]
-                          .filter(Boolean)
-                          .join(" · ")}
-                      </Text>
-                    </View>
-                    <Button
-                      accessibilityLabel={`Forget ${name}`}
-                      kind="danger"
-                      label="Forget"
-                      onPress={() => {
-                        forget(host.hostId).catch(() => undefined);
-                      }}
-                    />
-                  </View>
-                );
-              })}
-            </View>
-          )}
-          <Text style={[text.caption, { paddingHorizontal: 4 }]}>
-            Forgetting here stops this phone. To cut a lost phone off, remove it
-            on the computer.
-          </Text>
-        </View>
-
         {deviceId ? (
           <View style={{ gap: 8 }}>
             <Text
@@ -292,6 +221,7 @@ export function SettingsScreen() {
           </View>
         ) : null}
       </ScrollView>
+      <TabBar current="settings" onChange={(tab) => show({ kind: tab })} />
     </View>
   );
 }

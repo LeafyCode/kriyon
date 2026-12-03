@@ -58,7 +58,7 @@ test("the app starts Rust once, listens for its computers and opens on home", as
     "onHostChanged",
     expect.any(Function)
   );
-  expect(screen.getByText("Sessions")).toBeOnTheScreen();
+  expect(screen.getByRole("header", { name: "Sessions" })).toBeOnTheScreen();
 });
 
 test("what Rust says about a computer reaches the store", async () => {

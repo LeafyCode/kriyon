@@ -86,7 +86,7 @@ export function FolderPicker() {
               }}
               style={({ pressed }) => ({
                 alignItems: "center",
-                backgroundColor: t.bg,
+                backgroundColor: t.card,
                 borderColor: t.line,
                 borderRadius: 12,
                 borderWidth: 1,
@@ -124,7 +124,7 @@ export function FolderPicker() {
           placeholder="Made inside the folder shown"
           placeholderTextColor={t.muted}
           style={{
-            backgroundColor: t.bg,
+            backgroundColor: t.card,
             borderColor: t.lineStrong,
             borderRadius: 12,
             borderWidth: 1,

@@ -82,11 +82,13 @@ export type IconName =
   | "check"
   | "chevronDown"
   | "close"
+  | "computer"
   | "enter"
   | "plus"
   | "question"
   | "scan"
   | "send"
+  | "sessions"
   | "settings";
 
 /** The design's line icons; always beside words or with a label. */
@@ -112,6 +114,12 @@ export function Icon({
     check: <Path d="M5 12l5 5L20 7" {...stroke} />,
     chevronDown: <Path d="M6 9l6 6 6-6" {...stroke} />,
     close: <Path d="M6 6l12 12M18 6L6 18" {...stroke} />,
+    computer: (
+      <Path
+        d="M5 4h14a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2zM8 20h8"
+        {...stroke}
+      />
+    ),
     enter: <Path d="M9 10l-5 5 5 5M20 4v7a4 4 0 0 1-4 4H4" {...stroke} />,
     plus: <Path d="M12 5v14M5 12h14" {...stroke} />,
     question: (
@@ -130,6 +138,7 @@ export function Icon({
       />
     ),
     send: <Path d="M12 19V5M6 11l6-6 6 6" {...stroke} />,
+    sessions: <Path d="M4 6h16M4 12h16M4 18h10" {...stroke} />,
     settings: (
       <>
         <Path d="M4 7h10M18 7h2M4 17h4M12 17h8" {...stroke} />
@@ -526,4 +535,72 @@ export function useNow(everyMs = 30_000): number {
     return () => clearInterval(tick);
   }, [everyMs]);
   return now;
+}
+
+/** The places the tab bar goes: each a screen of its own. */
+export type Tab = "computers" | "home" | "settings";
+
+const TABS: { icon: IconName; label: string; tab: Tab }[] = [
+  { icon: "sessions", label: "Sessions", tab: "home" },
+  { icon: "computer", label: "Computers", tab: "computers" },
+  { icon: "settings", label: "Settings", tab: "settings" },
+];
+
+/**
+ * The bar along the bottom of Sessions, Computers and Settings: one tap to
+ * each, the one showing in the ink colour and said as selected.
+ */
+export function TabBar({
+  current,
+  onChange,
+}: {
+  current: Tab;
+  onChange: (tab: Tab) => void;
+}) {
+  const { t } = useLook();
+  return (
+    <View
+      accessibilityRole="tablist"
+      style={{
+        backgroundColor: t.rail,
+        borderTopColor: t.lineSoft,
+        borderTopWidth: 1,
+        flexDirection: "row",
+        paddingHorizontal: 8,
+        paddingVertical: 4,
+      }}
+    >
+      {TABS.map(({ icon, label, tab }) => {
+        const on = tab === current;
+        const color = on ? t.accentInk : t.muted;
+        return (
+          <Pressable
+            accessibilityLabel={label}
+            accessibilityRole="tab"
+            accessibilityState={{ selected: on }}
+            key={tab}
+            onPress={() => onChange(tab)}
+            style={{
+              alignItems: "center",
+              flex: 1,
+              gap: 2,
+              justifyContent: "center",
+              minHeight: 52,
+            }}
+          >
+            <Icon color={color} name={icon} size={22} />
+            <Text
+              style={{
+                color,
+                fontFamily: on ? fonts.medium : fonts.regular,
+                fontSize: 12,
+              }}
+            >
+              {label}
+            </Text>
+          </Pressable>
+        );
+      })}
+    </View>
+  );
 }
