@@ -626,18 +626,19 @@ fn type_resume<R: tauri::Runtime>(
                 .engine,
         )
     };
-    // A leading `\x15` (kill-line) clears whatever the user may have half-typed
-    // at the prompt before the resume lands — the ShellPrompt check proves the
-    // shell owns the terminal, not that its input line is empty. Without it a
-    // wake that races the user's keystrokes would run `<their text>claude
-    // --resume …` as one garbled command.
+    // The line clears whatever the user may have half-typed where the shell
+    // allows it (see `wake_command`): the ShellPrompt check proves the shell
+    // owns the terminal, not that its input line is empty.
     // Through the session's writer, in turn with any typing, but as Kriyon,
     // not the person: a Viewer opening a sleeping session must not take
     // control from a Controller, or hold it off for ten seconds.
+    let line =
+        kriyon_core::claude_launch::wake_command(claude_id, crate::commands::session_shell())
+            .ok_or_else(|| "stored claude id is not resumable".to_string())?;
     app.state::<AppState>().writers.app_write(
         &SessionId(id.to_string()),
         engine.as_ref(),
-        format!("\x15claude --resume {claude_id}\r").as_bytes(),
+        line.as_bytes(),
     )
 }
 

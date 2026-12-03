@@ -864,7 +864,7 @@ pub async fn start_fresh_claude(app: tauri::AppHandle, id: String) -> Result<(),
 
 /// The language of a session's shell, for its launch line (PowerShell on
 /// Windows, or wherever `$SHELL` is pwsh).
-fn session_shell() -> kriyon_core::shellinit::ShellLanguage {
+pub(crate) fn session_shell() -> kriyon_core::shellinit::ShellLanguage {
     kriyon_core::shellinit::session_shell(std::env::var("SHELL").ok().as_deref())
 }
 

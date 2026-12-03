@@ -97,6 +97,28 @@ pub fn claude_command(plan: &LaunchPlan) -> String {
     }
 }
 
+/// The line that wakes a sleeping session: `claude --resume <id>` typed at
+/// a shell that is already at its prompt, or `None` when `id` is not a bare
+/// token.
+///
+/// In `sh` it starts with Ctrl+U (kill-line), so text the person half-typed
+/// at the prompt is cleared instead of running as `<their text>claude …`.
+/// PowerShell has no such key: `PSReadLine`'s Windows mode inserts Ctrl+U as a
+/// character, which turns the command into `\u{15}claude`, a command that
+/// does not exist. Its line goes without the prefix; the prompt check before
+/// typing is the guard there.
+#[must_use]
+pub fn wake_command(id: &str, shell: ShellLanguage) -> Option<String> {
+    if !is_bare_id(id) {
+        return None;
+    }
+    let clear = match shell {
+        ShellLanguage::Posix => "\x15",
+        ShellLanguage::PowerShell => "",
+    };
+    Some(format!("{clear}claude --resume {id}\r"))
+}
+
 fn posix_launch(env: &[(&str, &str)], flags: &str, seed: Option<&str>) -> String {
     let env = env.iter().fold(String::new(), |mut out, (name, value)| {
         let _ = write!(out, "{name}={value} ");
@@ -324,6 +346,19 @@ mod tests {
             ..LaunchPlan::default()
         });
         assert_eq!(claude_command(&resume), "claude --resume claude-abc\r");
+    }
+
+    #[test]
+    fn a_wake_clears_the_line_in_sh_but_never_types_ctrl_u_into_powershell() {
+        assert_eq!(
+            wake_command("claude-abc", ShellLanguage::Posix).as_deref(),
+            Some("\x15claude --resume claude-abc\r")
+        );
+        assert_eq!(
+            wake_command("claude-abc", ShellLanguage::PowerShell).as_deref(),
+            Some("claude --resume claude-abc\r")
+        );
+        assert_eq!(wake_command("a b; rm", ShellLanguage::Posix), None);
     }
 
     /// A `$env:` assignment lasts for the whole shell, so it is removed again
