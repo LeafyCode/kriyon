@@ -1,6 +1,7 @@
 import { expect, test } from "@jest/globals";
 import {
   boxWidth,
+  fitFont,
   fitSize,
   SYMBOLS_FONT,
   SYMBOLS_RANGE,
@@ -54,4 +55,13 @@ test("the page's size message reads back, and a bad one doesn't", () => {
   });
   expect(readPageMessage('{"type":"size","cols":"80","rows":40}')).toBeNull();
   expect(readPageMessage('{"type":"size","cols":80}')).toBeNull();
+});
+
+test("fit to width shrinks the font until the computer's columns fit, never below 6 px or above 12", () => {
+  // A cell is 0.6 of the font wide: 100 columns at 12 px is 720 px.
+  expect(fitFont(360, 100, 0.6)).toBe(6);
+  expect(fitFont(390, 80, 0.6)).toBeCloseTo(8.1, 1);
+  expect(fitFont(1000, 80, 0.6)).toBe(12);
+  expect(fitFont(390, 300, 0.6)).toBe(6);
+  expect(fitFont(390, 80, 0)).toBe(12);
 });

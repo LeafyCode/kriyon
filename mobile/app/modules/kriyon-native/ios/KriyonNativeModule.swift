@@ -349,6 +349,14 @@ public final class KriyonNativeModule: Module {
       try self.started().setAppLock(on: on, afterS: UInt32(afterS))
     }
 
+    Function("look") { () -> String in
+      (try? self.started().look()) ?? ""
+    }
+
+    AsyncFunction("setLook") { (id: String) in
+      try self.started().setLook(id: id)
+    }
+
     // iPhone takes the switcher's picture as the app goes inactive: the app
     // covers itself then (in JavaScript), so there is nothing to do here.
     AsyncFunction("setPrivateInSwitcher") { (_: Bool) in }

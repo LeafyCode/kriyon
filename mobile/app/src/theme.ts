@@ -1,12 +1,17 @@
 /**
- * The phone's look, light and dark, as the mobile design draws it
- * (design/mobile in the remote plan's folder). The accent is the desktop's
- * Steel and Steel Light; the rest is the phone's own palette. Screens take
- * colours only from here, through `useTheme`, never as literals.
+ * The phone's look. By default it matches the phone's light or dark
+ * setting with Steel and Steel Light, drawn as the mobile design draws
+ * them (design/mobile in the remote plan's folder). The person can pick
+ * any of the desktop's themes instead (Settings › Appearance): its planes,
+ * inks and accent become the phone's, with every text pair held to 4.5:1.
+ * Screens take colours only from here, through `useTheme`, never as
+ * literals.
  */
 import { useColorScheme } from "react-native";
+import { THEMES, type Theme } from "../../../src/theme/themes/index.ts";
 import { steel } from "../../../src/theme/themes/steel.ts";
 import { steelLight } from "../../../src/theme/themes/steelLight.ts";
+import { usePhone } from "./state/phone.ts";
 
 export interface Tokens {
   accent: string;
@@ -152,17 +157,221 @@ export const fonts = {
 
 export type Mode = "dark" | "light";
 
-/** The palette for `mode`. */
+/** The palette for `mode`, in Steel. */
 export function tokensFor(mode: Mode): Tokens {
   return mode === "light" ? light : dark;
 }
 
-/** The phone's own setting, light or dark (dark when it says neither). */
-export function useMode(): Mode {
-  return useColorScheme() === "light" ? "light" : "dark";
+/** Every text colour the screens put on each background. */
+export const TEXT_ON: [keyof Tokens, keyof Tokens][] = [
+  ["ink", "bg"],
+  ["ink1", "bg"],
+  ["ink2", "bg"],
+  ["muted", "bg"],
+  ["ink", "card"],
+  ["ink1", "card"],
+  ["ink2", "card"],
+  ["muted", "card"],
+  ["ink2", "rail"],
+  ["muted", "rail"],
+  ["term", "bg"],
+  ["accentInk", "bg"],
+  ["accentInk", "card"],
+  ["accentInk", "rail"],
+  ["accentInk", "blueChip"],
+  ["accentInk", "accentSoft"],
+  ["ink1", "accentSoft"],
+  ["onAccent", "accent"],
+  ["amberInk", "amberChip"],
+  ["amberInk", "amberSoft"],
+  ["ink", "amberSoft"],
+  ["ink1", "amberSoft"],
+  ["ink2", "amberSoft"],
+  ["muted", "amberSoft"],
+  ["ink1", "amberWell"],
+  ["onAmber", "amberFill"],
+  ["greenInk", "greenChip"],
+  ["greenInk", "greenSoft"],
+  ["red", "card"],
+  ["ink2", "overlay"],
+  ["ink", "lineStrong"],
+];
+
+type Rgb = [number, number, number];
+
+function rgbOf(hex: string): Rgb {
+  const at = (i: number) => Number.parseInt(hex.slice(i, i + 2), 16);
+  return [at(1), at(3), at(5)];
 }
 
-/** The palette for the phone's light or dark setting. */
+function hexOf([r, g, b]: Rgb): string {
+  const two = (c: number) =>
+    Math.round(Math.min(255, Math.max(0, c)))
+      .toString(16)
+      .padStart(2, "0");
+  return `#${two(r)}${two(g)}${two(b)}`;
+}
+
+/** `amount` of `hex` over `under`: 0 is `under`, 1 is `hex`. */
+function mix(hex: string, under: string, amount: number): string {
+  const a = rgbOf(hex);
+  const b = rgbOf(under);
+  return hexOf([0, 1, 2].map((i) => b[i] + (a[i] - b[i]) * amount) as Rgb);
+}
+
+/** WCAG's relative luminance of `hex` (#rrggbb). */
+function luminance(hex: string): number {
+  const channel = (c: number) => {
+    const v = c / 255;
+    return v <= 0.039_28 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4;
+  };
+  const [r, g, b] = rgbOf(hex);
+  return 0.2126 * channel(r) + 0.7152 * channel(g) + 0.0722 * channel(b);
+}
+
+/** WCAG's contrast ratio of two colours. */
+export function contrast(a: string, b: string): number {
+  const [hi, lo] = [luminance(a), luminance(b)].sort((x, y) => y - x);
+  return (hi + 0.05) / (lo + 0.05);
+}
+
+/** `fg`, moved toward black or white until it reads 4.5:1 on `bg`. */
+function readable(fg: string, bg: string): string {
+  const toward = luminance(bg) > 0.18 ? "#000000" : "#ffffff";
+  let shown = fg;
+  for (let step = 1; step <= 20 && contrast(shown, bg) < 4.5; step += 1) {
+    shown = mix(toward, fg, step / 20);
+  }
+  return shown;
+}
+
+/** A desktop theme as the phone's palette. */
+function tokensFromTheme(theme: Theme): Tokens {
+  const c = theme.colors;
+  const bg = c.chromeWindow;
+  const tint = (hex: string, amount: number) => mix(hex, bg, amount);
+  const onFill = (fill: string) =>
+    contrast(c.inkBright, fill) >= contrast(c.chromeWindow, fill)
+      ? c.inkBright
+      : c.chromeWindow;
+  const t: Tokens = {
+    accent: c.accent,
+    accentBright: c.accentBright,
+    accentInk: c.accentInk,
+    accentLine: tint(c.accent, 0.5),
+    accentSoft: tint(c.accent, 0.22),
+    accentWash: tint(c.accent, 0.1),
+    amber: c.statusWaiting,
+    amberChip: tint(c.statusWaiting, 0.22),
+    amberFill: c.statusWaiting,
+    amberInk: c.statusWaitingInk,
+    amberLine: tint(c.statusWaiting, 0.45),
+    amberSoft: tint(c.statusWaiting, 0.12),
+    amberWell: tint(c.statusWaiting, 0.05),
+    amberWellLine: tint(c.statusWaiting, 0.18),
+    bg,
+    blueChip: tint(c.accent, 0.22),
+    card: c.raisedTop,
+    dim: c.inkDim,
+    grabber: c.lineStrong,
+    green: c.statusRunning,
+    greenChip: tint(c.statusRunning, 0.22),
+    greenInk: c.statusRunningInk,
+    greenSoft: tint(c.statusRunning, 0.18),
+    ink: c.inkBright,
+    ink1: c.inkPrimary,
+    ink2: c.inkSecondary,
+    knob: "#ffffff",
+    line: c.lineBase,
+    lineSoft: c.lineSoft,
+    lineStrong: c.lineStrong,
+    muted: c.inkMuted,
+    onAccent: c.onAccent,
+    onAmber: onFill(c.statusWaiting),
+    overlay: c.chromeOverlay,
+    rail: c.chromeRail,
+    red: c.statusError,
+    redLine: tint(c.statusError, 0.3),
+    scrim: c.chromeRail,
+    term: c.inkPrimary,
+  };
+  // Each text colour, made readable on every background it sits on.
+  for (const [fg, under] of TEXT_ON) {
+    t[fg] = readable(t[fg], t[under]);
+  }
+  return t;
+}
+
+/** A choice under Settings › Appearance: Match phone, then each theme. */
+export interface LookChoice {
+  id: string | null;
+  label: string;
+}
+
+export const LOOKS: LookChoice[] = [
+  { id: null, label: "Match phone" },
+  ...THEMES.map((theme) => ({ id: theme.id, label: theme.label })),
+];
+
+/** What a look id draws: its light or dark, and its palette. */
+export function lookFor(
+  id: string | null,
+  phone: Mode
+): { mode: Mode; tokens: Tokens } {
+  const theme = THEMES.find((one) => one.id === id);
+  if (!theme) {
+    return { mode: phone, tokens: tokensFor(phone) };
+  }
+  if (theme.id === steel.id) {
+    return { mode: "dark", tokens: dark };
+  }
+  if (theme.id === steelLight.id) {
+    return { mode: "light", tokens: light };
+  }
+  return { mode: theme.appearance, tokens: tokensFromTheme(theme) };
+}
+
+/** Each theme's palette, worked out once. */
+const looks = new Map<string, { mode: Mode; tokens: Tokens }>();
+
+function cachedLook(id: string | null, phone: Mode) {
+  if (id === null) {
+    return lookFor(null, phone);
+  }
+  const key = `${id}/${phone}`;
+  let look = looks.get(key);
+  if (!look) {
+    look = lookFor(id, phone);
+    looks.set(key, look);
+  }
+  return look;
+}
+
+/** The look showing: the person's theme, or the phone's light or dark. */
+function useLookNow(): { mode: Mode; tokens: Tokens } {
+  const phone: Mode = useColorScheme() === "light" ? "light" : "dark";
+  const id = usePhone((state) => state.look);
+  return cachedLook(id, phone);
+}
+
+/** The desktop theme the look showing comes from: Steel or Steel Light
+ *  when it matches the phone. For the terminal's own colours. */
+export function useDesktopTheme(): Theme {
+  const phone: Mode = useColorScheme() === "light" ? "light" : "dark";
+  const id = usePhone((state) => state.look);
+  const theme = THEMES.find((one) => one.id === id);
+  if (theme) {
+    return theme;
+  }
+  return phone === "light" ? steelLight : steel;
+}
+
+/** Light or dark, as the look showing draws it. */
+export function useMode(): Mode {
+  return useLookNow().mode;
+}
+
+/** The palette showing. */
 export function useTheme(): Tokens {
-  return tokensFor(useMode());
+  return useLookNow().tokens;
 }

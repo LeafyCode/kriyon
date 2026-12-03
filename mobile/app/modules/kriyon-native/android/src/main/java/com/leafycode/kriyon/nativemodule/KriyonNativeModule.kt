@@ -263,6 +263,14 @@ class KriyonNativeModule : Module() {
       rust { started().setAppLock(on, afterS.toUInt()) }
     }
 
+    Function("look") {
+      synchronized(lock) { device }?.look() ?: ""
+    }
+
+    AsyncFunction("setLook") Coroutine { id: String ->
+      rust { started().setLook(id) }
+    }
+
     // With the lock on, the app switcher shows no picture of the app: from
     // Android 13 the system's own switch; before it, a secure window (which
     // also keeps screenshots out).

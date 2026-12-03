@@ -11,7 +11,7 @@
  * goes off again.
  */
 import { useState } from "react";
-import { View } from "react-native";
+import { Pressable, Text, View } from "react-native";
 import type { SessionQuestion } from "../../../../src/remote/hostSummary.ts";
 import {
   type AnswerKey,
@@ -20,11 +20,15 @@ import {
   receiptLine,
 } from "../../../../src/remote/remoteScreen.ts";
 import { KriyonNative } from "../../modules/kriyon-native/index.ts";
-import { Button } from "../kit.tsx";
+import { Button, useLook } from "../kit.tsx";
 import { usePhone } from "../state/phone.ts";
 import { wordsOf } from "../state/words.ts";
+import { fonts, type Tokens } from "../theme.ts";
 
 const utf8 = new TextEncoder();
+
+/** A choice's "1. " in front of its words. */
+const NUMBERED = /^\d+\.\s*/;
 
 /** How long an answer waits for the screen and the computer's word. */
 const ANSWER_WAIT_MS = 15_000;
@@ -93,12 +97,82 @@ function answerSeen(
   });
 }
 
+/** A choice row's fill: Esc is clear; a pressed choice deepens. */
+function rowFill(t: Tokens, esc: boolean, pressed: boolean): string {
+  if (esc) {
+    return "transparent";
+  }
+  return pressed ? t.amberChip : t.amberWell;
+}
+
+/** One choice as a full-width row: its number, then its words. */
+function ChoiceRow({
+  answer,
+  disabled,
+  onPress,
+}: {
+  answer: AnswerKey;
+  disabled: boolean;
+  onPress: () => void;
+}) {
+  const { t, text } = useLook();
+  const esc = answer.key === "\u001b";
+  const number = esc ? null : answer.key;
+  const words = esc ? answer.label : answer.label.replace(NUMBERED, "");
+  return (
+    <Pressable
+      accessibilityLabel={answer.label}
+      accessibilityRole="button"
+      accessibilityState={{ disabled }}
+      disabled={disabled}
+      onPress={onPress}
+      style={({ pressed }) => ({
+        alignItems: "center",
+        backgroundColor: rowFill(t, esc, pressed),
+        borderColor: esc ? t.lineStrong : t.amberWellLine,
+        borderRadius: 14,
+        borderWidth: 1,
+        flexDirection: "row",
+        gap: 12,
+        justifyContent: esc ? "center" : "flex-start",
+        minHeight: 48,
+        opacity: disabled ? 0.5 : 1,
+        paddingHorizontal: 14,
+        paddingVertical: 10,
+      })}
+    >
+      {number ? (
+        <Text
+          style={{
+            color: t.amberInk,
+            fontFamily: fonts.monoMedium,
+            fontSize: 14,
+          }}
+        >
+          {number}
+        </Text>
+      ) : null}
+      <Text
+        style={[
+          text.body,
+          esc
+            ? { color: t.ink2, fontFamily: fonts.medium }
+            : { color: t.ink1, flex: 1 },
+        ]}
+      >
+        {words}
+      </Text>
+    </Pressable>
+  );
+}
+
 export function Answers({
   hostId,
   onAnswered,
   question,
   screenOn,
   sessionId,
+  stacked = false,
 }: {
   hostId: string;
   /** What came of an answer, to show: a refusal, or how it went. */
@@ -109,6 +183,8 @@ export function Answers({
   /** The session's screen shows here already (the terminal view). */
   screenOn: boolean;
   sessionId: string;
+  /** One full-width button per line (the question sheet), not a row. */
+  stacked?: boolean;
 }) {
   const [answering, setAnswering] = useState(false);
   const pick = (answer: AnswerKey) => {
@@ -127,19 +203,32 @@ export function Answers({
   return (
     <View
       accessibilityLabel="Answers"
-      style={{ flexDirection: "row", flexWrap: "wrap", gap: 8 }}
+      style={
+        stacked
+          ? { gap: 8 }
+          : { flexDirection: "row", flexWrap: "wrap", gap: 8 }
+      }
     >
       {answerKeys(
         question ? { options: question.options, text: "" } : null
-      ).map((answer) => (
-        <Button
-          disabled={answering}
-          key={answer.label}
-          kind={answer.key === "\u001b" ? "ghost" : "amber"}
-          label={answer.label}
-          onPress={() => pick(answer)}
-        />
-      ))}
+      ).map((answer) =>
+        stacked ? (
+          <ChoiceRow
+            answer={answer}
+            disabled={answering}
+            key={answer.label}
+            onPress={() => pick(answer)}
+          />
+        ) : (
+          <Button
+            disabled={answering}
+            key={answer.label}
+            kind={answer.key === "\u001b" ? "ghost" : "amber"}
+            label={answer.label}
+            onPress={() => pick(answer)}
+          />
+        )
+      )}
     </View>
   );
 }

@@ -169,6 +169,8 @@ interface KriyonNativeModule {
    * too old to browse.
    */
   listFolders: (hostId: string, path: string | null) => Promise<string>;
+  /** The theme the person picked for the phone, or "" to match the phone. */
+  look: () => string;
   /**
    * Starts pairing; resolves to the code step as JSON: `{code, role,
    * expiresAtMs}`, the code to type into the computer, the role it offers
@@ -213,6 +215,9 @@ interface KriyonNativeModule {
   /** Keeps the app lock: on, off or `null` (as the role says), and the
    *  seconds away that lock it again (0, 60, 300 or 900). */
   setAppLock: (on: boolean | null, afterS: number) => Promise<void>;
+  /** Keeps the phone's theme: a desktop theme's id, or "" to match the
+   *  phone's light or dark. */
+  setLook: (id: string) => Promise<void>;
   /** Android: the app switcher shows no picture of the app while `on`. */
   setPrivateInSwitcher: (on: boolean) => Promise<void>;
   /**

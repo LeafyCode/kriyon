@@ -4,8 +4,9 @@
  * Controller types straight in, with no control to take (ADR-0063): the
  * type field and the extra keys (esc, tab, ctrl, arrows) send to the
  * computer, and while Claude asks, its choices answer it instead. A Viewer
- * only watches. It dims with typing off while the link is down. Its size is
- * the computer's: it never resizes the session there.
+ * only watches. It dims with typing off while the link is down. It shows
+ * the computer's columns, shrunk to fit the phone's width unless the
+ * person turns that off (then it scrolls sideways).
  */
 import {
   type ComponentType,
@@ -22,6 +23,7 @@ import {
   noteLine,
   typedLastLine,
 } from "../../../../src/remote/remoteScreen.ts";
+import { terminalTheme } from "../../../../src/theme/terminalTheme.ts";
 import { KriyonNative } from "../../modules/kriyon-native/index.ts";
 import { IconButton, KEY_TEXT_MAX, useLook } from "../kit.tsx";
 import { KEYS, typedLine } from "../state/keys.ts";
@@ -29,7 +31,7 @@ import { toBase64, usePhone } from "../state/phone.ts";
 import { wordsOf } from "../state/words.ts";
 import { TERMINAL_PAGE } from "../terminal/page.generated.ts";
 import { readPageMessage } from "../terminal/protocol.ts";
-import { fonts, useMode } from "../theme.ts";
+import { fonts, useDesktopTheme } from "../theme.ts";
 import { Answers } from "./Answers.tsx";
 
 /** What the page's web view lets the app do. */
@@ -116,11 +118,17 @@ export function TerminalView({
   const typing = mayType && !asking;
   const connected = host?.link === "connected";
   const controller = host?.role === "controller";
-  const mode = useMode();
   const { t, text } = useLook();
   const [line, setLine] = useState("");
   const [ctrl, setCtrl] = useState(false);
-  const themeScript = `window.kriyon.theme("${mode}", "${t.bg}")`;
+  const desktop = useDesktopTheme();
+  const palette = JSON.stringify({
+    ...terminalTheme(desktop),
+    background: t.bg,
+  });
+  const fitting = usePhone((state) => state.terminalFit);
+  // The theme's colours, and fit to width or not: sent again to a new page.
+  const themeScript = `window.kriyon.theme(${JSON.stringify(palette)});window.kriyon.fit(${fitting})`;
   // The phone's own size, as the page measured it, and the one the computer
   // was last told: a Controller's size is the session's once it types
   // (ADR-0063). Told again for each new size, and after typing was off.
@@ -168,7 +176,7 @@ export function TerminalView({
     };
   }, [hostId, sessionId]);
 
-  // The page follows the phone's light or dark.
+  // The page follows the theme, and fit to width.
   useEffect(() => {
     runIn({ fresh, page, ready, waiting }, themeScript);
   }, [themeScript]);

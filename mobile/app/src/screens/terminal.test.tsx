@@ -227,7 +227,7 @@ test("a lost link says so and typing is off", async () => {
   expect(screen.queryByLabelText("Type into the terminal")).toBeNull();
 });
 
-test("the page is told the phone's light or dark, and again when it loads again", async () => {
+test("the page is told the theme, and again when it loads again", async () => {
   usePhone.setState({ states: { [MAC]: state({}, "you") } });
   await render(<TerminalView hostId={MAC} sessionId="s1" />);
   await pageReady();
@@ -253,6 +253,21 @@ test("the page is told the phone's light or dark, and again when it loads again"
   expect(injected.some((code) => code.startsWith("window.kriyon.theme("))).toBe(
     true
   );
+});
+
+test("the page takes the chosen theme's terminal colours, and fit to width, on by default", async () => {
+  usePhone.setState({ look: "dracula", states: { [MAC]: state({}, "you") } });
+  await render(<TerminalView hostId={MAC} sessionId="s1" />);
+  await pageReady();
+  await act(() => Promise.resolve());
+  const told = injected.find((code) => code.startsWith("window.kriyon.theme("));
+  expect(told).toContain("#282a36");
+  expect(told).toContain("window.kriyon.fit(true)");
+  injected.length = 0;
+  await act(() => usePhone.getState().setTerminalFit(false));
+  expect(
+    injected.some((code) => code.includes("window.kriyon.fit(false)"))
+  ).toBe(true);
 });
 
 test("a note from the stream shows in the desktop's words", async () => {

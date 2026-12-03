@@ -5,12 +5,13 @@
  * entries to read shows its terminal, saying why; Readable tries again.
  */
 import { useEffect, useLayoutEffect, useState } from "react";
-import { Text, View } from "react-native";
+import { Pressable, Text, View } from "react-native";
 import type { SessionSummary } from "../../../../src/remote/hostSummary.ts";
-import { Pill, Segmented, TopBar, useLook } from "../kit.tsx";
+import { Icon, Pill, Segmented, TopBar, useLook } from "../kit.tsx";
 import { kindOf, type Tone } from "../state/home.ts";
 import { readableKey, usePhone } from "../state/phone.ts";
 import { wordsOf } from "../state/words.ts";
+import { fonts } from "../theme.ts";
 import { ReadableView } from "./ReadableView.tsx";
 import { TerminalView } from "./TerminalView.tsx";
 
@@ -35,6 +36,44 @@ function headerWord(
     return null;
   }
   return HEADER_WORDS[kindOf(session)];
+}
+
+/** The terminal's Fit width switch: the computer's columns in the
+ *  phone's width, or at full size, scrolling sideways. */
+function FitSwitch() {
+  const { t } = useLook();
+  const on = usePhone((state) => state.terminalFit);
+  return (
+    <Pressable
+      accessibilityLabel="Fit width"
+      accessibilityRole="switch"
+      accessibilityState={{ checked: on }}
+      hitSlop={4}
+      onPress={() => usePhone.getState().setTerminalFit(!on)}
+      style={{
+        alignItems: "center",
+        backgroundColor: on ? t.accentSoft : "transparent",
+        borderColor: on ? t.accentLine : t.lineStrong,
+        borderRadius: 18,
+        borderWidth: 1,
+        flexDirection: "row",
+        gap: 4,
+        minHeight: 36,
+        paddingHorizontal: 10,
+      }}
+    >
+      {on ? <Icon color={t.accentInk} name="check" size={14} /> : null}
+      <Text
+        style={{
+          color: on ? t.accentInk : t.ink2,
+          fontFamily: fonts.medium,
+          fontSize: 13,
+        }}
+      >
+        Fit width
+      </Text>
+    </Pressable>
+  );
 }
 
 export function SessionScreen({
@@ -106,7 +145,12 @@ export function SessionScreen({
         <TopBar
           back={() => show({ kind: "home" })}
           right={
-            word ? <Pill label={word.label} tone={word.tone} /> : undefined
+            <View
+              style={{ alignItems: "center", flexDirection: "row", gap: 6 }}
+            >
+              {readable ? null : <FitSwitch />}
+              {word ? <Pill label={word.label} tone={word.tone} /> : null}
+            </View>
           }
           subtitle={place || undefined}
           title={session?.title ?? "Session"}

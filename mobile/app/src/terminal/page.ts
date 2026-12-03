@@ -4,12 +4,13 @@
  * own code (remote/remoteScreen.ts) and terminal colours. Built into one
  * HTML string by scripts/terminal-page.mjs; never imported by the app.
  *
- * The app talks to it through `window.kriyon` (frames as base64, light or
- * dark); it answers through React Native's message channel (a note to show,
+ * The app talks to it through `window.kriyon` (frames as base64, the
+ * theme's terminal colours, fit to width or not); it answers through React Native's message channel (a note to show,
  * ready, the phone's own size). It never takes typing: the app's own field
  * and keys do.
  */
 import { Unicode11Addon } from "@xterm/addon-unicode11";
+import type { ITheme } from "@xterm/xterm";
 import { Terminal } from "@xterm/xterm";
 import {
   applyScreenFrame,
@@ -17,16 +18,25 @@ import {
 } from "../../../../src/remote/remoteScreen.ts";
 import { terminalTheme } from "../../../../src/theme/terminalTheme.ts";
 import { steel } from "../../../../src/theme/themes/steel.ts";
-import { steelLight } from "../../../../src/theme/themes/steelLight.ts";
-import { boxWidth, fitSize, TERMINAL_FONT } from "./layout.ts";
+import {
+  boxWidth,
+  fitFont,
+  fitSize,
+  TERMINAL_FONT,
+  TERMINAL_FONT_PX,
+} from "./layout.ts";
 import type { PageMessage } from "./protocol.ts";
 
 declare global {
   interface Window {
     kriyon: {
+      /** Fit to width: the font shrinks until the computer's columns fit
+       *  the phone (down to 6 px), or stays at 12 px and scrolls sideways. */
+      fit: (on: boolean) => void;
       frame: (base64: string) => void;
-      /** The phone's light or dark setting, and the screen's background. */
-      theme: (mode: "dark" | "light", background: string) => void;
+      /** The terminal colours of the phone's theme, as JSON (xterm's
+       *  ITheme, with the screen's background). */
+      theme: (palette: string) => void;
     };
     ReactNativeWebView?: { postMessage: (message: string) => void };
   }
@@ -51,7 +61,7 @@ const term = new Terminal({
   convertEol: false,
   disableStdin: true,
   fontFamily: TERMINAL_FONT,
-  fontSize: 12,
+  fontSize: TERMINAL_FONT_PX,
   scrollback: 1000,
   theme: terminalTheme(steel),
 });
@@ -60,6 +70,10 @@ const term = new Terminal({
 term.loadAddon(new Unicode11Addon());
 term.unicode.activeVersion = "11";
 const host = document.getElementById("terminal");
+/** Whether the font shrinks to fit the computer's columns. */
+let fitting = true;
+/** Measures again (set once the screen exists). */
+let refit: () => void = () => undefined;
 if (host) {
   term.open(host);
   // xterm's own input field takes no typing here (the app's field does):
@@ -76,6 +90,19 @@ if (host) {
   const fit = () => {
     const box = screen?.getBoundingClientRect();
     const view = document.documentElement;
+    const font = term.options.fontSize ?? TERMINAL_FONT_PX;
+    // A cell's size per px of font, so fit and the phone's size both
+    // measure from the terminal's own 12 px, whatever it shows at now.
+    const cellWide = box ? box.width / term.cols / font : 0;
+    const cellHigh = box ? box.height / term.rows / font : 0;
+    const wanted = fitting
+      ? fitFont(view.clientWidth, term.cols, cellWide)
+      : TERMINAL_FONT_PX;
+    if (cellWide > 0 && Math.abs(wanted - font) >= 0.1) {
+      // Renders again, and comes back here at the new size.
+      term.options.fontSize = wanted;
+      return;
+    }
     const width = boxWidth(box?.width ?? 0, view.clientWidth);
     if (host.style.width !== width) {
       host.style.width = width;
@@ -84,8 +111,8 @@ if (host) {
       ? fitSize(
           view.clientWidth,
           view.clientHeight,
-          box.width / term.cols,
-          box.height / term.rows
+          cellWide * TERMINAL_FONT_PX,
+          cellHigh * TERMINAL_FONT_PX
         )
       : null;
     const said = size ? `${size.cols}x${size.rows}` : "";
@@ -97,6 +124,7 @@ if (host) {
   term.onRender(fit);
   // The keyboard coming up or going changes the view's height.
   window.addEventListener("resize", fit);
+  refit = fit;
 }
 
 window.kriyon = {
@@ -117,12 +145,15 @@ window.kriyon = {
       post({ note, type: "note" });
     }
   },
-  theme: (mode, background) => {
-    term.options.theme = {
-      ...terminalTheme(mode === "light" ? steelLight : steel),
-      background,
-    };
-    // The page's own sheet paints these three; all follow the phone.
+  fit: (on) => {
+    fitting = on;
+    refit();
+  },
+  theme: (palette) => {
+    const colors = JSON.parse(palette) as ITheme;
+    term.options.theme = colors;
+    // The page's own sheet paints these three; all follow the theme.
+    const background = colors.background ?? "";
     for (const box of [document.documentElement, document.body, host]) {
       if (box) {
         box.style.background = background;

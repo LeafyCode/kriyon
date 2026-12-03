@@ -34,6 +34,9 @@ pub const ALERTS_OFF_KEY: &str = "alerts-off";
 /// The app lock as the person set it (absent: not chosen yet).
 pub const APP_LOCK_KEY: &str = "app-lock";
 
+/// The theme the person picked for the phone (absent: match the phone).
+pub const LOOK_KEY: &str = "look";
+
 /// How long the app may be away before it locks again, in seconds: at
 /// once, a minute, five, fifteen.
 pub const APP_LOCK_AFTER_S: [u32; 4] = [0, 60, 300, 900];
@@ -1114,6 +1117,45 @@ impl MobileDevice {
             .map_err(|e| store_error(&e))
     }
 
+    /// The theme the person picked for the phone: a desktop theme's id, or
+    /// "" to match the phone's light or dark (also when the store can't be
+    /// read). The app decides what an id it doesn't know draws.
+    #[must_use]
+    pub fn look(&self) -> String {
+        self.shared
+            .store
+            .read(LOOK_KEY.into())
+            .ok()
+            .flatten()
+            .and_then(|bytes| String::from_utf8(bytes).ok())
+            .unwrap_or_default()
+    }
+
+    /// Keep the phone's theme: a theme id (letters, digits and dashes, at
+    /// most 40) or "" to match the phone.
+    ///
+    /// # Errors
+    /// An id that isn't one, or the store couldn't keep it.
+    pub fn set_look(&self, id: String) -> Result<(), MobileError> {
+        let shaped = id.len() <= 40 && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-');
+        if !shaped {
+            return Err(MobileError::Invalid {
+                reason: format!("not a theme: {id:?}"),
+            });
+        }
+        if id.is_empty() {
+            return self
+                .shared
+                .store
+                .remove(LOOK_KEY.into())
+                .map_err(|e| store_error(&e));
+        }
+        self.shared
+            .store
+            .write(LOOK_KEY.into(), id.into_bytes())
+            .map_err(|e| store_error(&e))
+    }
+
     /// Whether this phone's alerts are on, as the person left them.
     #[must_use]
     pub fn alerts_on(&self) -> bool {
@@ -1512,6 +1554,21 @@ pub(crate) mod tests {
         first.set_app_lock(Some(false), 60).expect("kept");
         assert_eq!(phone(&store).app_lock_json(), r#"{"on":false,"afterS":60}"#);
         let odd = phone(&store).set_app_lock(Some(true), 7);
+        assert!(matches!(odd, Err(MobileError::Invalid { .. })), "{odd:?}");
+    }
+
+    #[test]
+    fn the_phone_theme_is_kept_and_starts_matching_the_phone() {
+        let store = Arc::new(Memory::default());
+        let first = phone(&store);
+        assert_eq!(first.look(), "", "not chosen yet: match the phone");
+        first.set_look("dracula".into()).expect("kept");
+        assert_eq!(phone(&store).look(), "dracula");
+        phone(&store)
+            .set_look(String::new())
+            .expect("back to the phone");
+        assert_eq!(phone(&store).look(), "");
+        let odd = phone(&store).set_look("../keys".into());
         assert!(matches!(odd, Err(MobileError::Invalid { .. })), "{odd:?}");
     }
 

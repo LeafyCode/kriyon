@@ -13,6 +13,7 @@ jest.mock("../../modules/kriyon-native/index.ts", () => ({
     addListener: jest.fn(() => ({ remove: jest.fn() })),
     alertsOn: jest.fn(() => true),
     appLock: jest.fn(() => '{"on":null,"afterS":300}'),
+    look: jest.fn(() => ""),
     cancelPairing: jest.fn(),
     compose: jest.fn(),
     finishPairing: jest.fn(),
@@ -23,6 +24,7 @@ jest.mock("../../modules/kriyon-native/index.ts", () => ({
     pair: jest.fn(),
     setAlerts: jest.fn(),
     setAppLock: jest.fn(() => Promise.resolve()),
+    setLook: jest.fn(() => Promise.resolve()),
     setPrivateInSwitcher: jest.fn(() => Promise.resolve()),
     setView: jest.fn(),
     start: jest.fn(),
@@ -79,6 +81,19 @@ test("starting reads this phone's id and its computers", async () => {
   expect(state.hosts.map((one) => one.name)).toEqual(["Mac"]);
   expect(native.start).toHaveBeenCalledWith("Test phone");
   expect(state.push).toBe("on");
+});
+
+test("the phone's theme starts as the person left it, and a new one is kept", async () => {
+  native.start.mockResolvedValue("ef".repeat(32));
+  native.hosts.mockResolvedValue([]);
+  native.look.mockReturnValue("dracula");
+  await usePhone.getState().start("Test phone");
+  expect(usePhone.getState().look).toBe("dracula");
+  await usePhone.getState().setLook(null);
+  expect(usePhone.getState().look).toBeNull();
+  expect(native.setLook).toHaveBeenCalledWith("");
+  await usePhone.getState().setLook("nord");
+  expect(native.setLook).toHaveBeenLastCalledWith("nord");
 });
 
 test("a start that fails says why", async () => {

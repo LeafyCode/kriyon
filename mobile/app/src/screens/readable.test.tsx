@@ -325,13 +325,11 @@ test("what the session needs from you shows on top, in a word", async () => {
   expect(screen.getByText("Running")).toBeOnTheScreen();
 });
 
-test("while Claude asks, the message bar points to its choices", async () => {
+test("while Claude asks, its question takes the message bar's place", async () => {
   usePhone.setState({ states: { [MAC]: asController(true) } });
   await render(<SessionScreen hostId={MAC} sessionId="s1" />);
-  expect(
-    screen.getByText("Typing is off while Claude asks. Pick an answer above.")
-  ).toBeOnTheScreen();
-  expect(screen.getByLabelText("Message").props.editable).toBe(false);
+  expect(screen.getByLabelText("Answer Claude")).toBeOnTheScreen();
+  expect(screen.queryByLabelText("Message")).toBeNull();
 });
 
 test("a session that can't be opened says so on its readable view", async () => {

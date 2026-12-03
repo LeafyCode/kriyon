@@ -17,6 +17,7 @@ jest.mock("../modules/kriyon-native/index.ts", () => ({
   KriyonNative: {
     alertsOn: jest.fn(() => true),
     appLock: jest.fn(() => '{"on":null,"afterS":300}'),
+    look: jest.fn(() => ""),
     setAppLock: jest.fn(() => Promise.resolve()),
     setPrivateInSwitcher: jest.fn(() => Promise.resolve()),
     addListener: jest.fn(() => ({ remove: jest.fn() })),

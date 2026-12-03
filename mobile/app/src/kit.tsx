@@ -604,3 +604,36 @@ export function TabBar({
     </View>
   );
 }
+
+/**
+ * A tab's big title and its one action beside it; at large text the
+ * action goes under the title, so the title never breaks mid-word.
+ */
+export function ScreenHeader({
+  action,
+  title,
+}: {
+  action?: ReactNode;
+  title: string;
+}) {
+  const { text } = useLook();
+  const large = useLargeText();
+  return (
+    <View
+      style={{
+        alignItems: large ? "flex-start" : "center",
+        flexDirection: large ? "column" : "row",
+        gap: 12,
+        paddingHorizontal: 4,
+      }}
+    >
+      <Text
+        accessibilityRole="header"
+        style={[text.h1, large ? null : { flex: 1 }]}
+      >
+        {title}
+      </Text>
+      {action}
+    </View>
+  );
+}

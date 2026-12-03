@@ -181,6 +181,9 @@ interface PhoneStore {
   lockEvent: (event: LockEvent) => void;
   /** Why the lock didn't open: the phone has no passcode, or its words. */
   lockProblem: "noPasscode" | string | null;
+  /** The desktop theme the person picked for the phone (Rust keeps it);
+   *  `null` matches the phone's light or dark. */
+  look: string | null;
   /**
    * Start a session in `projectId` on `hostId`, titled `title` or after the
    * project; once it starts, its screen shows.
@@ -253,12 +256,17 @@ interface PhoneStore {
   setAlerts: (on: boolean) => Promise<void>;
   /** Change the app lock (on, off, or its time); kept, and used at once. */
   setAppLock: (change: Partial<AppLock>) => Promise<void>;
+  /** Keeps the phone's theme; `null` to match the phone. */
+  setLook: (id: string | null) => Promise<void>;
+  setTerminalFit: (on: boolean) => void;
   show: (screen: Screen) => void;
   /** Turn an open session's screen on, after what was asked before it. */
   showScreen: (hostId: string, sessionId: string) => Promise<void>;
   start: (deviceName: string) => Promise<void>;
   startError: string | null;
   states: Record<string, HostSummary>;
+  /** Whether a session's terminal shrinks to fit the phone's width. */
+  terminalFit: boolean;
   /** Ask the phone (Face ID, Touch ID, fingerprint or passcode) to unlock. */
   unlock: () => Promise<void>;
   /** Each session's view as last asked of Rust, by `readableKey`. */
@@ -612,7 +620,7 @@ export const usePhone = create<PhoneStore>((set, get) => ({
     try {
       const deviceId = await KriyonNative.start(deviceName);
       const appLock = readAppLock(KriyonNative.appLock());
-      set({ appLock });
+      set({ appLock, look: KriyonNative.look() || null });
       get().lockEvent({ kind: "start" });
       KriyonNative.setPrivateInSwitcher(lockRule().on).catch(() => undefined);
       set({
@@ -641,6 +649,13 @@ export const usePhone = create<PhoneStore>((set, get) => ({
   },
   giveBack: (hostId, sessionId) => KriyonNative.giveBack(hostId, sessionId),
   appLock: { afterS: 300, on: null },
+  terminalFit: true,
+  setTerminalFit: (on) => set({ terminalFit: on }),
+  look: null,
+  setLook: async (id) => {
+    set({ look: id });
+    await KriyonNative.setLook(id ?? "");
+  },
   setAppLock: async (change) => {
     const appLock = { ...get().appLock, ...change };
     set({ appLock });

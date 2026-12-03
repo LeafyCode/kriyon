@@ -12,7 +12,17 @@ import type {
   PlanUsage,
 } from "../../../../src/remote/hostSummary.ts";
 import type { PairedHost } from "../../modules/kriyon-native/index.ts";
-import { Button, Card, Dot, Icon, TabBar, useLook, useNow } from "../kit.tsx";
+import {
+  Button,
+  Card,
+  Dot,
+  Icon,
+  ScreenHeader,
+  TabBar,
+  useLargeText,
+  useLook,
+  useNow,
+} from "../kit.tsx";
 import { linkWords, projectChoices, roleWord } from "../state/home.ts";
 import { usePhone } from "../state/phone.ts";
 import { fonts } from "../theme.ts";
@@ -80,6 +90,7 @@ function Computer({
 }) {
   const { t, text } = useLook();
   const [details, setDetails] = useState(false);
+  const large = useLargeText();
   const mayBrowse = usePhone((state) => !state.noFolderPicker[host.hostId]);
   const { browseFolders, forget, show } = usePhone.getState();
   const connected = summary?.link === "connected";
@@ -153,22 +164,40 @@ function Computer({
       {projects.length > 0 ? (
         <View>
           {projects.map((project, index) => (
-            <View
+            <Pressable
+              accessibilityHint={
+                mayStart ? "Starts a new session in this project" : undefined
+              }
+              accessibilityLabel={`${project.name}, ${project.note}`}
+              accessibilityRole={mayStart ? "button" : undefined}
+              disabled={!mayStart}
               key={project.id}
-              style={{
+              onPress={() => {
+                show({ hostId: host.hostId, kind: "new" });
+                usePhone.setState({ newSessionProject: project.id });
+              }}
+              style={({ pressed }) => ({
+                alignItems: large ? "flex-start" : "center",
                 borderBottomColor: t.lineSoft,
                 borderBottomWidth: index === projects.length - 1 ? 0 : 1,
-                flexDirection: "row",
-                gap: 12,
-                justifyContent: "space-between",
-                paddingVertical: 10,
-              }}
+                flexDirection: large ? "column" : "row",
+                gap: large ? 2 : 12,
+                minHeight: 44,
+                opacity: pressed ? 0.7 : 1,
+                paddingVertical: 8,
+              })}
             >
-              <Text numberOfLines={1} style={[text.body, { flex: 1 }]}>
+              <Text
+                numberOfLines={large ? undefined : 1}
+                style={[text.body, large ? null : { flex: 1 }]}
+              >
                 {project.name}
               </Text>
               <Text style={text.caption}>{project.note}</Text>
-            </View>
+              {mayStart && !large ? (
+                <Icon color={t.muted} name="plus" size={16} />
+              ) : null}
+            </Pressable>
           ))}
         </View>
       ) : null}
@@ -221,25 +250,18 @@ export function ComputersScreen() {
         }}
         style={{ flex: 1 }}
       >
-        <View
-          style={{
-            alignItems: "center",
-            flexDirection: "row",
-            gap: 12,
-            paddingHorizontal: 4,
-          }}
-        >
-          <Text accessibilityRole="header" style={[text.h1, { flex: 1 }]}>
-            Computers
-          </Text>
-          <Button
-            accessibilityLabel="Pair a computer"
-            icon="plus"
-            kind="soft"
-            label="Pair"
-            onPress={() => show({ kind: "pair" })}
-          />
-        </View>
+        <ScreenHeader
+          action={
+            <Button
+              accessibilityLabel="Pair a computer"
+              icon="plus"
+              kind="soft"
+              label="Pair"
+              onPress={() => show({ kind: "pair" })}
+            />
+          }
+          title="Computers"
+        />
         {hosts.length === 0 ? (
           <Text style={[text.bodyMuted, { paddingHorizontal: 4 }]}>
             No computers yet. On the computer, open Settings › Remote access ›

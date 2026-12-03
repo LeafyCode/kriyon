@@ -24,6 +24,7 @@ import {
   Card,
   Dot,
   Pill,
+  ScreenHeader,
   TabBar,
   useLargeText,
   useLook,
@@ -185,6 +186,7 @@ function AskingCard({
           question={question}
           screenOn={false}
           sessionId={session.id}
+          stacked
         />
       ) : (
         <>
@@ -475,26 +477,19 @@ export function HomeScreen() {
         style={{ flex: 1 }}
         testID="home-scroll"
       >
-        <View
-          style={{
-            alignItems: "center",
-            flexDirection: "row",
-            gap: 12,
-            paddingHorizontal: 4,
-          }}
-        >
-          <Text accessibilityRole="header" style={[text.h1, { flex: 1 }]}>
-            Sessions
-          </Text>
-          {starter ? (
-            <Button
-              accessibilityLabel={`New session on ${states[starter.hostId]?.hostName || starter.name}`}
-              icon="plus"
-              label="New session"
-              onPress={() => show({ hostId: starter.hostId, kind: "new" })}
-            />
-          ) : null}
-        </View>
+        <ScreenHeader
+          action={
+            starter ? (
+              <Button
+                accessibilityLabel={`New session on ${states[starter.hostId]?.hostName || starter.name}`}
+                icon="plus"
+                label="New session"
+                onPress={() => show({ hostId: starter.hostId, kind: "new" })}
+              />
+            ) : null
+          }
+          title="Sessions"
+        />
 
         {hosts.length === 0 ? (
           <Card style={{ alignItems: "flex-start" }}>

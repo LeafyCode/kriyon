@@ -53,3 +53,25 @@ export function fitSize(
     rows: Math.max(1, Math.floor(viewHeight / cellHeight)),
   };
 }
+
+/** The terminal's own font size, in px, and the smallest fit goes to. */
+export const TERMINAL_FONT_PX = 12;
+export const LEAST_FONT_PX = 6;
+
+/**
+ * Fit to width: the font size at which `cols` columns fill `viewWidth`,
+ * from `cellPerPx`, a cell's width per px of font. Never above the
+ * terminal's own size, never below what can still be read; rounded down
+ * to a tenth so the columns stay inside the view.
+ */
+export function fitFont(
+  viewWidth: number,
+  cols: number,
+  cellPerPx: number
+): number {
+  if (cellPerPx <= 0 || cols <= 0) {
+    return TERMINAL_FONT_PX;
+  }
+  const size = Math.floor((viewWidth / (cols * cellPerPx)) * 10) / 10;
+  return Math.min(TERMINAL_FONT_PX, Math.max(LEAST_FONT_PX, size));
+}

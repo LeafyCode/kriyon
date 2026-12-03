@@ -26,6 +26,7 @@ jest.mock("../../modules/kriyon-native/index.ts", () => ({
     pairByAccount: jest.fn(),
     setAlerts: jest.fn(),
     setAppLock: jest.fn(() => Promise.resolve()),
+    setLook: jest.fn(() => Promise.resolve()),
     setView: jest.fn(() => Promise.resolve()),
     setPrivateInSwitcher: jest.fn(() => Promise.resolve()),
     start: jest.fn(),
@@ -371,6 +372,34 @@ test("an Android build without Firebase says so in plain words", async () => {
   expect(
     screen.getByText("Alerts need a Firebase setup on this build.")
   ).toBeOnTheScreen();
+});
+
+test("the phone's theme is picked in settings, Match phone at first", async () => {
+  await render(<SettingsScreen />);
+  expect(screen.getByRole("radio", { name: "Match phone" })).toBeChecked();
+  await fireEvent.press(screen.getByRole("radio", { name: "Dracula" }));
+  expect(native.setLook).toHaveBeenCalledWith("dracula");
+  expect(screen.getByRole("radio", { name: "Dracula" })).toBeChecked();
+  expect(screen.getByRole("radio", { name: "Match phone" })).not.toBeChecked();
+});
+
+test("a project on Computers starts a new session in it", async () => {
+  usePhone.setState({
+    hosts: [paired],
+    states: {
+      [MAC]: {
+        ...connected,
+        mayStart: true,
+        projects: [{ id: "p", name: "api", parked: false }],
+      },
+    },
+  });
+  await render(<ComputersScreen />);
+  await fireEvent.press(
+    screen.getByRole("button", { name: "api, 2 open sessions" })
+  );
+  expect(usePhone.getState().screen).toEqual({ hostId: MAC, kind: "new" });
+  expect(usePhone.getState().newSessionProject).toBe("p");
 });
 
 test("settings show this phone's key", async () => {

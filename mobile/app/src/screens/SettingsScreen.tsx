@@ -1,5 +1,5 @@
 /**
- * Settings: alerts, the app lock, our relay (in a build that has one),
+ * Settings: alerts, the phone's theme, the app lock, our relay (in a build that has one),
  * and this phone's key as computers show it. Computers, and forgetting
  * one, are on the Computers tab.
  */
@@ -10,6 +10,7 @@ import { LOCK_AFTER, lockIsOn } from "../state/lock.ts";
 import { usePhone } from "../state/phone.ts";
 import { alertsWord, pushLine } from "../state/push.ts";
 import { fonts } from "../theme.ts";
+import { AppearanceSection } from "./AppearanceSection.tsx";
 import { RelaySection } from "./RelaySection.tsx";
 
 /** "5 min": a lock time, short, for the choice. */
@@ -182,6 +183,8 @@ export function SettingsScreen() {
             </View>
           </View>
         </View>
+
+        <AppearanceSection />
 
         <AppLockSection />
 

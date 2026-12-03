@@ -14,6 +14,7 @@ import type {
   ShownKind,
 } from "../../../../src/remote/readableSummary.ts";
 import { Button, Icon, IconButton, useLook, useReduceMotion } from "../kit.tsx";
+import { marksOf } from "../state/marks.ts";
 import { readableKey, usePhone } from "../state/phone.ts";
 import { wordsOf } from "../state/words.ts";
 import { fonts, type Tokens } from "../theme.ts";
@@ -54,14 +55,42 @@ interface Answering {
   toTerminal: () => void;
 }
 
-function Entry({
-  answering,
-  entry,
-}: {
-  /** Set on the question showing now, on a phone that may answer it. */
-  answering: Answering | null;
-  entry: ShownEntry;
-}) {
+/** Claude's words with their bold and code shown, not their marks. */
+function Marked({ text }: { text: string }) {
+  const { t } = useLook();
+  return marksOf(text).map((mark, index) => {
+    if (mark.bold) {
+      return (
+        <Text
+          // biome-ignore lint/suspicious/noArrayIndexKey: runs never move
+          key={index}
+          style={{ color: t.ink, fontFamily: fonts.bold }}
+        >
+          {mark.text}
+        </Text>
+      );
+    }
+    if (mark.code) {
+      return (
+        <Text
+          // biome-ignore lint/suspicious/noArrayIndexKey: runs never move
+          key={index}
+          style={{
+            backgroundColor: t.overlay,
+            color: t.ink2,
+            fontFamily: fonts.mono,
+            fontSize: 13,
+          }}
+        >
+          {` ${mark.text} `}
+        </Text>
+      );
+    }
+    return mark.text;
+  });
+}
+
+function Entry({ entry }: { entry: ShownEntry }) {
   const { t, text } = useLook();
   const id = `entry-${entry.seq}`;
   switch (entry.kind) {
@@ -100,7 +129,7 @@ function Entry({
         >
           <Text style={[text.body, { color: t.accentBright }]}>✻</Text>
           <Text style={[text.body, { flex: 1, lineHeight: 22 }]}>
-            {entry.text}
+            <Marked text={entry.text} />
             {entry.done ? null : (
               <Text style={{ color: t.accentBright }}> ▍</Text>
             )}
@@ -207,24 +236,6 @@ function Entry({
               ))}
             </View>
           ) : null}
-          {answering && entry.options.length === 0 ? (
-            <Button
-              icon="arrowRight"
-              kind="amber"
-              label="Answer in the terminal"
-              onPress={answering.toTerminal}
-              wide
-            />
-          ) : null}
-          {answering && entry.options.length > 0 ? (
-            <Answers
-              hostId={answering.hostId}
-              onAnswered={answering.onAnswered}
-              question={{ options: entry.options }}
-              screenOn={false}
-              sessionId={answering.sessionId}
-            />
-          ) : null}
         </View>
       );
     case "note":
@@ -241,6 +252,76 @@ function Entry({
   }
 }
 
+/**
+ * The question showing now, docked at the bottom where the message bar
+ * was (typing is off while Claude asks): the question again and a full
+ * width button for each choice, or Answer in the terminal when its choices
+ * aren't known. How the last answer went shows above them.
+ */
+function AnswerSheet({
+  answering,
+  entry,
+  line,
+}: {
+  answering: Answering;
+  entry: Extract<ShownEntry, { kind: "asking" }>;
+  line: Answered | null;
+}) {
+  const { t, text } = useLook();
+  return (
+    <View
+      accessibilityLabel="Answer Claude"
+      style={{
+        backgroundColor: t.card,
+        borderColor: t.amberLine,
+        borderTopLeftRadius: 20,
+        borderTopRightRadius: 20,
+        borderTopWidth: 1,
+        gap: 12,
+        paddingBottom: 14,
+        paddingHorizontal: 16,
+        paddingTop: 14,
+      }}
+    >
+      <View style={{ alignItems: "center", flexDirection: "row", gap: 8 }}>
+        <Icon color={t.amberInk} name="question" size={16} />
+        <Text style={[text.label, { color: t.amberInk, flexShrink: 1 }]}>
+          Claude asks
+        </Text>
+      </View>
+      <Text numberOfLines={3} style={[text.title, { lineHeight: 22 }]}>
+        {entry.question}
+      </Text>
+      {line ? (
+        <Text
+          accessibilityLiveRegion="polite"
+          style={[text.caption, { color: line.ok ? t.ink2 : t.red }]}
+        >
+          {line.line}
+        </Text>
+      ) : null}
+      {entry.options.length > 0 ? (
+        <Answers
+          hostId={answering.hostId}
+          onAnswered={answering.onAnswered}
+          question={{ options: entry.options }}
+          screenOn={false}
+          sessionId={answering.sessionId}
+          stacked
+        />
+      ) : (
+        <Button
+          icon="arrowRight"
+          kind="amber"
+          label="Answer in the terminal"
+          onPress={answering.toTerminal}
+          wide
+        />
+      )}
+    </View>
+  );
+}
+
 /** Why the message bar can't send now, or `null` when it can. */
 function composeLine(
   asking: boolean,
@@ -251,7 +332,7 @@ function composeLine(
     return "This phone may only watch.";
   }
   if (asking) {
-    return "Typing is off while Claude asks. Pick an answer above.";
+    return "Typing is off while Claude asks.";
   }
   return mayType ? null : "Not connected: messages can't go now.";
 }
@@ -428,6 +509,7 @@ export function ReadableView({
     onAnswered: (how) => setAnswered({ ...how, question: showingKey ?? "" }),
     sessionId,
   };
+  const showing = read ?? unread;
   // How an answer went shows until another question does.
   const answerLine =
     answered && (!showingKey || answered.question === showingKey)
@@ -457,19 +539,18 @@ export function ReadableView({
         {note ? <Text style={text.caption}>{note}</Text> : null}
         {summary || note ? null : <Text style={text.caption}>Reading…</Text>}
         {summary && summary.entries.length === 0 ? (
-          <Text style={text.caption}>Nothing to read yet.</Text>
+          <View style={{ alignItems: "center", gap: 6, paddingTop: 48 }}>
+            <Text style={text.title}>Nothing said yet</Text>
+            <Text style={[text.caption, { textAlign: "center" }]}>
+              Claude's replies and each step it takes show here.
+            </Text>
+          </View>
         ) : null}
-        {summary?.entries.map((entry) => (
-          <Entry
-            answering={entry === read ? answering : null}
-            entry={entry}
-            key={entry.seq}
-          />
-        ))}
-        {unread ? (
-          <Entry answering={answering} entry={unread} key="unread" />
-        ) : null}
-        {answerLine ? (
+        {summary?.entries.map((entry) =>
+          // The question showing is in the sheet below, once.
+          entry === read ? null : <Entry entry={entry} key={entry.seq} />
+        )}
+        {answerLine && !showing ? (
           <Text
             style={[text.caption, { color: answerLine.ok ? t.ink2 : t.red }]}
           >
@@ -477,7 +558,11 @@ export function ReadableView({
           </Text>
         ) : null}
       </ScrollView>
-      <Compose asking={asking} hostId={hostId} sessionId={sessionId} />
+      {showing?.kind === "asking" ? (
+        <AnswerSheet answering={answering} entry={showing} line={answerLine} />
+      ) : (
+        <Compose asking={asking} hostId={hostId} sessionId={sessionId} />
+      )}
     </View>
   );
 }
