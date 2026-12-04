@@ -1131,6 +1131,43 @@ impl DeviceRuntime {
         }
     }
 
+    /// Ask the host for the page of `session`'s [Readable view] entries
+    /// just older than what is here (spec §6); it comes to the view's sink
+    /// with the rest. Nothing is asked while a page is on its way, when
+    /// there is nothing older, or from a host that doesn't page. Returns
+    /// whether it asked.
+    ///
+    /// # Errors
+    /// [`DeviceError`]: not connected, not open, or the link failed.
+    pub async fn load_older(&self, host: &EndpointId, session: &str) -> Result<bool, DeviceError> {
+        let conn = self.host(host).await?;
+        let (writer, read) = {
+            let c = conn.conn.lock().await;
+            let open = c.sessions.get(session).ok_or(DeviceError::NotOpen)?;
+            let read = slot(&open.reading).read.clone();
+            (Arc::clone(&open.writer), read)
+        };
+        let Some(read) = read else {
+            return Ok(false);
+        };
+        // Under the writer's lock, as `tell` asks for entries: no page is
+        // asked on a stream before its entries are.
+        let mut writer = writer.lock().await;
+        let request = read
+            .entries
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .older_request();
+        let Some(request) = request else {
+            return Ok(false);
+        };
+        writer
+            .send(&request)
+            .await
+            .map_err(|e| DeviceError::Link(e.to_string()))?;
+        Ok(true)
+    }
+
     /// Send the write `make` makes from `session`'s screen state and the
     /// last epoch heard for it. No control to hold since ADR-0063: the host
     /// ignores the epoch and checks the role.
@@ -1253,6 +1290,10 @@ async fn tell(conn: &HostConn, session: &str, stream: &Stream) -> Result<(), Lin
             }
             // Read before this stream: ask from what it has.
             let since = read.highest();
+            read.entries
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .read_again(host_minor >= kriyon_remote::message::OLDER_ENTRIES_MINOR);
             writer.send(&FromDevice::RequestEntries { since }).await?;
             told(&stream.told).reading = Some(read);
         }

@@ -123,6 +123,30 @@ pub fn entries(
     partial: Option<&PartialReply>,
     asking: Option<&AskShown>,
 ) -> Vec<Keyed> {
+    window(&all_entries(turns, partial, asking))
+}
+
+/// The newest [`WINDOW`] of `all`, after a note that older ones are in the
+/// terminal when some were left out.
+#[must_use]
+pub fn window(all: &[Keyed]) -> Vec<Keyed> {
+    let extra = all.len().saturating_sub(WINDOW);
+    let mut out = Vec::with_capacity(all.len() - extra + 1);
+    if extra > 0 {
+        out.push(note(OLDER_KEY.into(), "Older in the terminal"));
+    }
+    out.extend_from_slice(&all[extra..]);
+    out
+}
+
+/// Every entry [`entries`] builds, none left out: the window, and the older
+/// ones a device pages back through.
+#[must_use]
+pub fn all_entries(
+    turns: &[StructuredTurn],
+    partial: Option<&PartialReply>,
+    asking: Option<&AskShown>,
+) -> Vec<Keyed> {
     let mut out = Vec::new();
     for (index, turn) in turns.iter().enumerate() {
         let newest = index + 1 == turns.len();
@@ -148,10 +172,6 @@ pub fn entries(
                     .collect(),
             },
         });
-    }
-    let extra = out.len().saturating_sub(WINDOW);
-    if extra > 0 {
-        out.splice(..extra, [note(OLDER_KEY.into(), "Older in the terminal")]);
     }
     out
 }
@@ -625,5 +645,31 @@ mod tests {
                 done: true
             })
         );
+    }
+
+    #[test]
+    fn every_entry_is_kept_for_paging_and_the_window_is_its_newest() {
+        let turns: Vec<StructuredTurn> = (0..i64::try_from(WINDOW).expect("small"))
+            .map(|n| {
+                let mut t = turn(n, "Go");
+                t.reply = Some("Done.".into());
+                t.ended = true;
+                t
+            })
+            .collect();
+        let all = all_entries(&turns, None, None);
+        assert_eq!(all.len(), 2 * WINDOW, "a prompt and a reply each");
+        assert!(all.iter().all(|entry| entry.key != OLDER_KEY));
+        let window = window(&all);
+        assert_eq!(window, entries(&turns, None, None));
+        assert_eq!(window[1..], all[WINDOW..]);
+    }
+
+    #[test]
+    fn a_short_session_is_its_own_window() {
+        let mut t = turn(0, "Go");
+        t.reply = Some("Done.".into());
+        let all = all_entries(&[t], None, None);
+        assert_eq!(window(&all), all);
     }
 }

@@ -175,6 +175,15 @@ interface PhoneStore {
   hideScreen: (hostId: string, sessionId: string) => Promise<void>;
   hostChanged: (state: HostSummary) => void;
   hosts: PairedHost[];
+  /** The sessions an older page was asked for and hasn't come, by
+   *  [`readableKey`]. */
+  loadingOlder: Record<string, true>;
+  /**
+   * Ask the computer for the page of a session's readable view before what
+   * it shows. Never rejects: an ask that fails is made again at the next
+   * scroll.
+   */
+  loadOlder: (hostId: string, sessionId: string) => Promise<void>;
   /** Locked or open, and since when the app was away. */
   lock: LockState;
   /** The app started, went away, came back, or was unlocked. */
@@ -387,7 +396,11 @@ export const usePhone = create<PhoneStore>((set, get) => ({
       const key = readableKey(hostId, sessionId);
       // Late news from a read that was closed changes nothing.
       return state.reading[key]
-        ? { readable: { ...state.readable, [key]: summary } }
+        ? {
+            // Whatever came, the page asked is in it or no longer coming.
+            loadingOlder: without(state.loadingOlder, key),
+            readable: { ...state.readable, [key]: summary },
+          }
         : {};
     }),
   forget: async (hostId) => {
@@ -648,6 +661,18 @@ export const usePhone = create<PhoneStore>((set, get) => ({
     }
   },
   giveBack: (hostId, sessionId) => KriyonNative.giveBack(hostId, sessionId),
+  loadOlder: async (hostId, sessionId) => {
+    // Marked first: the page may come before the ask returns.
+    const key = readableKey(hostId, sessionId);
+    set((state) => ({ loadingOlder: { ...state.loadingOlder, [key]: true } }));
+    const asked = await KriyonNative.loadOlder(hostId, sessionId).catch(
+      () => false
+    );
+    if (!asked) {
+      set((state) => ({ loadingOlder: without(state.loadingOlder, key) }));
+    }
+  },
+  loadingOlder: {},
   appLock: { afterS: 300, on: null },
   terminalFit: true,
   setTerminalFit: (on) => set({ terminalFit: on }),

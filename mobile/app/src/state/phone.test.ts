@@ -21,6 +21,7 @@ jest.mock("../../modules/kriyon-native/index.ts", () => ({
     giveBack: jest.fn(),
     hosts: jest.fn(),
     input: jest.fn(),
+    loadOlder: jest.fn(),
     pair: jest.fn(),
     setAlerts: jest.fn(),
     setAppLock: jest.fn(() => Promise.resolve()),
@@ -265,8 +266,46 @@ const ENTRIES = {
     { kind: "you" as const, seq: 1, text: "Fix the login bug" },
     { done: false, kind: "claude" as const, seq: 2, text: "Looking" },
   ],
+  moreOlder: false,
+  older: [],
   unavailable: null,
 };
+
+test("asking for older entries tells Rust, and shows it loading until they come", async () => {
+  const key = readableKey(MAC, "s1");
+  usePhone.setState({ reading: { [key]: true } });
+  native.loadOlder.mockResolvedValue(true);
+  await usePhone.getState().loadOlder(MAC, "s1");
+  expect(native.loadOlder).toHaveBeenCalledWith(MAC, "s1");
+  expect(usePhone.getState().loadingOlder[key]).toBe(true);
+  usePhone
+    .getState()
+    .entriesChanged({ hostId: MAC, sessionId: "s1", summary: ENTRIES });
+  expect(usePhone.getState().loadingOlder[key]).toBeUndefined();
+});
+
+test("a page that comes before the ask returns leaves nothing loading", async () => {
+  const key = readableKey(MAC, "s1");
+  usePhone.setState({ reading: { [key]: true } });
+  native.loadOlder.mockImplementation(() => {
+    usePhone
+      .getState()
+      .entriesChanged({ hostId: MAC, sessionId: "s1", summary: ENTRIES });
+    return Promise.resolve(true);
+  });
+  await usePhone.getState().loadOlder(MAC, "s1");
+  expect(usePhone.getState().loadingOlder[key]).toBeUndefined();
+});
+
+test("an ask Rust didn't send, or one that failed, shows nothing loading", async () => {
+  const key = readableKey(MAC, "s1");
+  native.loadOlder.mockResolvedValue(false);
+  await usePhone.getState().loadOlder(MAC, "s1");
+  expect(usePhone.getState().loadingOlder[key]).toBeUndefined();
+  native.loadOlder.mockRejectedValue(new Error("The link went."));
+  await usePhone.getState().loadOlder(MAC, "s1");
+  expect(usePhone.getState().loadingOlder[key]).toBeUndefined();
+});
 
 test("views are numbered above any a run of the app before could have asked", async () => {
   native.setView.mockResolvedValue();
@@ -338,7 +377,12 @@ test("closing drops the entries, and keeps only why there were none", async () =
   expect(viewsAsked().at(-1)?.[1]).toBe(false);
   expect(usePhone.getState().readable[readableKey(MAC, "s1")]).toBeUndefined();
   await openReadable(MAC, "s1");
-  const off = { entries: [], unavailable: "The Kriyon Companion is off." };
+  const off = {
+    entries: [],
+    moreOlder: false,
+    older: [],
+    unavailable: "The Kriyon Companion is off.",
+  };
   entriesChanged({ hostId: MAC, sessionId: "s1", summary: off });
   await closeReadable(MAC, "s1");
   expect(usePhone.getState().readable[readableKey(MAC, "s1")]).toEqual(off);
@@ -353,7 +397,14 @@ test("trying again asks Rust for the entries afresh, the session staying open", 
   await openReadable(MAC, "s1");
   await showScreen(MAC, "s1");
   usePhone.setState({
-    readable: { [readableKey(MAC, "s1")]: { entries: [], unavailable: "off" } },
+    readable: {
+      [readableKey(MAC, "s1")]: {
+        entries: [],
+        moreOlder: false,
+        older: [],
+        unavailable: "off",
+      },
+    },
   });
   native.setView.mockClear();
   retryReadable(MAC, "s1");
@@ -367,7 +418,7 @@ test("trying again asks Rust for the entries afresh, the session staying open", 
 });
 
 test("trying again, or leaving the session, forgets why there were none", () => {
-  const off = { entries: [], unavailable: "off" };
+  const off = { entries: [], moreOlder: false, older: [], unavailable: "off" };
   const key = readableKey(MAC, "s1");
   usePhone.setState({ readable: { [key]: off } });
   usePhone.getState().retryReadable(MAC, "s1");

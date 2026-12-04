@@ -152,6 +152,8 @@ test("a session can be read as entries, and goes back to its terminal", () => {
       readable: {
         [`${HOST}:s2`]: {
           entries: [{ kind: "note", seq: 1, text: "Context compacted" }],
+          moreOlder: false,
+          older: [],
           unavailable: null,
         },
       },
@@ -182,7 +184,12 @@ test("with no entries to read there, the terminal shows with why", () => {
   act(() =>
     useRemoteHosts.setState({
       readable: {
-        [`${HOST}:s2`]: { entries: [], unavailable: "The Companion is off." },
+        [`${HOST}:s2`]: {
+          entries: [],
+          moreOlder: false,
+          older: [],
+          unavailable: "The Companion is off.",
+        },
       },
     })
   );

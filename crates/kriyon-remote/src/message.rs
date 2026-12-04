@@ -181,8 +181,20 @@ pub enum RefuseReason {
 
 /// The protocol minor this side speaks: the host sends it in `Welcome`,
 /// a device in `Hello`. 1: updates go streamed
-/// ([`crate::compress::STREAMED_UPDATES_MINOR`]).
-pub const PROTOCOL_MINOR: u16 = 1;
+/// ([`crate::compress::STREAMED_UPDATES_MINOR`]). 2: older entries come a
+/// page at a time ([`OLDER_ENTRIES_MINOR`]).
+pub const PROTOCOL_MINOR: u16 = 2;
+
+/// The host minor from which a device may ask for older [Readable view]
+/// entries (`OlderEntries`); an older host keeps its "older in the
+/// terminal" note.
+pub const OLDER_ENTRIES_MINOR: u16 = 2;
+
+/// The longest cursor an `OlderEntries` names; a longer one is a stale
+/// cursor, answered from the window's start again. A cursor is an entry's
+/// key (`kriyon_core::readable`: a time, a place, a tool call's id), far
+/// shorter.
+pub const MAX_OLDER_CURSOR: usize = 512;
 
 /// The oldest protocol minor a host accepts in `Hello`.
 pub const MIN_PROTOCOL_MINOR: u16 = 0;
@@ -293,6 +305,16 @@ pub enum FromDevice {
         path: String,
         new_folder: Option<String>,
     },
+    /// Session stream, while reading entries (host minor 2): a page of the
+    /// [Readable view] entries older than the window (spec §6). `cursor` is
+    /// the one the last page came with; empty for the first page, which
+    /// starts below the window's entry `below`. Answered `OlderEntries`,
+    /// named by the device's `request` number.
+    OlderEntries {
+        request: u32,
+        below: u64,
+        cursor: String,
+    },
 }
 
 /// The kind of a [`FromDevice`] message; its number is the message's tag on
@@ -316,10 +338,11 @@ pub enum FromDeviceKind {
     RelaySignInAsk = 14,
     ListFolders = 15,
     AddProject = 16,
+    OlderEntries = 17,
 }
 
 impl FromDeviceKind {
-    const ALL: [Self; 17] = [
+    const ALL: [Self; 18] = [
         Self::Hello,
         Self::Open,
         Self::Resync,
@@ -337,6 +360,7 @@ impl FromDeviceKind {
         Self::RelaySignInAsk,
         Self::ListFolders,
         Self::AddProject,
+        Self::OlderEntries,
     ];
 
     /// The kind with wire tag `tag`, if this side knows it.
@@ -370,6 +394,7 @@ impl FromDevice {
             Self::RelaySignInAsk { .. } => FromDeviceKind::RelaySignInAsk,
             Self::ListFolders { .. } => FromDeviceKind::ListFolders,
             Self::AddProject { .. } => FromDeviceKind::AddProject,
+            Self::OlderEntries { .. } => FromDeviceKind::OlderEntries,
         }
     }
 }
@@ -522,6 +547,20 @@ pub enum ToDevice {
     FolderRefused {
         request: u32,
         reason: RefuseReason,
+    },
+    /// Session stream: the answer to `OlderEntries` `request`: entries just
+    /// older than what the device has, oldest first, each `seq` 0 (older
+    /// entries have none). `cursor` asks for the page before these; `more`:
+    /// there are older ones still. `restart`: the cursor no longer matches
+    /// (the session was rewound), so drop the older entries you have; these
+    /// sit just below the window.
+    OlderEntries {
+        request: u32,
+        #[serde(with = "crate::nested::list")]
+        entries: Vec<Entry>,
+        cursor: String,
+        more: bool,
+        restart: bool,
     },
 }
 
@@ -814,7 +853,7 @@ mod tests {
         }
     }
 
-    fn device_samples() -> [(FromDevice, u8); 17] {
+    fn device_samples() -> [(FromDevice, u8); 18] {
         let s = || "s".to_string();
         [
             (
@@ -904,6 +943,14 @@ mod tests {
                 },
                 16,
             ),
+            (
+                FromDevice::OlderEntries {
+                    request: 1,
+                    below: 1,
+                    cursor: s(),
+                },
+                17,
+            ),
         ]
     }
 
@@ -916,9 +963,12 @@ mod tests {
             <FromDevice as Wire>::KNOWN_TAGS as usize,
             FromDeviceKind::ALL.len()
         );
-        let newest = ToDevice::FolderRefused {
+        let newest = ToDevice::OlderEntries {
             request: 1,
-            reason: RefuseReason::FolderNotAllowed,
+            entries: vec![],
+            cursor: String::new(),
+            more: false,
+            restart: false,
         };
         assert_eq!(<ToDevice as Wire>::KNOWN_TAGS, u32::from(tag(&newest)) + 1);
     }
@@ -1222,6 +1272,27 @@ mod tests {
         // Tag, one entry of 5 bytes: seq 7, then its kind of 3 bytes (Note,
         // "n"); then reset and from.
         assert_eq!(entries, [13, 1, 5, 7, 3, 5, 1, b'n', 1, 1]);
+    }
+
+    /// Appended: a page of older entries (protocol minor 2), its entries
+    /// nested like `Entries`'.
+    #[test]
+    fn older_entries_take_the_next_tags() {
+        let page = postcard::to_allocvec(&ToDevice::OlderEntries {
+            request: 2,
+            entries: vec![Entry {
+                seq: 0,
+                kind: EntryKind::Note { text: "n".into() },
+            }],
+            cursor: "k".into(),
+            more: true,
+            restart: false,
+        })
+        .expect("encodes");
+        // Tag 23, request 2, one entry of 5 bytes (seq 0, its kind of 3
+        // bytes), the cursor "k", more, restart.
+        assert_eq!(page, [23, 2, 1, 5, 0, 3, 5, 1, b'n', 1, b'k', 1, 0]);
+        const { assert!(PROTOCOL_MINOR >= OLDER_ENTRIES_MINOR) };
     }
 
     #[test]

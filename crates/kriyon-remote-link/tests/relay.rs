@@ -266,9 +266,9 @@ fn a_phone_pairs_and_works_a_session_through_the_relay_alone() {
         .await
         .expect("opens for its entries");
         wait_until("the entries", || {
-            read.lock()
-                .iter()
-                .any(|event| matches!(event, EntriesEvent::Entries(entries) if !entries.is_empty()))
+            read.lock().iter().any(
+                |event| matches!(event, EntriesEvent::Entries(entries, _) if !entries.is_empty()),
+            )
         })
         .await;
         let screen: Arc<Mutex<Vec<ScreenEvent>>> = Arc::default();

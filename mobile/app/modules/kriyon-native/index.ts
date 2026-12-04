@@ -169,6 +169,13 @@ interface KriyonNativeModule {
    * too old to browse.
    */
   listFolders: (hostId: string, path: string | null) => Promise<string>;
+  /**
+   * Asks the computer for the page of a session's readable view before what
+   * it shows; it comes as an `onEntriesChanged` event. Resolves whether it
+   * asked: not while a page is on its way, with nothing older, or from a
+   * computer that doesn't page.
+   */
+  loadOlder: (hostId: string, sessionId: string) => Promise<boolean>;
   /** The theme the person picked for the phone, or "" to match the phone. */
   look: () => string;
   /**

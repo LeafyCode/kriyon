@@ -136,6 +136,8 @@ const CONVERSATION: ReadableSummary = {
       seq: 4,
     },
   ],
+  moreOlder: false,
+  older: [],
   unavailable: null,
 };
 

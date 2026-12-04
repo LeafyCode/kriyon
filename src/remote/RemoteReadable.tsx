@@ -43,6 +43,11 @@ export function RemoteReadable({
       ref={listRef}
       style={listStyle}
     >
+      {/* This view reads the window only: older entries stay in the
+          terminal, as the computer's note says when it doesn't page. */}
+      {summary.moreOlder ? (
+        <div style={noteStyle}>Older in the terminal</div>
+      ) : null}
       {summary.entries.map((entry) => (
         <Entry entry={entry} key={entry.seq} onTerminal={onTerminal} />
       ))}

@@ -240,6 +240,12 @@ class KriyonNativeModule : Module() {
       rust { started().giveBack(hostId, sessionId) }
     }
 
+    // The page of a session's readable view before what it shows: it comes
+    // as an `onEntriesChanged` event. Whether it was asked for.
+    AsyncFunction("loadOlder") Coroutine { hostId: String, sessionId: String ->
+      rust { started().loadOlder(hostId, sessionId) }
+    }
+
     // A message to Claude, as the desktop's composer sends it: the computer
     // types it, then Enter. Resolves once it reached the terminal.
     AsyncFunction("compose") Coroutine { hostId: String, sessionId: String, text: String ->

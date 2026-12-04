@@ -250,7 +250,10 @@ pub fn authorize(
         }
         (FromDevice::Screen { on }, Stream::Session(id)) => may_show(host, id, *on),
         (
-            FromDevice::Resync | FromDevice::RequestEntries { .. } | FromDevice::StopEntries,
+            FromDevice::Resync
+            | FromDevice::RequestEntries { .. }
+            | FromDevice::StopEntries
+            | FromDevice::OlderEntries { .. },
             Stream::Session(id),
         ) => session_exists(id),
         // Nothing to take since ADR-0063: kept on the wire, it changes
@@ -582,6 +585,17 @@ mod tests {
             Ok(())
         );
         assert_eq!(check(&h, VIEWER, SESSION, FromDevice::StopEntries), Ok(()));
+        let older = || FromDevice::OlderEntries {
+            request: 1,
+            below: 1,
+            cursor: String::new(),
+        };
+        assert_eq!(check(&h, VIEWER, SESSION, older()), Ok(()));
+        assert_eq!(
+            check(&h, VIEWER, Stream::Control, older()),
+            Err(RefuseReason::NotAllowed),
+            "a session stream's"
+        );
         assert_eq!(
             check(&h, VIEWER, Stream::Control, FromDevice::StopEntries),
             Err(RefuseReason::NotAllowed),

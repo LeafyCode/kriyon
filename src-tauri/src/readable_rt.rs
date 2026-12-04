@@ -81,8 +81,8 @@ fn build_stamp(
     hasher.finish()
 }
 
-/// Session `id`'s entries, unless nothing changed since the build `last`
-/// names. Exact or off (ADR 0035): only with the companion on. Blocking.
+/// Session `id`'s entries, every one, unless nothing changed since the
+/// build `last` names. Exact or off (ADR 0035): only with the companion on. Blocking.
 #[must_use]
 pub fn entries(app: &tauri::AppHandle, id: &str, last: Option<u64>) -> EntriesBuilt {
     use tauri::Manager as _;
@@ -129,7 +129,9 @@ pub fn entries(app: &tauri::AppHandle, id: &str, last: Option<u64>) -> EntriesBu
     });
     EntriesBuilt::Built {
         stamp: now,
-        entries: kriyon_core::readable::entries(&turns, partial.as_ref(), asking.as_ref()),
+        // Every entry: the remote runtime cuts the window and pages older
+        // ones from the rest.
+        entries: kriyon_core::readable::all_entries(&turns, partial.as_ref(), asking.as_ref()),
     }
 }
 

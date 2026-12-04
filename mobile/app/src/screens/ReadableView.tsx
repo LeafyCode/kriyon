@@ -7,9 +7,17 @@
  * Claude, as typed into the terminal. It never touches the terminal's size.
  */
 import { type ComponentRef, useRef, useState } from "react";
-import { ScrollView, Text, TextInput, View } from "react-native";
+import {
+  ScrollView,
+  type StyleProp,
+  Text,
+  TextInput,
+  type TextStyle,
+  View,
+} from "react-native";
 import type { SessionSummary } from "../../../../src/remote/hostSummary.ts";
 import type {
+  ReadableSummary,
   ShownEntry,
   ShownKind,
 } from "../../../../src/remote/readableSummary.ts";
@@ -22,6 +30,8 @@ import { type Answered, Answers } from "./Answers.tsx";
 
 /** How near the bottom still counts as following the newest entry. */
 const FOLLOW_SLACK = 48;
+/** How near the top asks for the older entries before. */
+const OLDER_SLACK = 400;
 
 type StepState = Extract<ShownKind, { kind: "step" }>["state"];
 
@@ -90,9 +100,15 @@ function Marked({ text }: { text: string }) {
   });
 }
 
-function Entry({ entry }: { entry: ShownEntry }) {
+function Entry({
+  entry,
+  id = `entry-${entry.seq}`,
+}: {
+  entry: ShownEntry;
+  /** Its test id: an older entry's numbers are its own. */
+  id?: string;
+}) {
   const { t, text } = useLook();
-  const id = `entry-${entry.seq}`;
   switch (entry.kind) {
     case "you":
       return (
@@ -465,6 +481,29 @@ function questionShowing(
   };
 }
 
+/**
+ * The row above the older entries: a page on its way, a button for the
+ * next (also asked for by scrolling near the top), or the session's start
+ * once older entries were read to it. Nothing for a session that fits.
+ */
+function olderRow(
+  summary: ReadableSummary | undefined,
+  loading: boolean,
+  askOlder: () => void,
+  caption: StyleProp<TextStyle>
+) {
+  if (summary?.moreOlder) {
+    return loading ? (
+      <Text style={caption}>Loading older…</Text>
+    ) : (
+      <Button kind="ghost" label="Show older" onPress={askOlder} />
+    );
+  }
+  return summary?.older.length ? (
+    <Text style={caption}>The start of this session</Text>
+  ) : null;
+}
+
 export function ReadableView({
   hostId,
   note,
@@ -493,6 +532,16 @@ export function ReadableView({
   >(null);
   const scroll = useRef<ComponentRef<typeof ScrollView>>(null);
   const reduceMotion = useReduceMotion();
+  const loadingOlder = usePhone(
+    (state) => state.loadingOlder[readableKey(hostId, sessionId)] === true
+  );
+  const loadOlder = usePhone((state) => state.loadOlder);
+  // One page at a time: none while one is on its way.
+  const askOlder = () => {
+    if (summary?.moreOlder && !loadingOlder) {
+      loadOlder(hostId, sessionId);
+    }
+  };
   // Following the newest entry, until the person scrolls up to read.
   const following = useRef(true);
 
@@ -520,6 +569,9 @@ export function ReadableView({
       <ScrollView
         accessibilityLabel="Conversation"
         contentContainerStyle={{ gap: 14, padding: 16 }}
+        // Older entries come in above what shows without moving it; the
+        // first child is the row above them.
+        maintainVisibleContentPosition={{ minIndexForVisible: 1 }}
         // The newest entry stays in view as entries come, as on the desktop,
         // unless the person scrolled up to read.
         onContentSizeChange={() => {
@@ -532,10 +584,23 @@ export function ReadableView({
           following.current =
             contentOffset.y + layoutMeasurement.height >=
             contentSize.height - FOLLOW_SLACK;
+          if (contentOffset.y < OLDER_SLACK) {
+            askOlder();
+          }
         }}
         ref={scroll}
         scrollEventThrottle={100}
       >
+        <View style={{ alignItems: "center" }}>
+          {olderRow(summary, loadingOlder, askOlder, text.caption)}
+        </View>
+        {summary?.older.map((entry) => (
+          <Entry
+            entry={entry}
+            id={`older-${entry.seq}`}
+            key={`older-${entry.seq}`}
+          />
+        ))}
         {note ? <Text style={text.caption}>{note}</Text> : null}
         {summary || note ? null : <Text style={text.caption}>Reading…</Text>}
         {summary && summary.entries.length === 0 ? (

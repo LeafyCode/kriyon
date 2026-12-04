@@ -347,9 +347,66 @@ fn entries_read_again_after_the_terminal_show_all_of_them() {
         phone.view("s", false, Some(entries)).await;
         wait_until(
             "both entries",
-            || matches!(seen.lock().last(), Some(EntriesEvent::Entries(all)) if all.len() == 2),
+            || matches!(seen.lock().last(), Some(EntriesEvent::Entries(all, _)) if all.len() == 2),
         )
         .await;
+    });
+}
+
+/// A long session: the phone shows the newest 200 entries, then pages back
+/// to the session's start, each page joined to the last.
+#[test]
+fn a_phone_pages_back_through_a_long_session_to_its_start() {
+    use kriyon_remote::device_view::EntriesEvent;
+    run(async {
+        let world = world().await;
+        let _beats = Beats::start(&world);
+        let all = (0..260)
+            .map(|n| note(&format!("k{n}"), &format!("E{n}")))
+            .collect();
+        *world.fake.entries.lock() = Ok(all);
+        let phone = Phone::connect(&world, 3, Role::Viewer).await;
+        let seen: Arc<Mutex<Vec<EntriesEvent>>> = Arc::default();
+        let into = Arc::clone(&seen);
+        phone
+            .view(
+                "s",
+                false,
+                Some(Arc::new(move |event| into.lock().push(event))),
+            )
+            .await;
+        let older = |seen: &Mutex<Vec<EntriesEvent>>| match seen.lock().last() {
+            Some(EntriesEvent::Entries(window, older)) => {
+                Some((window.len(), older.entries.len(), older.more))
+            }
+            _ => None,
+        };
+        wait_until("the window, more to ask for", || {
+            older(&seen) == Some((201, 0, true))
+        })
+        .await;
+        assert!(phone.rt.load_older(&phone.host, "s").await.expect("asked"));
+        wait_until("a page", || older(&seen) == Some((201, 50, true))).await;
+        assert!(phone.rt.load_older(&phone.host, "s").await.expect("asked"));
+        wait_until("the start", || older(&seen) == Some((201, 60, false))).await;
+        assert!(
+            !phone
+                .rt
+                .load_older(&phone.host, "s")
+                .await
+                .expect("not asked"),
+            "nothing older"
+        );
+        let Some(EntriesEvent::Entries(_, older)) = seen.lock().last().cloned() else {
+            panic!("entries");
+        };
+        let texts: Vec<String> = older
+            .entries
+            .iter()
+            .map(|kind| format!("{kind:?}"))
+            .collect();
+        assert!(texts[0].contains("\"E0\""), "{}", texts[0]);
+        assert!(texts[59].contains("\"E59\""), "{}", texts[59]);
     });
 }
 
@@ -398,7 +455,7 @@ fn a_phone_reads_a_session_as_entries_across_a_dropped_link() {
             .await;
         let texts = |seen: &Mutex<Vec<EntriesEvent>>| -> Vec<String> {
             match seen.lock().last() {
-                Some(EntriesEvent::Entries(entries)) => entries
+                Some(EntriesEvent::Entries(entries, _)) => entries
                     .iter()
                     .map(|entry| format!("{:?}", entry.kind))
                     .collect(),

@@ -25,6 +25,8 @@ const summary: ReadableSummary = {
     },
     { kind: "note", seq: 5, text: "Context compacted" },
   ],
+  moreOlder: false,
+  older: [],
   unavailable: null,
 };
 
@@ -37,6 +39,16 @@ test("shows each entry, in order", () => {
   expect(screen.getByText("Which db?")).toBeInTheDocument();
   expect(screen.getByText("Postgres")).toBeInTheDocument();
   expect(screen.getByText("Context compacted")).toBeInTheDocument();
+});
+
+test("with older entries on the computer, says they are in the terminal", () => {
+  render(
+    <RemoteReadable
+      onTerminal={vi.fn()}
+      summary={{ ...summary, moreOlder: true }}
+    />
+  );
+  expect(screen.getByText("Older in the terminal")).toBeInTheDocument();
 });
 
 test("a question is answered only in the terminal", () => {

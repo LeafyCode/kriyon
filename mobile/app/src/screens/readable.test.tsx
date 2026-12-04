@@ -25,6 +25,7 @@ jest.mock("../../modules/kriyon-native/index.ts", () => ({
     }),
     compose: jest.fn(() => Promise.resolve()),
     input: jest.fn(() => Promise.resolve()),
+    loadOlder: jest.fn(() => Promise.resolve(true)),
     setView: jest.fn(() => Promise.resolve()),
     takeControl: jest.fn(() => Promise.resolve()),
   },
@@ -117,6 +118,8 @@ const CONVERSATION: ReadableSummary = {
       seq: 7,
     },
   ],
+  moreOlder: false,
+  older: [],
   unavailable: null,
 };
 
@@ -207,6 +210,80 @@ test("the entries show in order, a Viewer's too", async () => {
     .map((node) => node.props.testID as string);
   expect(shown).toEqual([1, 2, 3, 4, 5, 6, 7].map((seq) => `entry-${seq}`));
   expect(screen.getByText("Finished")).toBeOnTheScreen();
+});
+
+/** A long session: one entry of its window, two older ones read. */
+const PAGED: ReadableSummary = {
+  entries: [{ kind: "you", seq: 1, text: "Fix the login bug" }],
+  moreOlder: true,
+  older: [
+    { kind: "you", seq: 2, text: "Start the login page" },
+    { done: true, kind: "claude", seq: 1, text: "Started it." },
+  ],
+  unavailable: null,
+};
+const OLDER = /^older-/;
+
+/** The person scrolls the conversation to `y` from its top. */
+async function scrollTo(y: number) {
+  await fireEvent.scroll(screen.getByLabelText("Conversation"), {
+    nativeEvent: {
+      contentOffset: { x: 0, y },
+      contentSize: { height: 3000, width: 400 },
+      layoutMeasurement: { height: 800, width: 400 },
+    },
+  });
+}
+
+test("older entries read show before the rest, and more are asked for by a button", async () => {
+  await render(<SessionScreen hostId={MAC} sessionId="s1" />);
+  await act(() => send(PAGED));
+  const shown = [
+    ...screen.getAllByTestId(OLDER),
+    ...screen.getAllByTestId(ENTRY),
+  ].map((node) => node.props.testID as string);
+  expect(shown).toEqual(["older-2", "older-1", "entry-1"]);
+  await fireEvent.press(screen.getByRole("button", { name: "Show older" }));
+  expect(native.loadOlder).toHaveBeenCalledWith(MAC, "s1");
+  expect(screen.getByText("Loading older…")).toBeOnTheScreen();
+  expect(screen.queryByRole("button", { name: "Show older" })).toBeNull();
+});
+
+test("scrolling near the top asks for older entries; further down doesn't", async () => {
+  await render(<SessionScreen hostId={MAC} sessionId="s1" />);
+  await act(() => send(PAGED));
+  await scrollTo(1500);
+  expect(native.loadOlder).not.toHaveBeenCalled();
+  await scrollTo(100);
+  expect(native.loadOlder).toHaveBeenCalledTimes(1);
+});
+
+test("at the session's start, it says so and asks for nothing more", async () => {
+  await render(<SessionScreen hostId={MAC} sessionId="s1" />);
+  await act(() => send({ ...PAGED, moreOlder: false }));
+  expect(screen.getByText("The start of this session")).toBeOnTheScreen();
+  expect(screen.queryByRole("button", { name: "Show older" })).toBeNull();
+  await scrollTo(0);
+  expect(native.loadOlder).not.toHaveBeenCalled();
+});
+
+test("from a computer that doesn't page, its note shows and nothing is asked", async () => {
+  await render(<SessionScreen hostId={MAC} sessionId="s1" />);
+  await act(() =>
+    send({
+      entries: [
+        { kind: "note", seq: 0, text: "Older in the terminal" },
+        { kind: "you", seq: 1, text: "Fix the login bug" },
+      ],
+      moreOlder: false,
+      older: [],
+      unavailable: null,
+    })
+  );
+  expect(screen.getByText("Older in the terminal")).toBeOnTheScreen();
+  expect(screen.queryByText("The start of this session")).toBeNull();
+  await scrollTo(0);
+  expect(native.loadOlder).not.toHaveBeenCalled();
 });
 
 test("Claude's growing reply changes in place", async () => {
@@ -303,7 +380,12 @@ test("in the terminal, the header says how the session stands, never who holds c
 test("no entries: the terminal, with why; Readable tries again", async () => {
   await render(<SessionScreen hostId={MAC} sessionId="s1" />);
   await act(() =>
-    send({ entries: [], unavailable: "The Kriyon Companion is off." })
+    send({
+      entries: [],
+      moreOlder: false,
+      older: [],
+      unavailable: "The Kriyon Companion is off.",
+    })
   );
   expect(screen.getByText("The Kriyon Companion is off.")).toBeOnTheScreen();
   expect(screen.getByTestId("terminal-page")).toBeOnTheScreen();
@@ -350,7 +432,9 @@ test("showing the session again keeps what it reads", async () => {
 
 test("leaving a session with no entries, then coming back, reads afresh", async () => {
   const first = await render(<SessionScreen hostId={MAC} sessionId="s1" />);
-  await act(() => send({ entries: [], unavailable: "off" }));
+  await act(() =>
+    send({ entries: [], moreOlder: false, older: [], unavailable: "off" })
+  );
   expect(screen.getByTestId("terminal-page")).toBeOnTheScreen();
   await first.unmount();
   await render(<SessionScreen hostId={MAC} sessionId="s1" />);
@@ -370,6 +454,8 @@ test("two options with the same words both show", async () => {
           seq: 1,
         },
       ],
+      moreOlder: false,
+      older: [],
       unavailable: null,
     })
   );
@@ -435,6 +521,8 @@ test("a question with nothing to read (a permission prompt) still gets its card,
   await act(() =>
     send({
       entries: [{ kind: "you", seq: 1, text: "Fix the login bug" }],
+      moreOlder: false,
+      older: [],
       unavailable: null,
     })
   );

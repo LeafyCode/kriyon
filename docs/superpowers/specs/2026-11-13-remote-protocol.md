@@ -321,6 +321,17 @@ the source of truth; entries are best-effort and say so.
   `reset`: drop every entry you have; these start the window again. `from`:
   the lowest `seq` still in the host's window past the "older" note; drop
   what you have below it, other than that note.
+- device → host `OlderEntries { request, below, cursor }` (host minor 2
+  and later; see "Paging back" below): the page of entries just older than
+  what the device has. `cursor` is the one its last page came with; empty
+  for the first page, which starts below the window's entry `below` (the
+  device's lowest `seq` past the note).
+- host → device `OlderEntries { request, entries: Vec<Entry>, cursor, more,
+  restart }`: the answer to `request`, oldest first, each entry's `seq` 0
+  (older entries are not numbered). `cursor` asks for the page before
+  these; `more`: older ones are left. `restart`: the cursor no longer names
+  an entry of the session (a rewind), so the device drops the older entries
+  it has; these sit just below the window.
 - host → device `EntriesUnavailable { reason }`, `reason` one of
   `CompanionOff` or `NoTranscript`. The device shows the terminal view with a
   one-line note and asks again when it reopens the readable view.
@@ -372,7 +383,9 @@ notice instead of transcript-only turns; so the host answers
 | `Report` summary and event | 512 bytes |
 | `Asking` header, question and options | 1 KiB |
 | The window | the newest 200 entries |
-| One `Entries` message | 64 KiB; a bigger batch goes in several |
+| One page of older entries | 50 entries, fewer to fit one message |
+| One `Entries` or `OlderEntries` message | 64 KiB; a bigger batch goes in several |
+| An `OlderEntries` cursor | 512 bytes; a longer one restarts |
 | Batches sent | 2 a second per device and session |
 
 Texts are cut on a UTF-8 boundary.
@@ -389,6 +402,27 @@ session queue with screen updates; when it overflows, the device gets
 snapshot. Entries falling off the window's old end are dropped by `from`,
 with no reset; one gone from the middle (a rewind) numbers the window again
 and resets every reader.
+
+**Paging back.** The window is the newest 200 entries; a device reads the
+rest a page at a time, newest first, as the person scrolls up. Nothing is
+kept for it: the host builds every entry of the session from the transcript
+as it builds the window (`kriyon_core::readable::all_entries`), keeps them
+in memory only while some device reads the session, and answers a page from
+there (`kriyon_remote::entries::EntryBook::older`). The cursor is the key of
+the oldest entry sent, so a page stays put as new entries come at the end.
+Before the page, the host brings that device up to its window (the same
+`Entries` it would send next), so the page joins up with what the device
+shows. On the device (`kriyon_remote::device_view::ReadableEntries`):
+
+- One page is asked at a time; an answer to any other `request` is left
+  out. Entries asked again on a new stream drop the page asked on the old.
+- Entries that fall off the window's old end (`from`) join the older ones
+  already read, so the two stay joined; with none read, they are dropped as
+  before.
+- A `reset`, or a page with `restart`, drops the older entries read.
+- With older entries read, or more to ask for, the device shows them in
+  place of the "older in the terminal" note. A host below minor 2 keeps the
+  note, and the device asks for nothing.
 
 ## 7. Input and control
 
@@ -475,7 +509,8 @@ the host without the payload.
   dialog state (open, generation).
 - Until the first release, the protocol stays at major 1 and messages may
   still change shape; from the first release on, only appends. Minor 1
-  added streamed updates (§3); the host still accepts minor 0.
+  added streamed updates (§3); minor 2, older entries a page at a time
+  (§6). The host still accepts minor 0.
 - An app below the host's minimum version gets `Refused { TooOld { min_minor } }`
   and the connection closes.
 

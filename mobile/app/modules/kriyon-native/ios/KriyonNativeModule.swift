@@ -324,6 +324,12 @@ public final class KriyonNativeModule: Module {
       try await rust { try await self.started().giveBack(hostId: hostId, sessionId: sessionId) }
     }
 
+    // The page of a session's readable view before what it shows: it comes
+    // as an `onEntriesChanged` event. Whether it was asked for.
+    AsyncFunction("loadOlder") { (hostId: String, sessionId: String) -> Bool in
+      try await rust { try await self.started().loadOlder(hostId: hostId, sessionId: sessionId) }
+    }
+
     // A message to Claude, as the desktop's composer sends it: the computer
     // types it, then Enter. Resolves once it reached the terminal.
     AsyncFunction("compose") { (hostId: String, sessionId: String, text: String) in

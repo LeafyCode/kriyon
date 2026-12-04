@@ -88,6 +88,9 @@ const READABLE: ReadableSummary = {
     },
     { kind: "note", seq: 6, text: "Context compacted" },
   ],
+  // One older entry read, more to ask for.
+  moreOlder: true,
+  older: [{ kind: "you", seq: 1, text: "Start the login page" }],
   unavailable: null,
 };
 

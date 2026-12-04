@@ -647,17 +647,39 @@ pub fn host_summary(
 }
 
 /// A session's [Readable view] entries, on the device, as the host sends
-/// them: in `seq` order, an entry that comes again replacing its own.
+/// them: in `seq` order, an entry that comes again replacing its own; and
+/// the older ones paged in before them (spec §6), from a host that pages.
 #[derive(Debug, Default)]
 pub struct ReadableEntries {
     entries: std::collections::BTreeMap<u64, crate::message::EntryKind>,
+    /// The host answers `OlderEntries` (its minor has them).
+    paging: bool,
+    /// The older entries read, oldest first, just before the window.
+    older: Vec<crate::message::EntryKind>,
+    /// The cursor of the oldest page read; empty before the first.
+    cursor: String,
+    /// The last page said there are older ones still.
+    more: bool,
+    /// The `OlderEntries` asked and not yet answered, by its number.
+    asked: Option<u32>,
+    /// The last number asked with.
+    last_request: u32,
+}
+
+/// The older entries a readable view shows before the window.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Older {
+    /// Oldest first.
+    pub entries: Vec<crate::message::EntryKind>,
+    /// Older ones can be asked for.
+    pub more: bool,
 }
 
 /// What a readable view should show now.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum EntriesEvent {
-    /// Every entry, in order.
-    Entries(Vec<crate::message::Entry>),
+    /// Every entry of the window, in order, and the older ones read.
+    Entries(Vec<crate::message::Entry>, Older),
     /// The host can't send entries: show the terminal, with a note.
     Unavailable(crate::message::EntriesUnavailable),
     /// The host refused the session stream (the session went, say), with
@@ -677,20 +699,104 @@ impl ReadableEntries {
             } => {
                 if *reset {
                     self.entries.clear();
+                    self.drop_older();
                 }
                 // Fallen off the host's window; the "older" note (0) stays.
-                self.entries.retain(|seq, _| *seq == 0 || seq >= from);
+                // Once older ones are read, they join them, so the two
+                // stay joined up.
+                let kept = self.entries.split_off(from);
+                let fallen = std::mem::replace(&mut self.entries, kept);
+                for (seq, kind) in fallen {
+                    if seq == 0 {
+                        self.entries.insert(0, kind);
+                    } else if !self.older.is_empty() {
+                        self.older.push(kind);
+                    }
+                }
                 for entry in entries {
                     self.entries.insert(entry.seq, entry.kind.clone());
                 }
-                Some(EntriesEvent::Entries(self.all()))
+                Some(self.shown())
+            }
+            ToDevice::OlderEntries {
+                request,
+                entries,
+                cursor,
+                more,
+                restart,
+            } => {
+                if self.asked == Some(*request) {
+                    self.asked = None;
+                    if *restart {
+                        self.older.clear();
+                    }
+                    self.older
+                        .splice(..0, entries.iter().map(|entry| entry.kind.clone()));
+                    self.cursor.clone_from(cursor);
+                    self.more = *more;
+                }
+                Some(self.shown())
             }
             ToDevice::EntriesUnavailable { reason } => Some(EntriesEvent::Unavailable(*reason)),
             _ => None,
         }
     }
 
-    /// Every entry, in order.
+    /// Entries are asked for (again) on a new stream, from a host that
+    /// pages older entries or not (its minor): a page asked on a stream
+    /// before won't come, so another may be asked.
+    pub fn read_again(&mut self, paging: bool) {
+        self.paging = paging;
+        self.asked = None;
+    }
+
+    /// The `OlderEntries` to send for the page before what is here, if
+    /// there is one to ask for and none is asked already.
+    pub fn older_request(&mut self) -> Option<FromDevice> {
+        if self.asked.is_some() || !self.has_more() {
+            return None;
+        }
+        let below = self.entries.keys().copied().find(|seq| *seq > 0)?;
+        self.last_request = self.last_request.wrapping_add(1).max(1);
+        self.asked = Some(self.last_request);
+        Some(FromDevice::OlderEntries {
+            request: self.last_request,
+            below,
+            cursor: self.cursor.clone(),
+        })
+    }
+
+    /// Older entries can be asked for: before the first page, the window
+    /// starts with the "older" note; after it, the last page said so.
+    fn has_more(&self) -> bool {
+        self.paging
+            && if self.cursor.is_empty() {
+                self.entries.contains_key(&0)
+            } else {
+                self.more
+            }
+    }
+
+    /// Drop the older entries read and any page asked: the window starts
+    /// again.
+    fn drop_older(&mut self) {
+        self.older.clear();
+        self.cursor.clear();
+        self.more = false;
+        self.asked = None;
+    }
+
+    fn shown(&self) -> EntriesEvent {
+        EntriesEvent::Entries(
+            self.all(),
+            Older {
+                entries: self.older.clone(),
+                more: self.has_more(),
+            },
+        )
+    }
+
+    /// Every entry of the window, in order.
     #[must_use]
     pub fn all(&self) -> Vec<crate::message::Entry> {
         self.entries
@@ -715,6 +821,13 @@ impl ReadableEntries {
 #[serde(rename_all = "camelCase")]
 pub struct ReadableSummary {
     pub entries: Vec<ShownEntry>,
+    /// The older entries read, oldest first, before `entries`; each `seq`
+    /// counts back from the window (1 just before it), so a page read before
+    /// them keeps theirs.
+    pub older: Vec<ShownEntry>,
+    /// Older entries can be asked for (`load_older`); while they can, or
+    /// once some are read, `entries` has no "older" note.
+    pub more_older: bool,
     /// Why there are no entries, in words to show over the terminal; `None`
     /// while the host sends them.
     pub unavailable: Option<String>,
@@ -776,14 +889,18 @@ fn outcome_words(outcome: ReportOutcome, event: &str) -> String {
 /// What the apps show for `event`.
 #[must_use]
 pub fn readable_summary(event: &EntriesEvent) -> ReadableSummary {
-    use crate::message::{EntriesUnavailable, EntryKind, StepState};
+    use crate::message::EntriesUnavailable;
     match event {
         EntriesEvent::Refused(reason) => ReadableSummary {
             entries: Vec::new(),
+            older: Vec::new(),
+            more_older: false,
             unavailable: Some(refusal_words(*reason).to_string()),
         },
         EntriesEvent::Unavailable(reason) => ReadableSummary {
             entries: Vec::new(),
+            older: Vec::new(),
+            more_older: false,
             unavailable: Some(
                 match reason {
                     EntriesUnavailable::CompanionOff => {
@@ -796,53 +913,72 @@ pub fn readable_summary(event: &EntriesEvent) -> ReadableSummary {
                 .to_string(),
             ),
         },
-        EntriesEvent::Entries(entries) => ReadableSummary {
-            entries: entries
-                .iter()
-                .map(|entry| ShownEntry {
-                    seq: entry.seq,
-                    kind: match &entry.kind {
-                        EntryKind::You { text } => ShownKind::You { text: text.clone() },
-                        EntryKind::Claude { text, done } => ShownKind::Claude {
-                            text: text.clone(),
-                            done: *done,
-                        },
-                        EntryKind::Step {
-                            name,
-                            target,
-                            state,
-                        } => ShownKind::Step {
-                            name: name.clone(),
-                            target: target.clone(),
-                            state: match state {
-                                StepState::Running => "running",
-                                StepState::Done => "done",
-                                StepState::Failed => "failed",
-                            },
-                        },
-                        EntryKind::Report {
-                            summary,
-                            outcome,
-                            event,
-                        } => ShownKind::Report {
-                            summary: summary.clone(),
-                            outcome: outcome_words(*outcome, event),
-                        },
-                        EntryKind::Asking {
-                            header,
-                            question,
-                            options,
-                        } => ShownKind::Asking {
-                            header: header.clone(),
-                            question: question.clone(),
-                            options: options.clone(),
-                        },
-                        EntryKind::Note { text } => ShownKind::Note { text: text.clone() },
-                    },
-                })
-                .collect(),
-            unavailable: None,
+        EntriesEvent::Entries(entries, older) => {
+            let paged = older.more || !older.entries.is_empty();
+            ReadableSummary {
+                entries: entries
+                    .iter()
+                    .filter(|entry| !(paged && entry.seq == 0))
+                    .map(|entry| ShownEntry {
+                        seq: entry.seq,
+                        kind: shown(&entry.kind),
+                    })
+                    .collect(),
+                older: (1..=older.entries.len() as u64)
+                    .rev()
+                    .zip(&older.entries)
+                    .map(|(seq, kind)| ShownEntry {
+                        seq,
+                        kind: shown(kind),
+                    })
+                    .collect(),
+                more_older: older.more,
+                unavailable: None,
+            }
+        }
+    }
+}
+
+/// What the apps show for one entry.
+fn shown(kind: &crate::message::EntryKind) -> ShownKind {
+    use crate::message::{EntryKind, StepState};
+    match kind {
+        EntryKind::You { text } => ShownKind::You { text: text.clone() },
+        EntryKind::Claude { text, done } => ShownKind::Claude {
+            text: text.clone(),
+            done: *done,
         },
+        EntryKind::Step {
+            name,
+            target,
+            state,
+        } => ShownKind::Step {
+            name: name.clone(),
+            target: target.clone(),
+            state: match state {
+                StepState::Running => "running",
+                StepState::Done => "done",
+                StepState::Failed => "failed",
+            },
+        },
+        EntryKind::Report {
+            summary,
+            outcome,
+            event,
+        } => ShownKind::Report {
+            summary: summary.clone(),
+            outcome: outcome_words(*outcome, event),
+        },
+        EntryKind::Asking {
+            header,
+            question,
+            options,
+        } => ShownKind::Asking {
+            header: header.clone(),
+            question: question.clone(),
+            options: options.clone(),
+        },
+        EntryKind::Note { text } => ShownKind::Note { text: text.clone() },
     }
 }
 
@@ -859,7 +995,7 @@ mod entries_tests {
     }
 
     fn texts(event: Option<EntriesEvent>) -> Vec<(u64, String)> {
-        let Some(EntriesEvent::Entries(entries)) = event else {
+        let Some(EntriesEvent::Entries(entries, _)) = event else {
             panic!("entries: {event:?}");
         };
         entries
@@ -920,23 +1056,26 @@ mod entries_tests {
 
     #[test]
     fn the_summary_apps_read_names_each_kind_and_says_why_entries_are_off() {
-        let event = EntriesEvent::Entries(vec![
-            Entry {
-                seq: 1,
-                kind: EntryKind::Step {
-                    name: "Bash".into(),
-                    target: "cargo test".into(),
-                    state: crate::message::StepState::Running,
+        let event = EntriesEvent::Entries(
+            vec![
+                Entry {
+                    seq: 1,
+                    kind: EntryKind::Step {
+                        name: "Bash".into(),
+                        target: "cargo test".into(),
+                        state: crate::message::StepState::Running,
+                    },
                 },
-            },
-            Entry {
-                seq: 2,
-                kind: EntryKind::Claude {
-                    text: "Done.".into(),
-                    done: true,
+                Entry {
+                    seq: 2,
+                    kind: EntryKind::Claude {
+                        text: "Done.".into(),
+                        done: true,
+                    },
                 },
-            },
-        ]);
+            ],
+            Older::default(),
+        );
         assert_eq!(
             serde_json::to_value(readable_summary(&event)).expect("json"),
             serde_json::json!({
@@ -944,6 +1083,8 @@ mod entries_tests {
                     {"seq": 1, "kind": "step", "name": "Bash", "target": "cargo test", "state": "running"},
                     {"seq": 2, "kind": "claude", "text": "Done.", "done": true},
                 ],
+                "older": [],
+                "moreOlder": false,
                 "unavailable": null,
             })
         );
@@ -971,14 +1112,17 @@ mod entries_tests {
                 event: event.into(),
             },
         };
-        let summary = readable_summary(&EntriesEvent::Entries(vec![
-            report(1, ReportOutcome::Completed, ""),
-            report(2, ReportOutcome::Failed, ""),
-            report(3, ReportOutcome::Stopped, ""),
-            report(4, ReportOutcome::Event, "Port 3000 is up"),
-            report(5, ReportOutcome::Event, ""),
-            report(6, ReportOutcome::Update, ""),
-        ]));
+        let summary = readable_summary(&EntriesEvent::Entries(
+            vec![
+                report(1, ReportOutcome::Completed, ""),
+                report(2, ReportOutcome::Failed, ""),
+                report(3, ReportOutcome::Stopped, ""),
+                report(4, ReportOutcome::Event, "Port 3000 is up"),
+                report(5, ReportOutcome::Event, ""),
+                report(6, ReportOutcome::Update, ""),
+            ],
+            Older::default(),
+        ));
         let words: Vec<_> = summary
             .entries
             .iter()
@@ -998,6 +1142,189 @@ mod entries_tests {
                 "Update"
             ]
         );
+    }
+
+    fn page(request: u32, texts: &[&str], cursor: &str, more: bool, restart: bool) -> ToDevice {
+        ToDevice::OlderEntries {
+            request,
+            entries: texts.iter().map(|text| note(0, text)).collect(),
+            cursor: cursor.into(),
+            more,
+            restart,
+        }
+    }
+
+    /// The older entries shown, as texts, and whether there are more.
+    fn older(event: Option<EntriesEvent>) -> (Vec<String>, bool) {
+        let Some(EntriesEvent::Entries(_, older)) = event else {
+            panic!("entries: {event:?}");
+        };
+        let texts = older
+            .entries
+            .into_iter()
+            .map(|kind| match kind {
+                EntryKind::Note { text } => text,
+                other => panic!("{other:?}"),
+            })
+            .collect();
+        (texts, older.more)
+    }
+
+    /// A window of three past the "older" note, read from a host that pages.
+    fn paging() -> ReadableEntries {
+        let mut readable = ReadableEntries::default();
+        readable.read_again(true);
+        readable.apply(&ToDevice::Entries {
+            entries: vec![note(0, "Older"), note(1, "A"), note(2, "B"), note(3, "C")],
+            reset: true,
+            from: 1,
+        });
+        readable
+    }
+
+    fn asks(request: Option<FromDevice>) -> (u32, u64, String) {
+        let Some(FromDevice::OlderEntries {
+            request,
+            below,
+            cursor,
+        }) = request
+        else {
+            panic!("an ask: {request:?}");
+        };
+        (request, below, cursor)
+    }
+
+    #[test]
+    fn older_entries_are_asked_for_one_page_at_a_time_only_from_a_host_that_pages() {
+        let mut readable = ReadableEntries::default();
+        readable.apply(&ToDevice::Entries {
+            entries: vec![note(0, "Older"), note(1, "A")],
+            reset: true,
+            from: 1,
+        });
+        assert_eq!(readable.older_request(), None, "an older host");
+        let mut readable = paging();
+        assert_eq!(asks(readable.older_request()), (1, 1, String::new()));
+        assert_eq!(readable.older_request(), None, "one at a time");
+        // A new stream: the page asked on the last won't come.
+        readable.read_again(true);
+        assert_eq!(asks(readable.older_request()), (2, 1, String::new()));
+        // A window with nothing older: nothing to ask.
+        let mut short = ReadableEntries::default();
+        short.read_again(true);
+        short.apply(&ToDevice::Entries {
+            entries: vec![note(1, "A")],
+            reset: true,
+            from: 1,
+        });
+        assert_eq!(short.older_request(), None);
+    }
+
+    #[test]
+    fn a_page_goes_before_the_window_and_the_next_ask_goes_on_from_its_cursor() {
+        let mut readable = paging();
+        readable.older_request();
+        let event = readable.apply(&page(1, &["Y", "Z"], "kY", true, false));
+        assert_eq!(older(event), (vec!["Y".into(), "Z".into()], true));
+        assert_eq!(asks(readable.older_request()), (2, 1, "kY".into()));
+        let event = readable.apply(&page(2, &["X"], "kX", false, false));
+        assert_eq!(
+            older(event),
+            (vec!["X".into(), "Y".into(), "Z".into()], false)
+        );
+        assert_eq!(readable.older_request(), None, "the session's start");
+    }
+
+    #[test]
+    fn a_page_not_asked_for_now_is_left_out() {
+        let mut readable = paging();
+        readable.older_request();
+        let event = readable.apply(&page(7, &["Y"], "kY", true, false));
+        assert_eq!(older(event), (vec![], true));
+        // A reset drops the ask: its page, come late, is left out too.
+        readable.apply(&ToDevice::Entries {
+            entries: vec![note(0, "Older"), note(5, "E")],
+            reset: true,
+            from: 5,
+        });
+        let event = readable.apply(&page(1, &["Y"], "kY", true, false));
+        assert_eq!(older(event), (vec![], true));
+        assert_eq!(asks(readable.older_request()), (2, 5, String::new()));
+    }
+
+    #[test]
+    fn entries_falling_off_the_window_join_the_older_ones_already_read() {
+        let mut readable = paging();
+        readable.older_request();
+        readable.apply(&page(1, &["Z"], "kZ", true, false));
+        let event = readable.apply(&ToDevice::Entries {
+            entries: vec![note(4, "D")],
+            reset: false,
+            from: 3,
+        });
+        let Some(EntriesEvent::Entries(window, older)) = event else {
+            panic!("entries");
+        };
+        let kept: Vec<u64> = window.iter().map(|entry| entry.seq).collect();
+        assert_eq!(kept, [0, 3, 4]);
+        assert_eq!(
+            older.entries,
+            ["Z", "A", "B"].map(|text| EntryKind::Note { text: text.into() })
+        );
+    }
+
+    #[test]
+    fn a_reset_or_a_restart_drops_the_older_entries_read() {
+        let mut readable = paging();
+        readable.older_request();
+        readable.apply(&page(1, &["Z"], "kZ", true, false));
+        readable.older_request();
+        let event = readable.apply(&page(2, &["Q", "R"], "kQ", true, true));
+        assert_eq!(
+            older(event),
+            (vec!["Q".into(), "R".into()], true),
+            "restarted"
+        );
+        let event = readable.apply(&ToDevice::Entries {
+            entries: vec![note(0, "Older"), note(9, "I")],
+            reset: true,
+            from: 9,
+        });
+        assert_eq!(older(event), (vec![], true));
+    }
+
+    #[test]
+    fn the_summary_shows_older_entries_first_and_whether_more_can_come() {
+        let mut readable = paging();
+        readable.older_request();
+        let event = readable.apply(&page(1, &["Y", "Z"], "kY", true, false));
+        let summary = serde_json::to_value(readable_summary(&event.expect("event"))).expect("json");
+        assert_eq!(summary["moreOlder"], true);
+        // Counted back from the window, so a page before keeps their keys.
+        assert_eq!(
+            summary["older"],
+            serde_json::json!([
+                {"seq": 2, "kind": "note", "text": "Y"},
+                {"seq": 1, "kind": "note", "text": "Z"},
+            ])
+        );
+        let seqs: Vec<u64> = summary["entries"]
+            .as_array()
+            .expect("entries")
+            .iter()
+            .filter_map(|entry| entry["seq"].as_u64())
+            .collect();
+        assert_eq!(seqs, [1, 2, 3], "no note: older entries come instead");
+        // From a host that doesn't page, the note stays.
+        let mut old_host = ReadableEntries::default();
+        let event = old_host.apply(&ToDevice::Entries {
+            entries: vec![note(0, "Older"), note(1, "A")],
+            reset: true,
+            from: 1,
+        });
+        let summary = readable_summary(&event.expect("event"));
+        assert_eq!(summary.entries.len(), 2);
+        assert!(!summary.more_older && summary.older.is_empty());
     }
 
     #[test]
@@ -1523,51 +1850,59 @@ mod tests {
     /// One entry of each kind, as the fixture has them.
     fn home_entries() -> EntriesEvent {
         use crate::message::{Entry, EntryKind};
-        EntriesEvent::Entries(vec![
-            Entry {
-                seq: 1,
-                kind: EntryKind::You {
-                    text: "Fix the login bug".into(),
+        EntriesEvent::Entries(
+            vec![
+                Entry {
+                    seq: 1,
+                    kind: EntryKind::You {
+                        text: "Fix the login bug".into(),
+                    },
                 },
-            },
-            Entry {
-                seq: 2,
-                kind: EntryKind::Claude {
-                    text: "The form sends too early".into(),
-                    done: false,
+                Entry {
+                    seq: 2,
+                    kind: EntryKind::Claude {
+                        text: "The form sends too early".into(),
+                        done: false,
+                    },
                 },
-            },
-            Entry {
-                seq: 3,
-                kind: EntryKind::Step {
-                    name: "Read".into(),
-                    target: "src/login.ts".into(),
-                    state: crate::message::StepState::Done,
+                Entry {
+                    seq: 3,
+                    kind: EntryKind::Step {
+                        name: "Read".into(),
+                        target: "src/login.ts".into(),
+                        state: crate::message::StepState::Done,
+                    },
                 },
-            },
-            Entry {
-                seq: 4,
-                kind: EntryKind::Report {
-                    summary: "Waited for the token".into(),
-                    outcome: ReportOutcome::Completed,
-                    event: String::new(),
+                Entry {
+                    seq: 4,
+                    kind: EntryKind::Report {
+                        summary: "Waited for the token".into(),
+                        outcome: ReportOutcome::Completed,
+                        event: String::new(),
+                    },
                 },
-            },
-            Entry {
-                seq: 5,
-                kind: EntryKind::Asking {
-                    header: "Tests".into(),
-                    question: "Fix the failing test too?".into(),
-                    options: vec!["Yes".into(), "No".into()],
+                Entry {
+                    seq: 5,
+                    kind: EntryKind::Asking {
+                        header: "Tests".into(),
+                        question: "Fix the failing test too?".into(),
+                        options: vec!["Yes".into(), "No".into()],
+                    },
                 },
-            },
-            Entry {
-                seq: 6,
-                kind: EntryKind::Note {
-                    text: "Context compacted".into(),
+                Entry {
+                    seq: 6,
+                    kind: EntryKind::Note {
+                        text: "Context compacted".into(),
+                    },
                 },
+            ],
+            Older {
+                entries: vec![EntryKind::You {
+                    text: "Start the login page".into(),
+                }],
+                more: true,
             },
-        ])
+        )
     }
 
     /// The JSON both apps read, checked in at `src/remote/fixtures/`: the

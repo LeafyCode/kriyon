@@ -184,6 +184,8 @@ test("reading a session as entries keeps what Rust last sent; stopping forgets i
   expect(view?.onEntries).toBeTruthy();
   view?.onEntries?.({
     entries: [{ kind: "note", seq: 1, text: "Hi" }],
+    moreOlder: false,
+    older: [],
     unavailable: null,
   });
   expect(readableOf(HOST, "s1")?.entries).toHaveLength(1);

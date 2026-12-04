@@ -11,7 +11,7 @@
 use std::collections::{HashMap, HashSet};
 use std::hash::{DefaultHasher, Hash, Hasher};
 
-use kriyon_core::readable::{EntryKind, Keyed, OLDER_KEY};
+use kriyon_core::readable::{EntryKind, Keyed, OLDER_KEY, WINDOW};
 
 use crate::message::{Entry, ToDevice};
 
@@ -23,6 +23,10 @@ pub const ENTRIES_MESSAGE_MAX: usize = 64 * 1024;
 
 /// Room kept in a message for its tag, length and `reset`.
 const MESSAGE_ROOM: usize = 32;
+
+/// The most entries in one page of older ones (spec §6); fewer when they
+/// would not fit in one message.
+pub const OLDER_PAGE: usize = 50;
 
 /// A session's entries, numbered.
 #[derive(Debug)]
@@ -37,6 +41,9 @@ pub struct EntryBook {
     answered: HashSet<String>,
     /// The window, in `seq` order, with each entry's key.
     window: Vec<(String, Entry)>,
+    /// Every entry, oldest first, the window cut from: older pages come
+    /// from here.
+    all: Vec<Keyed>,
 }
 
 impl Default for EntryBook {
@@ -47,13 +54,17 @@ impl Default for EntryBook {
             seqs: HashMap::new(),
             answered: HashSet::new(),
             window: Vec::new(),
+            all: Vec::new(),
         }
     }
 }
 
 impl EntryBook {
-    /// The entries as built now ([`kriyon_core::readable::entries`]).
-    pub fn update(&mut self, built: Vec<Keyed>) {
+    /// Every entry as built now ([`kriyon_core::readable::all_entries`]):
+    /// the window is their newest ([`kriyon_core::readable::window`]).
+    pub fn update(&mut self, all: Vec<Keyed>) {
+        let built = kriyon_core::readable::window(&all);
+        self.all = all;
         let now: HashSet<&str> = built.iter().map(|entry| entry.key.as_str()).collect();
         // A question showing again (its dialog flickered) is no longer
         // answered.
@@ -137,6 +148,58 @@ impl EntryBook {
             .map(|(_, entry)| entry.seq)
             .find(|seq| *seq > 0)
             .unwrap_or(self.next_seq)
+    }
+
+    /// The answer to a device's `OlderEntries` `request`: the page of the
+    /// session's entries just older than the entry `cursor` names, or, with
+    /// no cursor, than the window's entry `below`. One the session no
+    /// longer has (a rewind) starts again below the window, with `restart`.
+    #[must_use]
+    pub fn older(&self, request: u32, below: u64, cursor: &str) -> ToDevice {
+        let all = &self.all;
+        let named = if cursor.is_empty() {
+            self.window
+                .iter()
+                .find(|(_, entry)| below > 0 && entry.seq == below)
+                .map(|(key, _)| key.as_str())
+        } else {
+            (cursor.len() <= crate::message::MAX_OLDER_CURSOR).then_some(cursor)
+        };
+        let found = named.and_then(|key| all.iter().position(|entry| entry.key == key));
+        let restart = found.is_none();
+        let end = found.unwrap_or_else(|| all.len().saturating_sub(WINDOW));
+        // From just below `end` back, as many as fit.
+        let mut start = end;
+        let mut size = MESSAGE_ROOM + crate::message::MAX_OLDER_CURSOR;
+        while start > 0 && end - start < OLDER_PAGE {
+            let entry = Entry {
+                seq: 0,
+                kind: all[start - 1].kind.clone(),
+            };
+            let len = postcard::to_allocvec(&entry)
+                .map_or(ENTRIES_MESSAGE_MAX, |bytes| bytes.len() + NESTED_LENGTH_MAX);
+            if size + len > ENTRIES_MESSAGE_MAX {
+                break;
+            }
+            size += len;
+            start -= 1;
+        }
+        ToDevice::OlderEntries {
+            request,
+            entries: all[start..end]
+                .iter()
+                .map(|entry| Entry {
+                    seq: 0,
+                    kind: entry.kind.clone(),
+                })
+                .collect(),
+            cursor: all
+                .get(start)
+                .filter(|_| start < end)
+                .map_or_else(String::new, |entry| entry.key.clone()),
+            more: start > 0,
+            restart,
+        }
     }
 
     /// The window, in `seq` order.
@@ -304,7 +367,7 @@ mod tests {
     fn an_answered_question_says_so_without_naming_where() {
         assert_eq!(ANSWERED, "Answered");
     }
-    use kriyon_core::readable::{EntryKind, Keyed};
+    use kriyon_core::readable::{EntryKind, Keyed, WINDOW};
 
     fn keyed(key: &str, text: &str) -> Keyed {
         Keyed {
@@ -580,5 +643,105 @@ mod tests {
         };
         assert!(!reset, "only the first resets");
         assert_eq!(sent(&messages).0.len(), 60);
+    }
+
+    /// A session of `n` notes, keyed `k0` up, and its book.
+    fn paged(n: usize) -> EntryBook {
+        let mut book = EntryBook::default();
+        book.update((0..n).map(|i| keyed(&format!("k{i}"), "n")).collect());
+        book
+    }
+
+    /// The keys of a page, its cursor, and whether there is more / it
+    /// restarted.
+    fn page(message: &ToDevice) -> (Vec<String>, String, bool, bool) {
+        let ToDevice::OlderEntries {
+            entries,
+            cursor,
+            more,
+            restart,
+            ..
+        } = message
+        else {
+            panic!("older entries: {message:?}");
+        };
+        assert!(
+            entries.iter().all(|entry| entry.seq == 0),
+            "older have none"
+        );
+        (
+            entries
+                .iter()
+                .map(|entry| format!("{:?}", entry.kind))
+                .collect(),
+            cursor.clone(),
+            *more,
+            *restart,
+        )
+    }
+
+    #[test]
+    fn the_first_older_page_ends_just_below_the_window() {
+        let book = paged(WINDOW + 60);
+        let message = book.older(7, book.from(), "");
+        let ToDevice::OlderEntries { request, .. } = &message else {
+            panic!("older entries");
+        };
+        assert_eq!(*request, 7, "named by the device's request");
+        let (entries, cursor, more, restart) = page(&message);
+        assert_eq!(entries.len(), OLDER_PAGE);
+        assert_eq!(cursor, "k10", "the oldest sent");
+        assert!(more && !restart);
+    }
+
+    #[test]
+    fn the_next_older_page_goes_on_from_the_cursor_to_the_start() {
+        let book = paged(WINDOW + 60);
+        let (entries, cursor, more, restart) = page(&book.older(8, book.from(), "k10"));
+        assert_eq!(entries.len(), 10, "k0 to k9");
+        assert_eq!(cursor, "k0");
+        assert!(!more && !restart);
+    }
+
+    #[test]
+    fn a_cursor_gone_from_the_session_starts_again_below_the_window() {
+        let book = paged(WINDOW + 60);
+        let (entries, cursor, more, restart) = page(&book.older(9, book.from(), "gone"));
+        assert!(restart, "the device drops the older entries it has");
+        assert_eq!(
+            (entries.len(), cursor.as_str(), more),
+            (OLDER_PAGE, "k10", true)
+        );
+        let too_long = "k".repeat(crate::message::MAX_OLDER_CURSOR + 1);
+        assert!(page(&book.older(9, book.from(), &too_long)).3);
+    }
+
+    #[test]
+    fn a_first_page_below_an_entry_no_longer_in_the_window_starts_below_the_window() {
+        let book = paged(WINDOW + 60);
+        let (entries, cursor, _, restart) = page(&book.older(1, 9999, ""));
+        assert!(restart);
+        assert_eq!((entries.len(), cursor.as_str()), (OLDER_PAGE, "k10"));
+    }
+
+    #[test]
+    fn a_session_within_its_window_has_nothing_older() {
+        let book = paged(5);
+        let (entries, cursor, more, restart) = page(&book.older(1, book.from(), ""));
+        assert!(entries.is_empty() && cursor.is_empty() && !more && !restart);
+    }
+
+    #[test]
+    fn a_page_of_big_entries_stays_within_one_message() {
+        let big = "x".repeat(4000);
+        let all: Vec<Keyed> = (0..WINDOW + 60)
+            .map(|i| claude(&format!("k{i}"), &big, true))
+            .collect();
+        let mut book = EntryBook::default();
+        book.update(all);
+        let message = book.older(1, book.from(), "");
+        assert!(crate::codec::encode(&message).expect("encodes").len() <= ENTRIES_MESSAGE_MAX);
+        let (entries, _, more, _) = page(&message);
+        assert!(!entries.is_empty() && entries.len() < OLDER_PAGE && more);
     }
 }

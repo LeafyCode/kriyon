@@ -1215,6 +1215,27 @@ impl MobileDevice {
             .await??)
     }
 
+    /// Ask the computer for the page of a session's readable view just older
+    /// than what it shows; it comes to the session's entries listener with
+    /// the rest. Nothing is asked while a page is on its way, when there is
+    /// nothing older, or from a computer whose app doesn't page yet.
+    /// Returns whether it asked.
+    ///
+    /// # Errors
+    /// An id that isn't one, not connected, not open, or the link failed.
+    pub async fn load_older(
+        &self,
+        host_id: String,
+        session_id: String,
+    ) -> Result<bool, MobileError> {
+        let host = parse_host_id(&host_id)?;
+        let device = Arc::clone(&self.shared.device);
+        Ok(self
+            .shared
+            .on_runtime(async move { device.load_older(&host, &session_id).await })
+            .await??)
+    }
+
     /// The app came to the front, or the network changed: dial now.
     pub fn wake(&self) {
         self.shared.device.wake();

@@ -143,9 +143,11 @@ pub trait ServeHost: Send + Sync + 'static {
     fn relay_sign_in_ask(&self, _device: &EndpointId, _user_code: String, answer: SignInReply) {
         let _ = answer.send(SignInAnswer::HostSignedOut);
     }
-    /// Session `id`'s [Readable view] entries (`kriyon_core::readable`), or
-    /// `Unchanged` when nothing they come from changed since the build
-    /// `stamp` names. Blocking: it may read the transcript. None by default.
+    /// Session `id`'s [Readable view] entries, every one
+    /// (`kriyon_core::readable::all_entries`: the window is cut here, and
+    /// older pages come from the rest), or `Unchanged` when nothing they
+    /// come from changed since the build `stamp` names. Blocking: it may
+    /// read the transcript. None by default.
     fn entries(&self, _id: &str, _stamp: Option<u64>) -> EntriesBuilt {
         EntriesBuilt::Unavailable(EntriesUnavailable::CompanionOff)
     }
@@ -310,6 +312,39 @@ impl Served {
         self.wake(&sent);
     }
 
+    /// Answer reading `device`'s `OlderEntries` with the page it asks for,
+    /// after bringing it up to the book: the page then joins up with the
+    /// window it has. A device not reading gets nothing.
+    fn send_older(&self, device: EndpointId, request: u32, below: u64, cursor: &str) {
+        let mut readers = self.readers.lock();
+        let Some(reader) = readers.get_mut(&device) else {
+            return;
+        };
+        let book = self.book.lock();
+        let mut fanout = self.fanout.lock();
+        if fanout.dropped(&device) {
+            reader.start_over();
+        }
+        let mut messages = reader.next(&book);
+        messages.push(book.older(request, below, cursor));
+        let mut asks = Vec::new();
+        for frame in messages.iter().filter_map(|message| encode(message).ok()) {
+            if let Err(ask) = fanout.send(&device, frame) {
+                // Its queue was dropped: it starts over from a reset, which
+                // drops the page asked too.
+                asks.extend(ask);
+                fanout.dropped(&device);
+                reader.start_over();
+                break;
+            }
+        }
+        drop(fanout);
+        drop(book);
+        drop(readers);
+        self.ask_all(asks);
+        self.wake(&[device]);
+    }
+
     /// Tell every reader there are no entries, and forget them: each asks
     /// again when it reopens the readable view.
     fn entries_unavailable(&self, reason: EntriesUnavailable) {
@@ -396,7 +431,8 @@ pub enum EntriesBuilt {
     Waiting,
     /// None can be built (exact or off).
     Unavailable(EntriesUnavailable),
-    /// Built: `stamp` names this build, for the next call.
+    /// Built: every entry, oldest first; `stamp` names this build, for the
+    /// next call.
     Built {
         stamp: u64,
         entries: Vec<kriyon_core::readable::Keyed>,
@@ -1611,6 +1647,11 @@ impl Serve {
                 drop(readers);
                 self.start_reading(served, id);
             }
+            FromDevice::OlderEntries {
+                request,
+                below,
+                cursor,
+            } => served.send_older(device, *request, *below, cursor),
             FromDevice::StopEntries => {
                 // Its entries thread ends once nobody reads; its reader is
                 // kept for when it reads again on this stream.
@@ -2286,6 +2327,64 @@ mod tests {
                 return message;
             }
         }
+    }
+
+    #[test]
+    fn a_device_reading_a_long_session_pages_back_through_its_older_entries() {
+        run(async {
+            let world = world().await;
+            let all: Vec<_> = (0..260)
+                .map(|n| note(&format!("k{n}"), &format!("E{n}")))
+                .collect();
+            *world.fake.entries.lock() = Ok(all);
+            let (_phone, link, _cw, _cr) = device(&world, 3, Role::Viewer).await;
+            let (mut sw, mut sr) = open(&link).await;
+            let id = asked(&world).await;
+            answer(&world, id, b"x");
+            sw.send(&FromDevice::RequestEntries { since: 0 })
+                .await
+                .expect("asked");
+            let mut lowest = None;
+            while lowest.is_none() {
+                let ToDevice::Entries { from, .. } = next_entries(&mut sr).await else {
+                    panic!("entries");
+                };
+                lowest = Some(from);
+            }
+            let below = lowest.expect("the window's start");
+            sw.send(&FromDevice::OlderEntries {
+                request: 4,
+                below,
+                cursor: String::new(),
+            })
+            .await
+            .expect("asked");
+            let page = loop {
+                if let message @ ToDevice::OlderEntries { .. } = next(&mut sr).await {
+                    break message;
+                }
+            };
+            let ToDevice::OlderEntries {
+                request,
+                entries,
+                cursor,
+                more,
+                restart,
+            } = page
+            else {
+                unreachable!()
+            };
+            assert_eq!(
+                (request, cursor.as_str(), more, restart),
+                (4, "k10", true, false)
+            );
+            assert_eq!(entries.len(), 50);
+            assert_eq!(
+                entries.last().map(|entry| &entry.kind),
+                Some(&EntryKind::Note { text: "E59".into() }),
+                "just below the window's oldest, E60"
+            );
+        });
     }
 
     #[test]

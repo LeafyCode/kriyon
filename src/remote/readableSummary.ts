@@ -26,6 +26,13 @@ export type ShownEntry = ShownKind & { seq: number };
 /** What a readable view shows now. */
 export interface ReadableSummary {
   entries: ShownEntry[];
+  /** More older entries can be asked for; while they can, or once some are
+   *  read, `entries` has no "Older in the terminal" note. */
+  moreOlder: boolean;
+  /** Older entries read a page at a time, oldest first, shown before
+   *  `entries`. Each `seq` counts back from `entries` (1 is just before
+   *  them), so a page read before keeps theirs. */
+  older: ShownEntry[];
   /** Why there are no entries, to say over the terminal; `null` while they
    *  come. */
   unavailable: string | null;
