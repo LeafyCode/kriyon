@@ -686,6 +686,15 @@ impl SessionFanout {
         Err(self.ask(device, true))
     }
 
+    /// Whether nothing is queued for `device` (or it isn't open): room for a
+    /// big message sent a part at a time.
+    #[must_use]
+    pub fn idle(&self, device: &EndpointId) -> bool {
+        self.devices
+            .get(device)
+            .is_none_or(|stream| stream.queue.is_empty())
+    }
+
     /// Whether `device`'s queue was dropped since this last said so.
     pub fn dropped(&mut self, device: &EndpointId) -> bool {
         self.devices

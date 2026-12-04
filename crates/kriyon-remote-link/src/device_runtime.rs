@@ -20,6 +20,7 @@ use kriyon_remote::device_view::{
     EntriesEvent, HostView, LinkFacts, LinkPath, LinkState, ReadableEntries, ScreenEvent,
     SessionScreen,
 };
+use kriyon_remote::history::{EarlierOutput, HistoryParts, HISTORY_MINOR};
 use kriyon_remote::link_policy::{CloseCode, HeartbeatWatch};
 use kriyon_remote::message::{
     EndpointId, FromDevice, RefuseReason, RequestId, SessionId, SignInAnswer, ToDevice,
@@ -357,6 +358,8 @@ struct OpenSession {
     reading: ReadingSlot,
     /// Who waits for the host's answer to a compose, if anyone.
     answer: AnswerSlot,
+    /// Who waits for the session's earlier output, if anyone.
+    history: HistorySlot,
     told: Arc<std::sync::Mutex<Told>>,
     reader: JoinHandle<()>,
 }
@@ -367,6 +370,15 @@ type AnswerSlot = Arc<std::sync::Mutex<Option<(u32, AnswerTo)>>>;
 
 /// Told how a write went.
 type AnswerTo = tokio::sync::oneshot::Sender<Result<bool, RefuseReason>>;
+
+/// Where the session's earlier output goes, as its parts come: `None` when
+/// they didn't join up.
+type HistorySlot = Arc<std::sync::Mutex<Option<(HistoryParts, HistoryTo)>>>;
+type HistoryTo = tokio::sync::oneshot::Sender<Option<EarlierOutput>>;
+
+/// How long the earlier output (up to a few MiB, perhaps by relay) is
+/// waited for.
+const HISTORY_ANSWER_WAIT: Duration = Duration::from_secs(30);
 
 /// A write id no other write from this device has had (never 0).
 fn fresh_write_id() -> u32 {
@@ -1168,6 +1180,54 @@ impl DeviceRuntime {
         Ok(true)
     }
 
+    /// The [Output history] of `session` ("Show earlier output", spec §6):
+    /// the raw output that scrolled past, and the width to draw it at. A
+    /// newer ask takes the place of one still waiting.
+    ///
+    /// # Errors
+    /// [`DeviceError`]: not connected, not open, a host too old to send it,
+    /// or it didn't come (in words a person reads).
+    pub async fn earlier_output(
+        &self,
+        host: &EndpointId,
+        session: &str,
+    ) -> Result<EarlierOutput, DeviceError> {
+        let conn = self.host(host).await?;
+        let (writer, slot) = {
+            let c = conn.conn.lock().await;
+            if c.view.protocol_minor.unwrap_or(0) < HISTORY_MINOR {
+                return Err(DeviceError::Link(
+                    "That computer's Kriyon is too old to send earlier output. Update it, then try again."
+                        .into(),
+                ));
+            }
+            let open = c.sessions.get(session).ok_or(DeviceError::NotOpen)?;
+            (Arc::clone(&open.writer), Arc::clone(&open.history))
+        };
+        let request = fresh_write_id();
+        let (told, answer) = tokio::sync::oneshot::channel();
+        *slot
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) =
+            Some((HistoryParts::new(request), told));
+        writer
+            .lock()
+            .await
+            .send(&FromDevice::RequestHistory { request })
+            .await
+            .map_err(|e| DeviceError::Link(e.to_string()))?;
+        match tokio::time::timeout(HISTORY_ANSWER_WAIT, answer).await {
+            Ok(Ok(Some(earlier))) => Ok(earlier),
+            Ok(Ok(None)) => Err(DeviceError::Link(
+                "The earlier output didn't come through whole. Try again.".into(),
+            )),
+            // The link went, a newer ask took its place, or no answer in time.
+            Ok(Err(_)) | Err(_) => Err(DeviceError::Link(
+                "That computer didn't send its earlier output.".into(),
+            )),
+        }
+    }
+
     /// Send the write `make` makes from `session`'s screen state and the
     /// last epoch heard for it. No control to hold since ADR-0063: the host
     /// ignores the epoch and checks the role.
@@ -1436,19 +1496,21 @@ async fn open_stream(
     let screen = Arc::new(std::sync::Mutex::new(screen));
     let reading: ReadingSlot = Arc::default();
     let answer: AnswerSlot = Arc::default();
+    let history: HistorySlot = Arc::default();
     let reader = tokio::spawn(read_session(
         reader,
         Arc::clone(&writer),
         Arc::clone(&reading),
         Arc::clone(&screen),
         Arc::clone(shown_in),
-        Arc::clone(&answer),
+        (Arc::clone(&answer), Arc::clone(&history)),
     ));
     let open = OpenSession {
         writer,
         screen,
         reading,
         answer,
+        history,
         told: Arc::new(std::sync::Mutex::new(Told {
             screen: fresh,
             reading: None,
@@ -1735,7 +1797,7 @@ async fn read_session(
     reading: ReadingSlot,
     screen: Arc<std::sync::Mutex<SessionScreen>>,
     shown_in: ScreenSlot,
-    answer: AnswerSlot,
+    (answer, history): (AnswerSlot, HistorySlot),
 ) {
     let mut tick = tokio::time::interval(TICK);
     loop {
@@ -1746,6 +1808,10 @@ async fn read_session(
                     Ok(Some(Decoded::Unknown { .. })) => continue,
                     _ => return,
                 };
+                if matches!(message, ToDevice::History { .. }) {
+                    take_history(&history, &message);
+                    continue;
+                }
                 let read = slot(&reading).read.clone();
                 if let Some(read) = read {
                     let event = read
@@ -1806,6 +1872,22 @@ async fn read_session(
 /// Tell the compose waiting in `answer` how its write went, if one of
 /// `events` is its own answer: another write's (typing in the terminal)
 /// never is.
+/// A part of the earlier output: joined to what came before it, and handed
+/// to whoever waits once the last is in (or when the parts don't join up).
+fn take_history(history: &HistorySlot, message: &ToDevice) {
+    let mut waiting = history
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let told = match waiting.as_mut().map(|(parts, _)| parts.add(message)) {
+        None | Some(Ok(None)) => return,
+        Some(Ok(Some(earlier))) => Some(earlier),
+        Some(Err(_)) => None,
+    };
+    if let Some((_, to)) = waiting.take() {
+        let _ = to.send(told);
+    }
+}
+
 fn tell_answer(answer: &AnswerSlot, events: &[ScreenEvent]) {
     for event in events {
         let told = match event {

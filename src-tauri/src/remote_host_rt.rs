@@ -9,7 +9,7 @@ use tauri::Manager as _;
 
 use crate::{AppState, StoreState};
 use kriyon_core::daemon::DaemonEvent;
-use kriyon_remote_link::host_runtime::{LiveSession, Serve, ServeHost};
+use kriyon_remote_link::host_runtime::{DaemonAsk, LiveSession, Serve, ServeHost};
 
 /// How many times a snapshot ask is tried, [`ASK_RETRY`] apart.
 const ASK_TRIES: u32 = 40;
@@ -75,13 +75,13 @@ pub fn attach<R: tauri::Runtime>(app: &tauri::AppHandle<R>, id: &SessionId) -> A
     let size_id = id.clone();
     serve.attach(
         &id.0,
-        move |requester| {
+        move |ask| {
             let app = ask_app.clone();
             let id = ask_id.clone();
             tauri::async_runtime::spawn_blocking(move || {
                 // A new run's ask can come before its client is registered;
                 // asked again for a moment rather than lost, which would
-                // leave the device waiting for a snapshot nobody makes.
+                // leave the device waiting for an answer nobody makes.
                 for _ in 0..ASK_TRIES {
                     let engine = app
                         .state::<AppState>()
@@ -89,7 +89,14 @@ pub fn attach<R: tauri::Runtime>(app: &tauri::AppHandle<R>, id: &SessionId) -> A
                         .lock()
                         .get(&id)
                         .map(|session| std::sync::Arc::clone(&session.engine));
-                    if engine.is_some_and(|engine| engine.request_snapshot(requester).is_ok()) {
+                    let asked = engine.is_some_and(|engine| {
+                        match ask {
+                            DaemonAsk::Snapshot(requester) => engine.request_snapshot(requester),
+                            DaemonAsk::History(requester) => engine.request_history(requester),
+                        }
+                        .is_ok()
+                    });
+                    if asked {
                         return;
                     }
                     std::thread::sleep(ASK_RETRY);

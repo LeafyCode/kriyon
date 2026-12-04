@@ -240,6 +240,11 @@ class KriyonNativeModule : Module() {
       rust { started().giveBack(hostId, sessionId) }
     }
 
+    // A session's earlier output, as JSON {"cols", "bytes"} (bytes as base64).
+    AsyncFunction("earlierOutput") Coroutine { hostId: String, sessionId: String ->
+      rust { started().earlierOutput(hostId, sessionId) }
+    }
+
     // The page of a session's readable view before what it shows: it comes
     // as an `onEntriesChanged` event. Whether it was asked for.
     AsyncFunction("loadOlder") Coroutine { hostId: String, sessionId: String ->

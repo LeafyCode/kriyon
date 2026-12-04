@@ -253,7 +253,8 @@ pub fn authorize(
             FromDevice::Resync
             | FromDevice::RequestEntries { .. }
             | FromDevice::StopEntries
-            | FromDevice::OlderEntries { .. },
+            | FromDevice::OlderEntries { .. }
+            | FromDevice::RequestHistory { .. },
             Stream::Session(id),
         ) => session_exists(id),
         // Nothing to take since ADR-0063: kept on the wire, it changes
@@ -591,6 +592,12 @@ mod tests {
             cursor: String::new(),
         };
         assert_eq!(check(&h, VIEWER, SESSION, older()), Ok(()));
+        let history = || FromDevice::RequestHistory { request: 1 };
+        assert_eq!(check(&h, VIEWER, SESSION, history()), Ok(()));
+        assert_eq!(
+            check(&h, VIEWER, Stream::Control, history()),
+            Err(RefuseReason::NotAllowed)
+        );
         assert_eq!(
             check(&h, VIEWER, Stream::Control, older()),
             Err(RefuseReason::NotAllowed),

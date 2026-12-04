@@ -152,6 +152,8 @@ interface PhoneStore {
   /** Open the folder picker on `hostId` at its home folder. */
   browseFolders: (hostId: string) => Promise<void>;
   cancelPairing: () => Promise<void>;
+  /** Close the earlier output; one still coming is dropped. */
+  closeEarlier: () => void;
   /**
    * Close a session's readable view (and its stream): its entries go; why
    * it had none stays, so the terminal keeps saying it.
@@ -160,6 +162,12 @@ interface PhoneStore {
   /** The phone has no passcode to ask for: go on without the lock. */
   continueUnlocked: () => void;
   deviceId: string | null;
+  /**
+   * A session's earlier output while it shows: what scrolled past in its
+   * terminal (raw bytes as base64, drawn `cols` wide), or why it didn't
+   * come. Both `null` while it is coming. Kept only while shown.
+   */
+  earlier: EarlierOutput | null;
   /** A session's readable view changed in Rust: kept whole while it is read. */
   entriesChanged: (event: EntriesChangedEvent) => void;
   /** The folder picker, while it shows. */
@@ -269,6 +277,8 @@ interface PhoneStore {
   setLook: (id: string | null) => Promise<void>;
   setTerminalFit: (on: boolean) => void;
   show: (screen: Screen) => void;
+  /** Show a session's earlier output, asked of the computer now. */
+  showEarlier: (hostId: string, sessionId: string) => Promise<void>;
   /** Turn an open session's screen on, after what was asked before it. */
   showScreen: (hostId: string, sessionId: string) => Promise<void>;
   start: (deviceName: string) => Promise<void>;
@@ -280,6 +290,16 @@ interface PhoneStore {
   unlock: () => Promise<void>;
   /** Each session's view as last asked of Rust, by `readableKey`. */
   views: Record<string, View>;
+}
+
+/** A session's earlier output, as `earlier` holds it. */
+export interface EarlierOutput {
+  /** The raw output as base64; `""` when the computer had none. */
+  bytes: string | null;
+  cols: number | null;
+  error: string | null;
+  hostId: string;
+  sessionId: string;
 }
 
 /** A session's key in `readable`. */
@@ -387,10 +407,12 @@ export const usePhone = create<PhoneStore>((set, get) => ({
     // Closing the stream stops its entries too.
     return setView(hostId, sessionId, null);
   },
+  closeEarlier: () => set({ earlier: null }),
   // The session stays open while its screen goes off (reading again).
   hideScreen: (hostId, sessionId) =>
     changeView(hostId, sessionId, { screen: false }),
   deviceId: null,
+  earlier: null,
   entriesChanged: ({ hostId, sessionId, summary }) =>
     set((state) => {
       const key = readableKey(hostId, sessionId);
@@ -661,6 +683,30 @@ export const usePhone = create<PhoneStore>((set, get) => ({
     }
   },
   giveBack: (hostId, sessionId) => KriyonNative.giveBack(hostId, sessionId),
+  showEarlier: async (hostId, sessionId) => {
+    const asking: EarlierOutput = {
+      bytes: null,
+      cols: null,
+      error: null,
+      hostId,
+      sessionId,
+    };
+    set({ earlier: asking });
+    const came = await KriyonNative.earlierOutput(hostId, sessionId).then(
+      (json) => {
+        const { bytes, cols } = JSON.parse(json) as {
+          bytes: string;
+          cols: number;
+        };
+        return { ...asking, bytes, cols };
+      },
+      (error: unknown) => ({ ...asking, error: wordsOf(error) })
+    );
+    // Closed meanwhile, or asked again: this answer is no longer shown.
+    if (usePhone.getState().earlier === asking) {
+      set({ earlier: came });
+    }
+  },
   loadOlder: async (hostId, sessionId) => {
     // Marked first: the page may come before the ask returns.
     const key = readableKey(hostId, sessionId);

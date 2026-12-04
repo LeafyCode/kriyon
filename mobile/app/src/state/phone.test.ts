@@ -16,6 +16,7 @@ jest.mock("../../modules/kriyon-native/index.ts", () => ({
     look: jest.fn(() => ""),
     cancelPairing: jest.fn(),
     compose: jest.fn(),
+    earlierOutput: jest.fn(),
     finishPairing: jest.fn(),
     forget: jest.fn(),
     giveBack: jest.fn(),
@@ -440,6 +441,54 @@ test("a message goes to Claude as one compose, the computer typing it", async ()
   await usePhone.getState().sendMessage(MAC, "s1", "run the tests");
   expect(native.compose).toHaveBeenCalledWith(MAC, "s1", "run the tests");
   expect(native.input).not.toHaveBeenCalled();
+});
+
+test("earlier output is asked of Rust, says it is coming, then is kept to show", async () => {
+  let answer: (json: string) => void = () => undefined;
+  native.earlierOutput.mockReturnValue(
+    new Promise((resolve) => {
+      answer = resolve;
+    })
+  );
+  const asked = usePhone.getState().showEarlier(MAC, "s1");
+  expect(native.earlierOutput).toHaveBeenCalledWith(MAC, "s1");
+  expect(usePhone.getState().earlier).toEqual({
+    bytes: null,
+    cols: null,
+    error: null,
+    hostId: MAC,
+    sessionId: "s1",
+  });
+  answer('{"cols":120,"bytes":"b2sNCg=="}');
+  await asked;
+  expect(usePhone.getState().earlier).toMatchObject({
+    bytes: "b2sNCg==",
+    cols: 120,
+    error: null,
+  });
+  usePhone.getState().closeEarlier();
+  expect(usePhone.getState().earlier).toBeNull();
+});
+
+test("earlier output that didn't come says why; one come after closing is dropped", async () => {
+  native.earlierOutput.mockRejectedValue(
+    new Error("That computer didn't send its earlier output.")
+  );
+  await usePhone.getState().showEarlier(MAC, "s1");
+  expect(usePhone.getState().earlier?.error).toBe(
+    "That computer didn't send its earlier output."
+  );
+  let answer: (json: string) => void = () => undefined;
+  native.earlierOutput.mockReturnValue(
+    new Promise((resolve) => {
+      answer = resolve;
+    })
+  );
+  const asked = usePhone.getState().showEarlier(MAC, "s1");
+  usePhone.getState().closeEarlier();
+  answer('{"cols":80,"bytes":""}');
+  await asked;
+  expect(usePhone.getState().earlier).toBeNull();
 });
 
 test("giving back control tells Rust", async () => {

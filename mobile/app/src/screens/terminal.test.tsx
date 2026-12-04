@@ -41,6 +41,7 @@ jest.mock("../../modules/kriyon-native/index.ts", () => ({
       return { remove: jest.fn() };
     }),
     compose: jest.fn(() => Promise.resolve()),
+    earlierOutput: jest.fn(() => Promise.resolve('{"cols":80,"bytes":""}')),
     giveBack: jest.fn(() => Promise.resolve()),
     input: jest.fn(() => Promise.resolve()),
     resize: jest.fn(() => Promise.resolve()),
@@ -448,4 +449,57 @@ test("a Viewer never sizes the computer's session", async () => {
   await pageReady();
   await pageSize(80, 40);
   expect(native.resize).not.toHaveBeenCalled();
+});
+
+test("earlier output opens over the terminal, drawn at the session's width once its page is ready", async () => {
+  usePhone.setState({ states: { [MAC]: state({}, "host") } });
+  native.earlierOutput.mockResolvedValue('{"cols":120,"bytes":"b2sNCg=="}');
+  await render(<TerminalView hostId={MAC} sessionId="s1" />);
+  await fireEvent.press(screen.getByRole("button", { name: "Earlier output" }));
+  expect(native.earlierOutput).toHaveBeenCalledWith(MAC, "s1");
+  expect(
+    screen.getByRole("header", { name: "Earlier output" })
+  ).toBeOnTheScreen();
+  // The panel's own page, the last one drawn, says it is ready.
+  await pageReady();
+  expect(
+    injected.some((code) =>
+      code.includes('window.kriyon.history(120,"b2sNCg==")')
+    )
+  ).toBe(true);
+  await fireEvent.press(screen.getByRole("button", { name: "Close" }));
+  expect(screen.queryByRole("header", { name: "Earlier output" })).toBeNull();
+});
+
+test("the earlier output's page never sets the session's size", async () => {
+  usePhone.setState({ states: { [MAC]: state({}, "you") } });
+  native.earlierOutput.mockResolvedValue('{"cols":120,"bytes":"b2sNCg=="}');
+  await render(<TerminalView hostId={MAC} sessionId="s1" />);
+  await fireEvent.press(screen.getByRole("button", { name: "Earlier output" }));
+  await act(() =>
+    pageProps.onMessage({
+      nativeEvent: { data: '{"type":"size","cols":40,"rows":200}' },
+    })
+  );
+  expect(native.resize).not.toHaveBeenCalledWith(MAC, "s1", 40, 200);
+});
+
+test("no earlier output, or none that came, says so", async () => {
+  usePhone.setState({ states: { [MAC]: state({}, "host") } });
+  native.earlierOutput.mockResolvedValue('{"cols":80,"bytes":""}');
+  await render(<TerminalView hostId={MAC} sessionId="s1" />);
+  await fireEvent.press(screen.getByRole("button", { name: "Earlier output" }));
+  expect(
+    await screen.findByText(
+      "Nothing earlier: the computer kept no output before this screen."
+    )
+  ).toBeOnTheScreen();
+  await fireEvent.press(screen.getByRole("button", { name: "Close" }));
+  native.earlierOutput.mockRejectedValue(
+    new Error("That computer didn't send its earlier output.")
+  );
+  await fireEvent.press(screen.getByRole("button", { name: "Earlier output" }));
+  expect(
+    await screen.findByText("That computer didn't send its earlier output.")
+  ).toBeOnTheScreen();
 });

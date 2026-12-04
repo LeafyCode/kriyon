@@ -234,6 +234,35 @@ async fn watching(world: &World, phone: &Phone, screen: &[u8]) {
     phone.until_screen(screen).await;
 }
 
+/// "Show earlier output": the phone asks, the host asks the session's
+/// daemon, and the phone gets what scrolled past, at the session's width.
+#[test]
+fn a_phone_gets_a_sessions_earlier_output() {
+    use kriyon_core::daemon::DaemonEvent;
+    run(async {
+        let world = world().await;
+        let _beats = Beats::start(&world);
+        let phone = Arc::new(Phone::connect(&world, 3, Role::Viewer).await);
+        watching(&world, &phone, b"now").await;
+        let asking = Arc::clone(&phone);
+        let earlier =
+            tokio::spawn(async move { asking.rt.earlier_output(&asking.host, "s").await });
+        wait_until("the daemon asked", || !world.history_asks.lock().is_empty()).await;
+        let id = world.history_asks.lock()[0];
+        let _ = world.serve.on_event(
+            "s",
+            DaemonEvent::History {
+                id,
+                bytes: b"earlier\r\n",
+            },
+        );
+        let _ = world.serve.on_event("s", DaemonEvent::HistoryEnd { id });
+        let earlier = earlier.await.expect("joined").expect("answered");
+        assert_eq!(earlier.cols, 80);
+        assert_eq!(earlier.bytes, b"earlier\r\n");
+    });
+}
+
 #[test]
 fn a_link_cut_mid_stream_reconnects_and_redraws_without_replaying_input() {
     run(async {

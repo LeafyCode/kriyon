@@ -30,7 +30,7 @@ pub use super::{loopback, on_loopback, run, wait_until, RecordingEvents};
 use kriyon_core::daemon::DaemonEvent;
 
 use crate::host_runtime::{
-    EntriesBuilt, FolderListing, LiveSession, RemoteStart, Serve, ServeHost,
+    DaemonAsk, EntriesBuilt, FolderListing, LiveSession, RemoteStart, Serve, ServeHost,
 };
 use kriyon_remote::authorize::ProjectFolder;
 use kriyon_remote::message::EntriesUnavailable;
@@ -374,6 +374,8 @@ pub struct World {
     pub fake: Arc<FakeHost>,
     pub serve: Serve,
     pub asks: Arc<Mutex<Vec<RequesterId>>>,
+    /// The [Output history] the session's daemon was asked for, by id.
+    pub history_asks: Arc<Mutex<Vec<RequesterId>>>,
     /// Pairing connections, as the host accepts them.
     pub pairing: tokio::sync::Mutex<tokio::sync::mpsc::UnboundedReceiver<crate::host::PairLink>>,
 }
@@ -427,8 +429,17 @@ fn world_with(host: Arc<Host>, fake: Arc<FakeHost>) -> World {
     let serve = Serve::new(Arc::clone(&fake) as Arc<dyn ServeHost>);
     *fake.serve.lock() = Some(serve.clone());
     let asks = Arc::new(Mutex::new(Vec::new()));
+    let history_asks = Arc::new(Mutex::new(Vec::new()));
     let asked = Arc::clone(&asks);
-    serve.attach("s", move |id| asked.lock().push(id), || (80, 24));
+    let history_asked = Arc::clone(&history_asks);
+    serve.attach(
+        "s",
+        move |ask| match ask {
+            DaemonAsk::Snapshot(id) => asked.lock().push(id),
+            DaemonAsk::History(id) => history_asked.lock().push(id),
+        },
+        || (80, 24),
+    );
     let _ = serve.on_event("s", DaemonEvent::Hello { run: 1 });
     let accepting = Arc::clone(&host);
     let serving = serve.clone();
@@ -451,6 +462,7 @@ fn world_with(host: Arc<Host>, fake: Arc<FakeHost>) -> World {
         fake,
         serve,
         asks,
+        history_asks,
         pairing: tokio::sync::Mutex::new(pairing),
     }
 }

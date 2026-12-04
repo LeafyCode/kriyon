@@ -8,15 +8,8 @@
  * the computer's columns, shrunk to fit the phone's width unless the
  * person turns that off (then it scrolls sideways).
  */
-import {
-  type ComponentType,
-  type RefAttributes,
-  useEffect,
-  useRef,
-  useState,
-} from "react";
+import { useEffect, useRef, useState } from "react";
 import { Pressable, Text, TextInput, View } from "react-native";
-import { WebView, type WebViewProps } from "react-native-webview";
 import type { Typing } from "../../../../src/remote/hostSummary.ts";
 import {
   linkLine,
@@ -25,32 +18,15 @@ import {
 } from "../../../../src/remote/remoteScreen.ts";
 import { terminalTheme } from "../../../../src/theme/terminalTheme.ts";
 import { KriyonNative } from "../../modules/kriyon-native/index.ts";
-import { IconButton, KEY_TEXT_MAX, useLook } from "../kit.tsx";
+import { Button, IconButton, KEY_TEXT_MAX, useLook } from "../kit.tsx";
 import { KEYS, typedLine } from "../state/keys.ts";
 import { toBase64, usePhone } from "../state/phone.ts";
 import { wordsOf } from "../state/words.ts";
-import { TERMINAL_PAGE } from "../terminal/page.generated.ts";
+import { PAGE_SOURCE, Page, type PageHandle } from "../terminal/Page.tsx";
 import { readPageMessage } from "../terminal/protocol.ts";
 import { fonts, useDesktopTheme } from "../theme.ts";
 import { Answers } from "./Answers.tsx";
-
-/** What the page's web view lets the app do. */
-interface PageHandle {
-  injectJavaScript: (script: string) => void;
-  reload: () => void;
-}
-
-/**
- * The web view, with its ref typed. react-native-webview 14 declares it a
- * function component without one, but it takes a ref, which is how
- * injectJavaScript is reached.
- */
-const Page = WebView as unknown as ComponentType<
-  WebViewProps & RefAttributes<PageHandle>
->;
-
-/** One source for every render, so the page is never loaded again by it. */
-const PAGE_SOURCE = { html: TERMINAL_PAGE };
+import { EarlierOutput } from "./EarlierOutput.tsx";
 
 /**
  * Scripts kept for a page still loading. Past this many, they are dropped
@@ -173,6 +149,8 @@ export function TerminalView({
     return () => {
       frames.remove();
       hideScreen(hostId, sessionId).catch(() => undefined);
+      // Its earlier output goes with it: kept only while shown.
+      usePhone.getState().closeEarlier();
     };
   }, [hostId, sessionId]);
 
@@ -281,6 +259,15 @@ export function TerminalView({
             ? roleLine(controller, session?.typing ?? null)
             : linkLine(host?.link ?? "connecting")}
         </Text>
+        {connected ? (
+          <Button
+            kind="ghost"
+            label="Earlier output"
+            onPress={() => {
+              usePhone.getState().showEarlier(hostId, sessionId);
+            }}
+          />
+        ) : null}
       </View>
       <View
         style={{
@@ -445,6 +432,7 @@ export function TerminalView({
           </View>
         </>
       ) : null}
+      <EarlierOutput hostId={hostId} sessionId={sessionId} />
     </View>
   );
 }

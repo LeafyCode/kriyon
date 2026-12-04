@@ -37,7 +37,9 @@ use kriyon_remote::message::{
 use kriyon_remote::writer::SessionGate;
 use kriyon_remote_link::host::{Host, PairedDevices};
 use kriyon_remote_link::host_runtime::{CodeOutcome, HostSetup, RemoteRuntime};
-use kriyon_remote_link::host_runtime::{EntriesBuilt, LiveSession, RemoteStart, Serve, ServeHost};
+use kriyon_remote_link::host_runtime::{
+    DaemonAsk, EntriesBuilt, LiveSession, RemoteStart, Serve, ServeHost,
+};
 use kriyon_remote_link::LinkConfig;
 use parking_lot::Mutex;
 
@@ -550,6 +552,40 @@ fn main() {
     tauri::async_runtime::block_on(run(invite_file));
 }
 
+/// What the session's daemon is asked, answered at once: a snapshot from
+/// the kept lines, or made-up earlier output for "Show earlier output".
+fn answer_ask(app: &DevApp, answer: &Serve, ask: DaemonAsk) {
+    match ask {
+        DaemonAsk::Snapshot(requester) => {
+            // A device's screen is wanted: none while it only reads entries.
+            println!("dev host: a screen asked for ({requester})");
+            let screen = app.snapshot();
+            let _ = answer.on_event(
+                SESSION,
+                DaemonEvent::Snapshot {
+                    id: requester,
+                    bytes: &screen,
+                },
+            );
+            let _ = answer.on_event(SESSION, DaemonEvent::SnapshotEnd { id: requester });
+        }
+        DaemonAsk::History(id) => {
+            println!("dev host: the earlier output asked for ({id})");
+            let earlier: Vec<u8> = (1..=400)
+                .flat_map(|n| format!("earlier line {n}\r\n").into_bytes())
+                .collect();
+            let _ = answer.on_event(
+                SESSION,
+                DaemonEvent::History {
+                    id,
+                    bytes: &earlier,
+                },
+            );
+            let _ = answer.on_event(SESSION, DaemonEvent::HistoryEnd { id });
+        }
+    }
+}
+
 async fn run(invite_file: Option<String>) {
     let mut gate = SessionGate::new(1, SIZE);
     gate.set_run(1);
@@ -569,24 +605,13 @@ async fn run(invite_file: Option<String>) {
     });
     let serve = Serve::new(Arc::clone(&app) as Arc<dyn ServeHost>);
     *app.serve.lock() = Some(serve.clone());
-    // A snapshot asked for is answered at once, from the kept lines.
+    // A snapshot asked for is answered at once, from the kept lines; so is
+    // the earlier output, made up, for "Show earlier output".
     let snapshots = Arc::clone(&app);
     let answer = serve.clone();
     serve.attach(
         SESSION,
-        move |requester| {
-            // A device's screen is wanted: none while it only reads entries.
-            println!("dev host: a screen asked for ({requester})");
-            let screen = snapshots.snapshot();
-            let _ = answer.on_event(
-                SESSION,
-                DaemonEvent::Snapshot {
-                    id: requester,
-                    bytes: &screen,
-                },
-            );
-            let _ = answer.on_event(SESSION, DaemonEvent::SnapshotEnd { id: requester });
-        },
+        move |ask| answer_ask(&snapshots, &answer, ask),
         || SIZE,
     );
     let _ = serve.on_event(SESSION, DaemonEvent::Hello { run: 1 });

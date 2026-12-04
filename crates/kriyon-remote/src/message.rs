@@ -315,6 +315,10 @@ pub enum FromDevice {
         below: u64,
         cursor: String,
     },
+    /// Session stream (host minor 2): the session's [Output history], the
+    /// raw output that scrolled past ("Show earlier output", spec §6).
+    /// Answered `History` parts, named by the device's `request` number.
+    RequestHistory { request: u32 },
 }
 
 /// The kind of a [`FromDevice`] message; its number is the message's tag on
@@ -339,10 +343,11 @@ pub enum FromDeviceKind {
     ListFolders = 15,
     AddProject = 16,
     OlderEntries = 17,
+    RequestHistory = 18,
 }
 
 impl FromDeviceKind {
-    const ALL: [Self; 18] = [
+    const ALL: [Self; 19] = [
         Self::Hello,
         Self::Open,
         Self::Resync,
@@ -361,6 +366,7 @@ impl FromDeviceKind {
         Self::ListFolders,
         Self::AddProject,
         Self::OlderEntries,
+        Self::RequestHistory,
     ];
 
     /// The kind with wire tag `tag`, if this side knows it.
@@ -395,6 +401,7 @@ impl FromDevice {
             Self::ListFolders { .. } => FromDeviceKind::ListFolders,
             Self::AddProject { .. } => FromDeviceKind::AddProject,
             Self::OlderEntries { .. } => FromDeviceKind::OlderEntries,
+            Self::RequestHistory { .. } => FromDeviceKind::RequestHistory,
         }
     }
 }
@@ -561,6 +568,17 @@ pub enum ToDevice {
         cursor: String,
         more: bool,
         restart: bool,
+    },
+    /// Session stream: part `index` of `count` of the answer to
+    /// `RequestHistory` `request`. The parts' `bytes` joined in order are
+    /// one zstd frame of the [Output history]'s raw output; `cols` is the
+    /// session's width now, to draw it at. `count` 0: none could be had.
+    History {
+        request: u32,
+        cols: u16,
+        index: u32,
+        count: u32,
+        bytes: Vec<u8>,
     },
 }
 
@@ -853,7 +871,7 @@ mod tests {
         }
     }
 
-    fn device_samples() -> [(FromDevice, u8); 18] {
+    fn device_samples() -> [(FromDevice, u8); 19] {
         let s = || "s".to_string();
         [
             (
@@ -951,6 +969,7 @@ mod tests {
                 },
                 17,
             ),
+            (FromDevice::RequestHistory { request: 1 }, 18),
         ]
     }
 
@@ -963,12 +982,12 @@ mod tests {
             <FromDevice as Wire>::KNOWN_TAGS as usize,
             FromDeviceKind::ALL.len()
         );
-        let newest = ToDevice::OlderEntries {
+        let newest = ToDevice::History {
             request: 1,
-            entries: vec![],
-            cursor: String::new(),
-            more: false,
-            restart: false,
+            cols: 80,
+            index: 0,
+            count: 0,
+            bytes: vec![],
         };
         assert_eq!(<ToDevice as Wire>::KNOWN_TAGS, u32::from(tag(&newest)) + 1);
     }

@@ -29,6 +29,7 @@ use kriyon_remote::compress::Packer;
 use kriyon_remote::control::{Change, Control};
 use kriyon_remote::entries::{EntryBook, EntryReader};
 use kriyon_remote::fanout::{pack_snapshot, Pop, RequesterId, SessionFanout, SnapshotToPack};
+use kriyon_remote::history::MAX_HISTORY;
 use kriyon_remote::link_policy::CloseCode;
 use kriyon_remote::message::{
     EndpointId, EntriesUnavailable, FromDevice, PlanUsage, ProjectInfo, RefuseReason, Role,
@@ -254,7 +255,7 @@ pub struct EventNote {
 /// its size now, and the writer task of every device stream on it.
 struct Served {
     fanout: Mutex<SessionFanout>,
-    ask: Box<dyn Fn(RequesterId) + Send + Sync>,
+    ask: Box<dyn Fn(DaemonAsk) + Send + Sync>,
     size: Box<dyn Fn() -> (u16, u16) + Send + Sync>,
     wakers: Mutex<HashMap<EndpointId, Arc<Notify>>>,
     /// The session closed: its device streams finish.
@@ -273,7 +274,38 @@ struct Served {
     parked: Mutex<HashMap<EndpointId, (EntryReader, bool)>>,
     /// The session's entries thread is running ([`reading`]).
     reading: std::sync::atomic::AtomicBool,
+    /// The [Output history] asked of the daemon and not yet answered, and
+    /// the devices waiting for it (spec §6).
+    history: Mutex<Option<HistoryAsk>>,
+    /// The id the next history ask goes with.
+    next_history: std::sync::atomic::AtomicU32,
 }
+
+/// What a session's daemon is asked for, for its devices.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DaemonAsk {
+    /// A [Screen snapshot] for requester `id`.
+    Snapshot(RequesterId),
+    /// The [Output history], for `id`.
+    History(RequesterId),
+}
+
+/// An [Output history] on its way from the daemon.
+struct HistoryAsk {
+    id: RequesterId,
+    asked: Instant,
+    /// Each device waiting, with the number it asked with.
+    waiters: Vec<(EndpointId, u32)>,
+    bytes: Vec<u8>,
+}
+
+/// How long a history ask is waited for before another is made: a daemon
+/// built before histories never answers (ADR-0060).
+const HISTORY_WAIT: Duration = Duration::from_secs(10);
+
+/// How long a part of a history waits for the device's queue to empty
+/// before the rest is dropped (the device asks again).
+const HISTORY_PART_WAIT: Duration = Duration::from_secs(30);
 
 impl Served {
     /// Bring every reader up to the book: through each device's session
@@ -343,6 +375,68 @@ impl Served {
         drop(readers);
         self.ask_all(asks);
         self.wake(&[device]);
+    }
+
+    /// `device` asks for the [Output history] with `request`: it waits for
+    /// the one asked of the daemon already, or a new ask is made (one asked
+    /// too long ago is given up on, its waiters kept for the new one).
+    fn request_history(&self, device: EndpointId, request: u32) {
+        let ask = {
+            let mut history = self.history.lock();
+            match history.as_mut() {
+                Some(asked) if asked.asked.elapsed() < HISTORY_WAIT => {
+                    asked.waiters.push((device, request));
+                    None
+                }
+                _ => {
+                    let id = self.next_history.fetch_add(1, Ordering::Relaxed);
+                    let mut waiters = history.take().map_or_else(Vec::new, |gone| gone.waiters);
+                    waiters.push((device, request));
+                    *history = Some(HistoryAsk {
+                        id,
+                        asked: Instant::now(),
+                        waiters,
+                        bytes: Vec::new(),
+                    });
+                    Some(id)
+                }
+            }
+        };
+        if let Some(id) = ask {
+            (self.ask)(DaemonAsk::History(id));
+        }
+    }
+
+    /// Part of the history the daemon sends for `id`: the newest
+    /// [`MAX_HISTORY`] kept.
+    fn history_part(&self, id: RequesterId, bytes: &[u8]) {
+        if let Some(asked) = self.history.lock().as_mut().filter(|asked| asked.id == id) {
+            asked.bytes.extend_from_slice(bytes);
+            let extra = asked.bytes.len().saturating_sub(MAX_HISTORY);
+            if extra > 0 {
+                asked.bytes.drain(..extra);
+            }
+        }
+    }
+
+    /// The daemon's history for `id` is all in: packed and sent to every
+    /// device waiting, on a thread of its own, never the daemon's reader.
+    fn history_end(self: &Arc<Self>, id: RequesterId) {
+        let done = {
+            let mut history = self.history.lock();
+            if history.as_ref().is_some_and(|asked| asked.id == id) {
+                history.take()
+            } else {
+                None
+            }
+        };
+        let Some(done) = done else {
+            return;
+        };
+        let weak = Arc::downgrade(self);
+        let _ = std::thread::Builder::new()
+            .name("kriyon-remote-history".into())
+            .spawn(move || send_history(&weak, done));
     }
 
     /// Tell every reader there are no entries, and forget them: each asks
@@ -422,6 +516,50 @@ fn reading(served: &std::sync::Weak<Served>, host: &Arc<dyn ServeHost>, id: &str
     }
 }
 
+/// Pack the history `done` once and send it to each device waiting, one
+/// part at a time: each waits for that device's queue to empty, so a big
+/// history never overflows it and screen updates keep flowing between.
+fn send_history(served: &std::sync::Weak<Served>, done: HistoryAsk) {
+    let packed = kriyon_remote::history::pack_history(&done.bytes);
+    let Some(cols) = served.upgrade().map(|served| (served.size)().0) else {
+        return;
+    };
+    for (device, request) in done.waiters {
+        let parts = kriyon_remote::history::history_parts(request, cols, packed.as_deref());
+        for part in parts {
+            let Ok(frame) = encode(&part) else {
+                break;
+            };
+            let deadline = Instant::now() + HISTORY_PART_WAIT;
+            let sent = loop {
+                let Some(served) = served.upgrade() else {
+                    return;
+                };
+                let mut fanout = served.fanout.lock();
+                if !fanout.is_open(&device) {
+                    break false;
+                }
+                if fanout.idle(&device) {
+                    let asked = fanout.send(&device, frame.clone()).err().flatten();
+                    drop(fanout);
+                    served.ask_all(asked.into_iter().collect());
+                    served.wake(&[device]);
+                    break true;
+                }
+                drop(fanout);
+                drop(served);
+                if Instant::now() >= deadline {
+                    break false;
+                }
+                std::thread::sleep(Duration::from_millis(20));
+            };
+            if !sent {
+                break;
+            }
+        }
+    }
+}
+
 /// What building a session's [Readable view] entries came to.
 #[derive(Debug)]
 pub enum EntriesBuilt {
@@ -459,7 +597,7 @@ fn packing(served: &std::sync::Weak<Served>, snapshots: std::sync::mpsc::Receive
 impl Served {
     fn ask_all(&self, asks: Vec<RequesterId>) {
         for id in asks {
-            (self.ask)(id);
+            (self.ask)(DaemonAsk::Snapshot(id));
         }
     }
 
@@ -615,7 +753,7 @@ impl Serve {
     pub fn attach(
         &self,
         id: &str,
-        ask: impl Fn(RequesterId) + Send + Sync + 'static,
+        ask: impl Fn(DaemonAsk) + Send + Sync + 'static,
         size: impl Fn() -> (u16, u16) + Send + Sync + 'static,
     ) {
         let mut sessions = self.0.sessions.lock();
@@ -637,6 +775,8 @@ impl Serve {
             book: Mutex::default(),
             parked: Mutex::default(),
             reading: std::sync::atomic::AtomicBool::new(false),
+            history: Mutex::new(None),
+            next_history: std::sync::atomic::AtomicU32::new(1),
         });
         // A few waiting at most: one that finds it full is dropped, and its
         // device asks again (its screen re-asks on a timer).
@@ -798,9 +938,15 @@ impl Serve {
                     );
                     asks
                 }
-                DaemonEvent::Busy(_)
-                | DaemonEvent::History { .. }
-                | DaemonEvent::HistoryEnd { .. } => Vec::new(),
+                DaemonEvent::History { id, bytes } => {
+                    served.history_part(id, bytes);
+                    Vec::new()
+                }
+                DaemonEvent::HistoryEnd { id } => {
+                    served.history_end(id);
+                    Vec::new()
+                }
+                DaemonEvent::Busy(_) => Vec::new(),
             }
         };
         served.ask_all(asks);
@@ -1467,7 +1613,7 @@ impl Serve {
         // An older daemon can't make a snapshot for one device: nothing to
         // show it but a refusal.
         match ask {
-            Some(ask) => (served.ask)(ask),
+            Some(ask) => (served.ask)(DaemonAsk::Snapshot(ask)),
             None if screen => {
                 self.close_session(&served, &id, &device, &wake);
                 let _ = writer
@@ -1652,6 +1798,7 @@ impl Serve {
                 below,
                 cursor,
             } => served.send_older(device, *request, *below, cursor),
+            FromDevice::RequestHistory { request } => served.request_history(device, *request),
             FromDevice::StopEntries => {
                 // Its entries thread ends once nobody reads; its reader is
                 // kept for when it reads again on this stream.
@@ -1663,7 +1810,7 @@ impl Serve {
             FromDevice::Resync => {
                 let ask = served.fanout.lock().resync(&device, Instant::now());
                 if let Some(ask) = ask {
-                    (served.ask)(ask);
+                    (served.ask)(DaemonAsk::Snapshot(ask));
                 }
             }
             FromDevice::Screen { on } => {
@@ -1671,7 +1818,7 @@ impl Serve {
                 // snapshot: nothing to answer now.
                 let ask = served.fanout.lock().set_screen(&device, *on);
                 if let Some(ask) = ask {
-                    (served.ask)(ask);
+                    (served.ask)(DaemonAsk::Snapshot(ask));
                 }
                 // Turned off, it is told the run: sent now.
                 served.wake(&[device]);
@@ -1826,7 +1973,7 @@ async fn write_session(
                     return;
                 }
             }
-            Pop::Ask(ask) => (served.ask)(ask),
+            Pop::Ask(ask) => (served.ask)(DaemonAsk::Snapshot(ask)),
             Pop::Wait(at) => {
                 tokio::select! {
                     () = wake.notified() => {}
@@ -2327,6 +2474,103 @@ mod tests {
                 return message;
             }
         }
+    }
+
+    /// The next `History` part on a session stream, past screen frames.
+    async fn next_history(sr: &mut MessageReader<ToDevice>) -> ToDevice {
+        loop {
+            let message = next(sr).await;
+            if matches!(message, ToDevice::History { .. }) {
+                return message;
+            }
+        }
+    }
+
+    /// The history ids the session's daemon was asked for, once there are
+    /// `n`.
+    async fn history_asked(world: &World, n: usize) -> Vec<RequesterId> {
+        for _ in 0..200 {
+            let asked = world.history_asks.lock().clone();
+            if asked.len() >= n {
+                return asked;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        panic!("the daemon was never asked for its history");
+    }
+
+    #[test]
+    fn a_device_asking_for_earlier_output_gets_the_daemons_history() {
+        run(async {
+            let world = world().await;
+            let (_phone, link, _cw, _cr) = device(&world, 3, Role::Viewer).await;
+            let (mut sw, mut sr) = open(&link).await;
+            let id = asked(&world).await;
+            answer(&world, id, b"x");
+            sw.send(&FromDevice::RequestHistory { request: 9 })
+                .await
+                .expect("asked");
+            let history = history_asked(&world, 1).await[0];
+            let _ = world.serve.on_event(
+                "s",
+                DaemonEvent::History {
+                    id: history,
+                    bytes: b"$ cargo test\r\n",
+                },
+            );
+            let _ = world.serve.on_event(
+                "s",
+                DaemonEvent::History {
+                    id: history,
+                    bytes: b"ok\r\n",
+                },
+            );
+            let _ = world
+                .serve
+                .on_event("s", DaemonEvent::HistoryEnd { id: history });
+            let mut parts = kriyon_remote::history::HistoryParts::new(9);
+            let earlier = parts
+                .add(&next_history(&mut sr).await)
+                .expect("joins")
+                .expect("one part");
+            assert_eq!(earlier.cols, 80, "the session's width now");
+            assert_eq!(earlier.bytes, b"$ cargo test\r\nok\r\n");
+        });
+    }
+
+    #[test]
+    fn devices_asking_while_the_daemon_answers_share_its_one_answer() {
+        run(async {
+            let world = world().await;
+            let (_a, link_a, _cwa, _cra) = device(&world, 3, Role::Viewer).await;
+            let (_b, link_b, _cwb, _crb) = device(&world, 4, Role::Viewer).await;
+            let (mut swa, mut sra) = open(&link_a).await;
+            let (mut swb, mut srb) = open(&link_b).await;
+            swa.send(&FromDevice::RequestHistory { request: 1 })
+                .await
+                .expect("asked");
+            let history = history_asked(&world, 1).await[0];
+            swb.send(&FromDevice::RequestHistory { request: 2 })
+                .await
+                .expect("asked");
+            tokio::time::sleep(Duration::from_millis(200)).await;
+            assert_eq!(world.history_asks.lock().len(), 1, "asked once");
+            let _ = world.serve.on_event(
+                "s",
+                DaemonEvent::History {
+                    id: history,
+                    bytes: b"out",
+                },
+            );
+            let _ = world
+                .serve
+                .on_event("s", DaemonEvent::HistoryEnd { id: history });
+            for (request, sr) in [(1, &mut sra), (2, &mut srb)] {
+                let mut parts = kriyon_remote::history::HistoryParts::new(request);
+                let earlier = parts.add(&next_history(sr).await).expect("joins");
+                assert_eq!(earlier.expect("one part").bytes, b"out");
+            }
+        });
     }
 
     #[test]

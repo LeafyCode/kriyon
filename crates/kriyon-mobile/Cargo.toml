@@ -23,6 +23,8 @@ required-features = ["bindgen"]
 bindgen = ["uniffi/cli"]
 
 [dependencies]
+# The earlier output's bytes in the JSON the app reads; already in the tree.
+base64 = "0.22"
 iroh = { version = "1.4.1", default-features = false, features = ["tls-ring"] }
 kriyon-remote = { path = "../kriyon-remote" }
 kriyon-remote-link = { path = "../kriyon-remote-link" }

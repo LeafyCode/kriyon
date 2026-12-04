@@ -10,6 +10,7 @@ pub mod control;
 pub mod device_view;
 pub mod entries;
 pub mod fanout;
+pub mod history;
 pub mod link_policy;
 pub mod message;
 pub mod nested;

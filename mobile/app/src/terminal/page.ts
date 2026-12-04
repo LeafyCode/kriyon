@@ -5,7 +5,8 @@
  * HTML string by scripts/terminal-page.mjs; never imported by the app.
  *
  * The app talks to it through `window.kriyon` (frames as base64, the
- * theme's terminal colours, fit to width or not); it answers through React Native's message channel (a note to show,
+ * theme's terminal colours, fit to width or not; or, in its own page, a
+ * session's earlier output); it answers through React Native's message channel (a note to show,
  * ready, the phone's own size). It never takes typing: the app's own field
  * and keys do.
  */
@@ -34,6 +35,10 @@ declare global {
        *  the phone (down to 6 px), or stays at 12 px and scrolls sideways. */
       fit: (on: boolean) => void;
       frame: (base64: string) => void;
+      /** Show a session's earlier output instead of its screen: raw bytes
+       *  as base64, drawn `cols` wide, every line laid out so the page
+       *  scrolls through them, newest at the bottom. */
+      history: (cols: number, base64: string) => void;
       /** The terminal colours of the phone's theme, as JSON (xterm's
        *  ITheme, with the screen's background). */
       theme: (palette: string) => void;
@@ -41,6 +46,9 @@ declare global {
     ReactNativeWebView?: { postMessage: (message: string) => void };
   }
 }
+
+/** The most lines of earlier output shown: the newest. */
+const HISTORY_LINES = 3000;
 
 function post(message: PageMessage): void {
   window.ReactNativeWebView?.postMessage(JSON.stringify(message));
@@ -148,6 +156,20 @@ window.kriyon = {
   fit: (on) => {
     fitting = on;
     refit();
+  },
+  history: (cols, base64) => {
+    term.options.scrollback = HISTORY_LINES;
+    term.reset();
+    term.resize(cols, term.rows);
+    term.write(fromBase64(base64), () => {
+      const lines = Math.min(term.buffer.active.length, HISTORY_LINES);
+      term.resize(cols, Math.max(lines, 1));
+      document.body.style.overflowY = "auto";
+      if (host) {
+        host.style.height = "auto";
+      }
+      window.scrollTo(0, document.body.scrollHeight);
+    });
   },
   theme: (palette) => {
     const colors = JSON.parse(palette) as ITheme;

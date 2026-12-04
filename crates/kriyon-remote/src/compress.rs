@@ -31,6 +31,8 @@ pub const MAX_SNAPSHOT: usize = 24 * 1024 * 1024;
 pub enum Kind {
     Update,
     Snapshot,
+    /// An [Output history]'s raw output (`crate::history`).
+    History,
 }
 
 impl Kind {
@@ -40,6 +42,7 @@ impl Kind {
         match self {
             Self::Update => MAX_UPDATE,
             Self::Snapshot => MAX_SNAPSHOT,
+            Self::History => crate::history::MAX_HISTORY,
         }
     }
 }

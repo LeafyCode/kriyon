@@ -294,6 +294,36 @@ never waits on a network write. A full session queue means [Skip ahead]
 - Readable view entries come on the same stream when the device asks:
   see "Readable view" below.
 
+### Earlier output
+
+What scrolled past a session's screen, as its daemon keeps it (the [Output
+history], ADR-0060: the newest 4 MiB of raw output). Asked for, never
+pushed, and shown apart from the live terminal ("Show earlier output").
+
+- device → host `RequestHistory { request }` (session stream, host minor 2
+  and later; `kriyon_remote::history::HISTORY_MINOR`). Viewers and
+  Controllers alike: a Viewer sees the screen anyway.
+- host → device `History { request, cols, index, count, bytes }`: part
+  `index` of `count`. The parts' `bytes`, joined in order, are one zstd
+  frame of the raw output (at most 5 MiB decompressed); `cols` is the
+  session's width now, to draw it at. `count` 0: there was none.
+- The host asks the session's daemon once (`RequestHistory { id }`, then
+  `History` frames closed by `HistoryEnd`) and gives that one answer to
+  every device that asked meanwhile. An ask not answered in 10 s is made
+  again: a daemon built before histories never answers.
+- It packs the history once, off the daemon's reader, and sends each
+  device its parts one at a time: a part waits until that device's session
+  queue is empty (up to 30 s, then the rest is dropped), so a big history
+  never overflows the queue and screen updates go on between parts.
+- The device waits up to 30 s for the whole answer; a newer ask takes the
+  place of one still waiting. A phone shows it in its own terminal page,
+  every line laid out to scroll through, newest at the bottom; that page
+  never sets the session's size. A host below minor 2 is not asked: the
+  device says the computer's Kriyon is too old.
+- The history may overlap the live screen (output still queued when it was
+  asked is in both), and it can't restore colours or modes set before its
+  start (ADR-0060).
+
 ### Readable view
 
 A [Remote device] can show a session as entries instead of the terminal: what
@@ -386,6 +416,7 @@ notice instead of transcript-only turns; so the host answers
 | One page of older entries | 50 entries, fewer to fit one message |
 | One `Entries` or `OlderEntries` message | 64 KiB; a bigger batch goes in several |
 | An `OlderEntries` cursor | 512 bytes; a longer one restarts |
+| Earlier output (`History`) | 5 MiB of raw output; parts of about 1 MiB compressed |
 | Batches sent | 2 a second per device and session |
 
 Texts are cut on a UTF-8 boundary.
@@ -510,7 +541,7 @@ the host without the payload.
 - Until the first release, the protocol stays at major 1 and messages may
   still change shape; from the first release on, only appends. Minor 1
   added streamed updates (§3); minor 2, older entries a page at a time
-  (§6). The host still accepts minor 0.
+  and earlier output (§6). The host still accepts minor 0.
 - An app below the host's minimum version gets `Refused { TooOld { min_minor } }`
   and the connection closes.
 

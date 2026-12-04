@@ -117,6 +117,16 @@ pub(crate) fn json(value: &impl serde::Serialize) -> String {
     serde_json::to_string(value).unwrap_or_default()
 }
 
+/// A session's earlier output as the app reads it: the width to draw it at
+/// and its raw bytes as base64, which the terminal page takes as is.
+fn earlier_json(earlier: &kriyon_remote::history::EarlierOutput) -> String {
+    use base64::Engine as _;
+    json(&serde_json::json!({
+        "cols": earlier.cols,
+        "bytes": base64::engine::general_purpose::STANDARD.encode(&earlier.bytes),
+    }))
+}
+
 /// One folder of a [Folder browsing] listing, as the app reads it.
 #[derive(serde::Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -1236,6 +1246,27 @@ impl MobileDevice {
             .await??)
     }
 
+    /// A session's earlier output ("Show earlier output"): what scrolled
+    /// past in its terminal, as JSON `{"cols", "bytes"}` (bytes as base64;
+    /// empty when the computer had none). Shown apart from the live terminal.
+    ///
+    /// # Errors
+    /// An id that isn't one, not connected, not open, a computer too old to
+    /// send it, or it didn't come (in words a person reads).
+    pub async fn earlier_output(
+        &self,
+        host_id: String,
+        session_id: String,
+    ) -> Result<String, MobileError> {
+        let host = parse_host_id(&host_id)?;
+        let device = Arc::clone(&self.shared.device);
+        let earlier = self
+            .shared
+            .on_runtime(async move { device.earlier_output(&host, &session_id).await })
+            .await??;
+        Ok(earlier_json(&earlier))
+    }
+
     /// The app came to the front, or the network changed: dial now.
     pub fn wake(&self) {
         self.shared.device.wake();
@@ -1561,6 +1592,15 @@ pub(crate) mod tests {
             loopback(),
         )
         .expect("starts")
+    }
+
+    #[test]
+    fn earlier_output_reads_as_its_width_and_its_bytes_in_base64() {
+        let earlier = kriyon_remote::history::EarlierOutput {
+            cols: 120,
+            bytes: b"ok\r\n".to_vec(),
+        };
+        assert_eq!(earlier_json(&earlier), r#"{"bytes":"b2sNCg==","cols":120}"#);
     }
 
     #[test]
