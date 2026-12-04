@@ -12,7 +12,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use kriyon_remote::message::hex;
-use kriyon_remote::push::{sign_wake, WakePlanner, WakeRequest};
+use kriyon_remote::push::{sign_wake, wake_outcome, WakeOutcome, WakePlanner, WakeRequest};
 use parking_lot::Mutex;
 use tauri::Manager as _;
 
@@ -202,8 +202,8 @@ async fn look(app: &tauri::AppHandle, sender: &Arc<PushSender>) {
         .planner
         .lock()
         .observe(needing, connected, &phones, now_secs());
-    // Each phone at once. An alert is a hint (spec §10): one that fails
-    // isn't retried.
+    // Each phone at once. One that fails on the way is tried again by the
+    // planner, a few times, while it still matters (spec §10).
     let mut sending = tokio::task::JoinSet::new();
     for token in tokens
         .into_iter()
@@ -211,20 +211,32 @@ async fn look(app: &tauri::AppHandle, sender: &Arc<PushSender>) {
     {
         let sender = Arc::clone(sender);
         sending.spawn(async move {
-            sender
+            let sent = sender
                 .wake(&host_secret, token.key_id, &token.sealed, now_secs())
-                .await
+                .await;
+            (token.device, sent)
         });
     }
-    while let Some(sent) = sending.join_next().await {
+    while let Some(joined) = sending.join_next().await {
+        // A task that panicked has no phone to report: that wake is lost.
+        let Ok((phone, sent)) = joined else {
+            continue;
+        };
+        let outcome = wake_outcome(sent.as_ref().ok().copied());
         // Said, so a key that's gone or a token gone bad shows up; only the
         // status, never the token. The phone gives a new token on its next
         // connect.
-        match sent {
-            Ok(Ok(202)) | Err(_) => {}
-            Ok(Ok(status)) => eprintln!("kriyon: the push sender refused a wake ({status})"),
-            Ok(Err(why)) => eprintln!("kriyon: no push sent: {why}"),
+        match (&sent, outcome) {
+            (_, WakeOutcome::Sent) => {}
+            (Ok(status), WakeOutcome::TryAgain) => {
+                eprintln!("kriyon: the push sender failed a wake ({status}); trying again soon");
+            }
+            (Ok(status), WakeOutcome::GiveUp) => {
+                eprintln!("kriyon: the push sender refused a wake ({status})");
+            }
+            (Err(why), _) => eprintln!("kriyon: no push sent: {why}; trying again soon"),
         }
+        rt.planner.lock().sent(phone, outcome, now_secs());
     }
 }
 

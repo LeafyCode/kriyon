@@ -583,10 +583,19 @@ under the host's home folder, then start a session there:
    the postcard bytes of `("kriyon push wake v1", sender_key_id, SHA-256(sealed), at, request_id)`.
 4. The sender checks the signature, the time (±5 minutes), the expiry and that
    `host_id` matches the signer, refuses a `request_id` it saw in the last
-   10 minutes (kept in memory only), applies in-memory limits per host and per
-   token hash (1 a minute, 30 a day) and a cap on the sealed size, opens the
-   token in memory, sends one visible alert "A session needs you" through APNs
-   or FCM, and forgets it.
+   10 minutes (kept in memory only), applies in-memory limits per token hash
+   (1 a minute, 30 a day) and per host (10 a minute, 300 a day: a host wakes
+   each of its phones at once) and a cap on the sealed size, opens the token
+   in memory, sends one visible alert "A session needs you" through APNs or
+   FCM, and forgets it. The alert lasts an hour (`apns-expiration`, FCM
+   `ttl`) and carries one collapse id (`kriyon-needs-you`), so a phone back
+   in reach gets one alert, never a stale pile. An alert that fails on the
+   way to Apple or Google gives its place against the limits back (its
+   request id stays used) and is answered 502.
+   **Trying again.** The host tries a wake again when the sender didn't
+   answer or answered 5xx other than 501: after 15, 30 and 60 s more, while
+   a session still needs you and no device is connected, then drops it. Any
+   other answer is final (`kriyon_remote::push::wake_outcome`).
 5. **Alerts off.** A phone whose person turns its alerts off sends each
    connected host `ForgetPushToken`, and the host deletes its sealed token;
    it gives no token again until they are on, when it sends `PushToken` to
@@ -601,7 +610,8 @@ under the host's home folder, then start a session there:
    independently of our code are in `crates/kriyon-push-seal/tests/push_vectors.json`.
 8. The sender could notice one phone's token arriving from several hosts. Not
    linking them is a policy promise; the crypto doesn't prevent it.
-9. Alerts are a hint. The app re-checks the host each time it opens.
+9. Alerts are a hint, tried again a few times but never guaranteed. The app
+   re-checks the host each time it opens.
 
 ## 11. Fault tests (CI)
 

@@ -14,11 +14,18 @@ pub const CLOCK_SKEW_SECS: u64 = 5 * 60;
 /// How long a request id is remembered, to refuse it again.
 pub const REPLAY_WINDOW_SECS: u64 = 10 * 60;
 
-/// Alerts a host, or a token, may cause a minute.
+/// Alerts one phone's token may get a minute.
 pub const PER_MINUTE: usize = 1;
 
-/// Alerts a host, or a token, may cause a day.
+/// Alerts one phone's token may get a day.
 pub const PER_DAY: usize = 30;
+
+/// Alerts a host may cause a minute: it wakes each of its phones at once,
+/// so a few, not one.
+pub const HOST_PER_MINUTE: usize = 10;
+
+/// Alerts a host may cause a day: a day's worth for each of a few phones.
+pub const HOST_PER_DAY: usize = HOST_PER_MINUTE * PER_DAY;
 
 /// How long a retired key still opens tokens sealed to it: the longest a
 /// token lasts. Phones reseal to the new key on their next connect.
@@ -250,8 +257,13 @@ impl Gate {
         let full = memory.seen_ids.len() >= caps.remembered;
         if full
             || memory.recent.len() >= caps.alerts_per_minute
-            || over_limit(memory.by_host.get(&host_id), now)
-            || over_limit(memory.by_token.get(&token_hash), now)
+            || over_limit(
+                memory.by_host.get(&host_id),
+                now,
+                HOST_PER_MINUTE,
+                HOST_PER_DAY,
+            )
+            || over_limit(memory.by_token.get(&token_hash), now, PER_MINUTE, PER_DAY)
         {
             return Err(Refusal::TooMany);
         }
@@ -269,6 +281,27 @@ impl Gate {
             .push_back(now);
         memory.recent.push_back(now);
         Ok(())
+    }
+
+    /// Give back the place an alert to `token` for `request` took against
+    /// the limits, when sending it failed on the way: the host will try
+    /// again, and a try that never reached the phone mustn't count. Its
+    /// request id stays used.
+    pub fn give_back(&self, request: &WakeRequest, token: &str) {
+        let Ok(host_id) = array::<32>(&request.host_id) else {
+            return;
+        };
+        let token_hash: [u8; 32] = Sha256::digest(token.as_bytes()).into();
+        let mut memory = self.memory();
+        // The latest send of each: all are counted alike, so which one goes
+        // doesn't matter.
+        if let Some(sends) = memory.by_host.get_mut(&host_id) {
+            sends.pop_back();
+        }
+        if let Some(sends) = memory.by_token.get_mut(&token_hash) {
+            sends.pop_back();
+        }
+        memory.recent.pop_back();
     }
 
     /// How many request ids, hosts and tokens it remembers: for tests that
@@ -351,7 +384,7 @@ fn make_room(sends: &mut HashMap<[u8; 32], VecDeque<u64>>, key: &[u8; 32], cap: 
 }
 
 /// Whether one more send at `now` would pass a limit.
-fn over_limit(sends: Option<&VecDeque<u64>>, now: u64) -> bool {
+fn over_limit(sends: Option<&VecDeque<u64>>, now: u64, per_minute: usize, per_day: usize) -> bool {
     let Some(sends) = sends else {
         return false;
     };
@@ -359,7 +392,7 @@ fn over_limit(sends: Option<&VecDeque<u64>>, now: u64) -> bool {
         .iter()
         .filter(|&&at| now.saturating_sub(at) < MINUTE)
         .count();
-    last_minute >= PER_MINUTE || sends.len() >= PER_DAY
+    last_minute >= per_minute || sends.len() >= per_day
 }
 
 fn hex(text: &str) -> Option<Vec<u8>> {
@@ -505,7 +538,53 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn a_host_gets_one_alert_a_minute_and_thirty_a_day() {
+    fn each_phone_of_one_host_gets_its_alert_at_once() {
+        let gate = Gate::new(KEY_ID, SECRET);
+        let other_phone = "cd34".repeat(16);
+        let a = sealed_for(TOK, host_id(&HOST_SECRET), NOW + DAY);
+        let b = sealed_for(&other_phone, host_id(&HOST_SECRET), NOW + DAY);
+        assert!(gate.check(&wake(&HOST_SECRET, &a, NOW, 1), NOW).is_ok());
+        assert!(
+            gate.check(&wake(&HOST_SECRET, &b, NOW, 2), NOW).is_ok(),
+            "the host wakes every phone at once"
+        );
+    }
+
+    #[test]
+    fn a_host_is_held_to_a_few_phones_a_minute() {
+        let gate = Gate::new(KEY_ID, SECRET);
+        for n in 0..=HOST_PER_MINUTE {
+            let phone = format!("{n:064x}");
+            let sealed = sealed_for(&phone, host_id(&HOST_SECRET), NOW + DAY);
+            let id = u8::try_from(n).expect("small");
+            let checked = gate.check(&wake(&HOST_SECRET, &sealed, NOW, id), NOW);
+            if n < HOST_PER_MINUTE {
+                assert!(checked.is_ok(), "phone {n}");
+            } else {
+                assert_eq!(checked, Err(Refusal::TooMany));
+            }
+        }
+    }
+
+    #[test]
+    fn an_alert_that_failed_on_the_way_gives_its_place_back() {
+        let gate = Gate::new(KEY_ID, SECRET);
+        let first = good(1);
+        let alert = gate.check(&first, NOW).expect("an alert");
+        gate.give_back(&first, &alert.token);
+        assert!(
+            gate.check(&good(2), NOW + 15).is_ok(),
+            "the host's try again, inside the same minute"
+        );
+        assert_eq!(
+            gate.check(&good(1), NOW + 20),
+            Err(Refusal::Replayed),
+            "its request id stays used"
+        );
+    }
+
+    #[test]
+    fn a_phone_gets_one_alert_a_minute_and_thirty_a_day() {
         let gate = Gate::new(KEY_ID, SECRET);
         let sealed = sealed_for(TOK, host_id(&HOST_SECRET), NOW + 2 * DAY);
         let mut at = NOW;

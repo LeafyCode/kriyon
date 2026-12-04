@@ -16,6 +16,17 @@ use crate::jwt::{Es256Key, Rs256Key};
 /// The alert's text, the same for everyone.
 pub const ALERT_TEXT: &str = "A session needs you";
 
+/// How long Apple or Google keeps trying to deliver an alert to a phone
+/// that is off or out of reach: after an hour "A session needs you" is
+/// stale, and the app checks the computer when it opens anyway.
+pub const ALERT_LASTS_SECS: u64 = 60 * 60;
+
+/// The one group every alert belongs to: a newer alert replaces one still
+/// waiting for the phone (and the one shown, on iPhone), so a phone back in
+/// reach gets one alert, not a pile. One group, as Android allows an app
+/// only four at a time.
+pub const COLLAPSE_ID: &str = "kriyon-needs-you";
+
 /// A provider token is made again after this long (APNs: between 20 and
 /// 60 minutes).
 const APNS_TOKEN_EVERY_SECS: u64 = 40 * 60;
@@ -90,9 +101,10 @@ pub struct Request {
     pub body: serde_json::Value,
 }
 
-/// The APNs request for `token` with provider token `bearer`.
+/// The APNs request for `token` with provider token `bearer`, sent at `now`
+/// (Unix seconds).
 #[must_use]
-pub fn apns_request(config: &ApnsConfig, bearer: &str, token: &str) -> Request {
+pub fn apns_request(config: &ApnsConfig, bearer: &str, token: &str, now: u64) -> Request {
     Request {
         url: format!("{}/3/device/{token}", config.endpoint.trim_end_matches('/')),
         headers: vec![
@@ -100,6 +112,11 @@ pub fn apns_request(config: &ApnsConfig, bearer: &str, token: &str) -> Request {
             ("apns-topic", config.topic.clone()),
             ("apns-push-type", "alert".into()),
             ("apns-priority", "10".into()),
+            (
+                "apns-expiration",
+                now.saturating_add(ALERT_LASTS_SECS).to_string(),
+            ),
+            ("apns-collapse-id", COLLAPSE_ID.into()),
         ],
         body: serde_json::json!({ "aps": { "alert": ALERT_TEXT, "sound": "default" } }),
     }
@@ -118,7 +135,14 @@ pub fn fcm_request(config: &FcmConfig, bearer: &str, token: &str) -> Request {
             "message": {
                 "token": token,
                 "notification": { "body": ALERT_TEXT },
-                "android": { "priority": "high" },
+                "android": {
+                    "priority": "high",
+                    "ttl": format!("{ALERT_LASTS_SECS}s"),
+                    "collapse_key": COLLAPSE_ID,
+                    // Replaces one already shown, as the collapse id does
+                    // on iPhone.
+                    "notification": { "tag": COLLAPSE_ID },
+                },
             }
         }),
     }
@@ -263,7 +287,12 @@ impl Deliver for PushServices {
         let request = match alert.platform {
             Platform::Apns => {
                 let (config, key) = self.apns.as_ref().ok_or(DeliverError::NotConfigured)?;
-                apns_request(config, &self.apns_bearer(config, key)?, &alert.token)
+                apns_request(
+                    config,
+                    &self.apns_bearer(config, key)?,
+                    &alert.token,
+                    (self.now)(),
+                )
             }
             Platform::Fcm => {
                 let (config, key) = self.fcm.as_ref().ok_or(DeliverError::NotConfigured)?;
@@ -291,7 +320,7 @@ mod tests {
 
     #[test]
     fn the_apns_request_is_a_plain_visible_alert_for_the_app() {
-        let request = apns_request(&apns(), "jwt", "abcd");
+        let request = apns_request(&apns(), "jwt", "abcd", 1_800_000_000);
         assert_eq!(request.url, "https://api.push.apple.com/3/device/abcd");
         assert!(request
             .headers
@@ -306,6 +335,33 @@ mod tests {
             request.body,
             serde_json::json!({ "aps": { "alert": "A session needs you", "sound": "default" } })
         );
+    }
+
+    #[test]
+    fn an_apns_alert_lasts_an_hour_and_replaces_one_still_waiting() {
+        let request = apns_request(&apns(), "jwt", "abcd", 1_800_000_000);
+        assert!(request
+            .headers
+            .contains(&("apns-expiration", "1800003600".into())));
+        assert!(request
+            .headers
+            .contains(&("apns-collapse-id", COLLAPSE_ID.into())));
+        assert!(COLLAPSE_ID.len() <= 64, "Apple's limit");
+    }
+
+    #[test]
+    fn an_fcm_alert_lasts_an_hour_and_replaces_one_still_waiting() {
+        let config = FcmConfig {
+            project_id: "proj".into(),
+            client_email: "a@b".into(),
+            private_key_pem: String::new(),
+            token_uri: "https://oauth2.googleapis.com/token".into(),
+        };
+        let android = &fcm_request(&config, "access", "tok").body["message"]["android"];
+        assert_eq!(android["ttl"], "3600s");
+        assert_eq!(android["collapse_key"], COLLAPSE_ID);
+        assert_eq!(android["priority"], "high");
+        assert_eq!(android["notification"]["tag"], COLLAPSE_ID);
     }
 
     #[test]

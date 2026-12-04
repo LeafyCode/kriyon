@@ -207,16 +207,53 @@ pub struct SenderKey {
 /// still looks connected until its link times out, so a session that comes
 /// to need you then wakes the phone once the link is gone, if it still
 /// needs you.
+///
+/// A wake that failed on the way ([`WakeOutcome::TryAgain`]) is tried again
+/// after each wait in [`RETRY_WAITS_SECS`], while something still needs you
+/// and no device is connected; then it is dropped.
 #[derive(Debug, Default)]
 pub struct WakePlanner {
     needing: std::collections::HashSet<String>,
     primed: bool,
     last_wake: std::collections::HashMap<[u8; 32], u64>,
+    /// Phones whose last wake failed: how many times in a row.
+    failures: std::collections::HashMap<[u8; 32], usize>,
+    /// When each of those phones is tried again (Unix seconds).
+    retry_at: std::collections::HashMap<[u8; 32], u64>,
 }
 
 /// The least time between two wake-ups of one phone, in seconds (the push
 /// sender holds each phone to the same).
 pub const WAKE_EVERY_SECS: u64 = 60;
+
+/// The waits before each new try of a wake that failed, in seconds: three
+/// more tries, all within two minutes of the first.
+pub const RETRY_WAITS_SECS: [u64; 3] = [15, 30, 60];
+
+/// What became of one wake-up.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WakeOutcome {
+    /// The push sender handed the alert on.
+    Sent,
+    /// It failed on the way (no answer, or the sender or the push service
+    /// failing): worth another try.
+    TryAgain,
+    /// Refused for a reason another try doesn't change.
+    GiveUp,
+}
+
+/// What the push sender's answer means: its HTTP status, or `None` when it
+/// didn't answer.
+#[must_use]
+pub fn wake_outcome(status: Option<u16>) -> WakeOutcome {
+    match status {
+        Some(202) => WakeOutcome::Sent,
+        None => WakeOutcome::TryAgain,
+        // Not 501: that sender can't reach this phone's push service at all.
+        Some(status) if status >= 500 && status != 501 => WakeOutcome::TryAgain,
+        Some(_) => WakeOutcome::GiveUp,
+    }
+}
 
 impl WakePlanner {
     /// The sessions needing you now (`needing`), whether any device is
@@ -236,29 +273,65 @@ impl WakePlanner {
         }
         if device_connected {
             // Kept for later, not marked seen; but what stopped needing you
-            // is forgotten, so it can't wake anyone afterwards.
+            // is forgotten, so it can't wake anyone afterwards. The person
+            // sees it on the connected device: no tries again.
             self.needing.retain(|id| needing.contains(id));
+            self.drop_tries();
             return Vec::new();
         }
         let newly = needing.difference(&self.needing).next().is_some();
         self.needing = needing;
-        if !newly {
-            return Vec::new();
+        if self.needing.is_empty() {
+            self.drop_tries();
         }
-        let due: Vec<[u8; 32]> = phones
-            .iter()
-            .copied()
-            .filter(|phone| {
-                self.last_wake
-                    .get(phone)
+        // A phone no longer paired is never tried again.
+        self.failures.retain(|phone, _| phones.contains(phone));
+        self.retry_at.retain(|phone, _| phones.contains(phone));
+        let mut due = Vec::new();
+        for &phone in phones {
+            let fresh = newly
+                && self
+                    .last_wake
+                    .get(&phone)
                     // A clock that went back counts as due, not as held.
-                    .is_none_or(|&at| now < at || now - at >= WAKE_EVERY_SECS)
-            })
-            .collect();
-        for phone in &due {
-            self.last_wake.insert(*phone, now);
+                    .is_none_or(|&at| now < at || now - at >= WAKE_EVERY_SECS);
+            if fresh {
+                // A new reason to wake: its own tries.
+                self.last_wake.insert(phone, now);
+                self.failures.remove(&phone);
+                self.retry_at.remove(&phone);
+                due.push(phone);
+            } else if self.retry_at.get(&phone).is_some_and(|&at| {
+                // Again, a clock that went back counts as due.
+                now >= at || at - now > RETRY_WAITS_SECS[RETRY_WAITS_SECS.len() - 1]
+            }) {
+                self.retry_at.remove(&phone);
+                due.push(phone);
+            }
         }
         due
+    }
+
+    /// What became of the wake of `phone` sent at `now`.
+    pub fn sent(&mut self, phone: [u8; 32], outcome: WakeOutcome, now: u64) {
+        if outcome != WakeOutcome::TryAgain {
+            self.failures.remove(&phone);
+            self.retry_at.remove(&phone);
+            return;
+        }
+        let failed = self.failures.get(&phone).copied().unwrap_or(0);
+        if let Some(wait) = RETRY_WAITS_SECS.get(failed) {
+            self.failures.insert(phone, failed + 1);
+            self.retry_at.insert(phone, now.saturating_add(*wait));
+        } else {
+            self.failures.remove(&phone);
+            self.retry_at.remove(&phone);
+        }
+    }
+
+    fn drop_tries(&mut self) {
+        self.failures.clear();
+        self.retry_at.clear();
     }
 
     /// Start watching afresh: remote access went off.
@@ -272,7 +345,7 @@ mod tests {
     use super::*;
 
     mod planner {
-        use super::super::WakePlanner;
+        use super::super::{WakeOutcome, WakePlanner, RETRY_WAITS_SECS};
 
         const A: [u8; 32] = [1; 32];
         const B: [u8; 32] = [2; 32];
@@ -339,6 +412,105 @@ mod tests {
             assert_eq!(planner.observe(ids(&["s", "t"]), false, &[A], 130), NOBODY);
             let _ = planner.observe(ids(&[]), false, &[A], 140);
             assert_eq!(planner.observe(ids(&["s"]), false, &[A], 160), vec![A]);
+        }
+
+        /// Woken once for "s" at 100, with phones A and B.
+        fn woken_at_100() -> WakePlanner {
+            let mut planner = WakePlanner::default();
+            let _ = planner.observe(ids(&[]), false, &[A, B], 0);
+            assert_eq!(
+                planner.observe(ids(&["s"]), false, &[A, B], 100),
+                vec![A, B]
+            );
+            planner
+        }
+
+        #[test]
+        fn a_wake_that_failed_is_tried_again_after_a_wait() {
+            let mut planner = woken_at_100();
+            planner.sent(A, WakeOutcome::TryAgain, 100);
+            planner.sent(B, WakeOutcome::Sent, 100);
+            assert_eq!(planner.observe(ids(&["s"]), false, &[A, B], 110), NOBODY);
+            assert_eq!(
+                planner.observe(ids(&["s"]), false, &[A, B], 115),
+                vec![A],
+                "only the phone whose wake failed, once its wait is over"
+            );
+            planner.sent(A, WakeOutcome::Sent, 115);
+            assert_eq!(planner.observe(ids(&["s"]), false, &[A, B], 300), NOBODY);
+        }
+
+        #[test]
+        fn a_failing_wake_is_tried_three_more_times_then_dropped() {
+            let mut planner = woken_at_100();
+            planner.sent(B, WakeOutcome::Sent, 100);
+            let mut now = 100;
+            planner.sent(A, WakeOutcome::TryAgain, now);
+            for wait in RETRY_WAITS_SECS {
+                now += wait;
+                assert_eq!(planner.observe(ids(&["s"]), false, &[A, B], now), vec![A]);
+                planner.sent(A, WakeOutcome::TryAgain, now);
+            }
+            assert!(now - 100 <= 120, "every try is within two minutes");
+            assert_eq!(
+                planner.observe(ids(&["s"]), false, &[A, B], now + 600),
+                NOBODY
+            );
+        }
+
+        #[test]
+        fn a_wake_refused_for_good_is_not_tried_again() {
+            let mut planner = woken_at_100();
+            planner.sent(A, WakeOutcome::GiveUp, 100);
+            planner.sent(B, WakeOutcome::Sent, 100);
+            assert_eq!(planner.observe(ids(&["s"]), false, &[A, B], 200), NOBODY);
+        }
+
+        #[test]
+        fn no_try_again_once_nothing_needs_you() {
+            let mut planner = woken_at_100();
+            planner.sent(A, WakeOutcome::TryAgain, 100);
+            assert_eq!(planner.observe(ids(&[]), false, &[A, B], 120), NOBODY);
+            assert_eq!(
+                planner.observe(ids(&[]), false, &[A, B], 200),
+                NOBODY,
+                "and it doesn't come back later"
+            );
+        }
+
+        #[test]
+        fn no_try_again_while_a_device_is_connected() {
+            let mut planner = woken_at_100();
+            planner.sent(A, WakeOutcome::TryAgain, 100);
+            assert_eq!(planner.observe(ids(&["s"]), true, &[A, B], 120), NOBODY);
+            assert_eq!(
+                planner.observe(ids(&["s"]), false, &[A, B], 200),
+                NOBODY,
+                "the person saw it on the device that was connected"
+            );
+        }
+
+        #[test]
+        fn no_try_again_for_a_phone_that_is_no_longer_paired() {
+            let mut planner = woken_at_100();
+            planner.sent(A, WakeOutcome::TryAgain, 100);
+            assert_eq!(planner.observe(ids(&["s"]), false, &[B], 120), NOBODY);
+            assert_eq!(planner.observe(ids(&["s"]), false, &[A, B], 200), NOBODY);
+        }
+
+        #[test]
+        fn what_the_senders_answer_means() {
+            use super::super::wake_outcome;
+            assert_eq!(wake_outcome(Some(202)), WakeOutcome::Sent);
+            // No answer, or the sender or Apple or Google failing: worth a
+            // second try.
+            assert_eq!(wake_outcome(None), WakeOutcome::TryAgain);
+            assert_eq!(wake_outcome(Some(502)), WakeOutcome::TryAgain);
+            assert_eq!(wake_outcome(Some(503)), WakeOutcome::TryAgain);
+            // Refused for a reason a second try doesn't change.
+            for status in [400, 401, 404, 410, 422, 429, 501] {
+                assert_eq!(wake_outcome(Some(status)), WakeOutcome::GiveUp, "{status}");
+            }
         }
 
         #[test]

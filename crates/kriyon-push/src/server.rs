@@ -259,7 +259,15 @@ async fn wake<D: Deliver>(app: &App<D>, request: Request<Incoming>) -> Response<
         }
     };
     let platform = alert.platform;
-    match app.deliver.deliver(alert).await {
+    // Kept only to give its place back if it fails on the way; dropped
+    // with the request, never logged.
+    let token = alert.token.clone();
+    let delivered = app.deliver.deliver(alert).await;
+    if matches!(delivered, Err(DeliverError::Failed(_))) {
+        app.gate.give_back(&wake, &token);
+    }
+    drop(token);
+    match delivered {
         Ok(()) => {
             app.log(LogEvent::Sent { platform });
             json(StatusCode::ACCEPTED, &serde_json::json!({ "sent": true }))
@@ -324,9 +332,14 @@ mod tests {
             alert: Alert,
         ) -> impl std::future::Future<Output = Result<(), DeliverError>> + Send {
             let gone = alert.token == GONE;
-            self.sent.lock().expect("lock").push(alert);
+            let mut sent = self.sent.lock().expect("lock");
+            // The first alert to FLAKY fails on the way; later ones go.
+            let flaky = alert.token == FLAKY && !sent.iter().any(|before| before.token == FLAKY);
+            sent.push(alert);
             std::future::ready(if gone {
                 Err(DeliverError::Gone)
+            } else if flaky {
+                Err(DeliverError::Failed(503))
             } else {
                 Ok(())
             })
@@ -340,6 +353,8 @@ mod tests {
     /// APNs device tokens (hex): one the push service dropped.
     const PHONE: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
     const GONE: &str = "dead0000dead0000dead0000dead0000dead0000dead0000dead0000dead0000";
+    /// One whose first alert fails on the way to it.
+    const FLAKY: &str = "f1a4f1a4f1a4f1a4f1a4f1a4f1a4f1a4f1a4f1a4f1a4f1a4f1a4f1a4f1a4f1a4";
 
     struct Running {
         url: String,
@@ -540,6 +555,23 @@ mod tests {
             .expect("answered");
         assert_eq!(missing.status().as_u16(), 404);
         assert!(running.fake.sent.lock().expect("lock").is_empty());
+    }
+
+    #[tokio::test]
+    async fn an_alert_that_failed_on_the_way_can_be_tried_again_at_once() {
+        let running = running().await;
+        let sealed = sealed_for(FLAKY, host_id(&HOST_SECRET), NOW + 3600);
+        let first = serde_json::to_string(&wake(&HOST_SECRET, &sealed, NOW, 3)).expect("json");
+        assert_eq!(
+            post(&running, &first).await,
+            (502, serde_json::json!({ "error": "push_failed" }))
+        );
+        let again = serde_json::to_string(&wake(&HOST_SECRET, &sealed, NOW, 4)).expect("json");
+        assert_eq!(
+            post(&running, &again).await.0,
+            202,
+            "the failed one didn't use up this phone's minute"
+        );
     }
 
     #[tokio::test]
