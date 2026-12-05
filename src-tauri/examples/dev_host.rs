@@ -16,7 +16,10 @@
 //! session's question up or answers it. The session prints a line every two
 //! seconds; what the phone types is echoed into it. Its readable view is a
 //! short made-up conversation that grows from when it is opened, ending on a
-//! question.
+//! question. With `KRIYON_DEV_HOST_BIG=1` the session is a long one, for the
+//! speed probe (`kriyon-remote-link`'s `speed_probe` example): 500 earlier
+//! entries to page back through, and 4 MB of earlier output, as much as a
+//! real session's daemon keeps.
 
 use std::collections::HashMap;
 use std::io::BufRead as _;
@@ -135,17 +138,60 @@ first try always fails. I'll wait for the token, then send.";
 /// The made-up conversation at `beat` (one every two seconds): the reply
 /// grows in place, a step runs then finishes, a report, then a question
 /// answered only in the terminal, where it stays.
+/// Whether the session is a long one (`KRIYON_DEV_HOST_BIG=1`).
+fn big() -> bool {
+    static BIG: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *BIG.get_or_init(|| std::env::var("KRIYON_DEV_HOST_BIG").is_ok_and(|v| v == "1"))
+}
+
+/// A long session's earlier turns, before the made-up conversation.
+fn earlier_turns() -> Vec<Keyed> {
+    (0..500)
+        .map(|n| Keyed {
+            key: format!("early-{n}"),
+            kind: if n % 2 == 0 {
+                EntryKind::You {
+                    text: format!("Earlier ask {n}: look at the next failing test and fix it."),
+                }
+            } else {
+                EntryKind::Claude {
+                    text: format!(
+                        "Earlier answer {n}: the test failed because the fixture was out of \
+                         date. I updated it, ran the suite again and it passes now."
+                    ),
+                    done: true,
+                }
+            },
+        })
+        .collect()
+}
+
+/// The session's earlier output: a few hundred lines, or with [`big`]
+/// about 4 MB of them, as much as a real session's daemon keeps.
+fn earlier_output() -> Vec<u8> {
+    let lines = if big() { 52_000 } else { 400 };
+    (1..=lines)
+        .flat_map(|n| {
+            format!(
+                "\x1b[2mearlier\x1b[0m line {n}: compiling module {n} of the build, all fine\r\n"
+            )
+            .into_bytes()
+        })
+        .collect()
+}
+
 fn conversation(beat: u64, asking: bool) -> Vec<Keyed> {
     let keyed = |key: &str, kind: EntryKind| Keyed {
         key: key.into(),
         kind,
     };
-    let mut entries = vec![keyed(
+    let mut entries = if big() { earlier_turns() } else { Vec::new() };
+    entries.push(keyed(
         "you",
         EntryKind::You {
             text: "Fix the login bug on the sign-in page".into(),
         },
-    )];
+    ));
     let words: Vec<&str> = REPLY.split(' ').collect();
     let shown = usize::try_from(beat * 4)
         .unwrap_or(usize::MAX)
@@ -571,9 +617,7 @@ fn answer_ask(app: &DevApp, answer: &Serve, ask: DaemonAsk) {
         }
         DaemonAsk::History(id) => {
             println!("dev host: the earlier output asked for ({id})");
-            let earlier: Vec<u8> = (1..=400)
-                .flat_map(|n| format!("earlier line {n}\r\n").into_bytes())
-                .collect();
+            let earlier = earlier_output();
             let _ = answer.on_event(
                 SESSION,
                 DaemonEvent::History {

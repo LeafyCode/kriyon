@@ -440,6 +440,40 @@ fn a_phone_pages_back_through_a_long_session_to_its_start() {
 }
 
 #[test]
+fn a_phone_reading_a_session_again_gets_its_entries_at_once() {
+    // Measured with the speed probe: a phone that closed the readable view
+    // and opened it again waited ~480 ms, for the host's entries tick.
+    use kriyon_remote::device_view::EntriesEvent;
+    run(async {
+        let world = world().await;
+        let _beats = Beats::start(&world);
+        *world.fake.entries.lock() = Ok(vec![note("k0", "E0")]);
+        let phone = Phone::connect(&world, 3, Role::Viewer).await;
+        let came: Arc<Mutex<Option<Instant>>> = Arc::default();
+        let read = |came: &Arc<Mutex<Option<Instant>>>| -> kriyon_remote_link::device_runtime::EntriesSink {
+            let into = Arc::clone(came);
+            Arc::new(move |event| {
+                if matches!(event, EntriesEvent::Entries(..)) {
+                    into.lock().get_or_insert_with(Instant::now);
+                }
+            })
+        };
+        phone.view("s", false, Some(read(&came))).await;
+        wait_until("the first entries", || came.lock().is_some()).await;
+        phone.close("s").await;
+        *came.lock() = None;
+        let asked_at = Instant::now();
+        phone.view("s", false, Some(read(&came))).await;
+        wait_until("the entries again", || came.lock().is_some()).await;
+        let took = came.lock().expect("came") - asked_at;
+        assert!(
+            took < Duration::from_millis(150),
+            "the entries took {took:?}"
+        );
+    });
+}
+
+#[test]
 fn a_session_gone_says_so_in_the_readable_view_with_the_screen_off() {
     use kriyon_remote::device_view::EntriesEvent;
     run(async {

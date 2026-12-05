@@ -1791,7 +1791,12 @@ impl Serve {
                     .unwrap_or_default();
                 readers.insert(device, reader);
                 drop(readers);
-                self.start_reading(served, id);
+                if !self.start_reading(served, id) {
+                    // Its thread runs, its book up to date as of its last
+                    // tick: this reader gets the book now, not at the next
+                    // tick (the others have it all, so get nothing).
+                    served.send_entries();
+                }
             }
             FromDevice::OlderEntries {
                 request,
@@ -1828,10 +1833,11 @@ impl Serve {
         true
     }
 
-    /// Start session `id`'s entries thread, unless it runs.
-    fn start_reading(&self, served: &Arc<Served>, id: &str) {
+    /// Start session `id`'s entries thread, unless it runs: whether this
+    /// started it (it then builds and sends the entries at once).
+    fn start_reading(&self, served: &Arc<Served>, id: &str) -> bool {
         if served.reading.swap(true, Ordering::Relaxed) {
-            return;
+            return false;
         }
         let weak = Arc::downgrade(served);
         let host = Arc::clone(&self.0.host);
@@ -1842,6 +1848,7 @@ impl Serve {
         if started.is_err() {
             served.reading.store(false, Ordering::Relaxed);
         }
+        true
     }
 
     /// Close `device`'s stream of session `id`, the one woken by `wake`: a
@@ -2570,6 +2577,31 @@ mod tests {
                 let earlier = parts.add(&next_history(sr).await).expect("joins");
                 assert_eq!(earlier.expect("one part").bytes, b"out");
             }
+        });
+    }
+
+    #[test]
+    fn a_device_joining_a_session_already_read_gets_its_entries_at_once() {
+        // Measured with the speed probe: a reader joining while the entries
+        // thread slept waited for its tick, ~480 ms on loopback.
+        run(async {
+            let world = world().await;
+            *world.fake.entries.lock() = Ok(vec![note("k0", "E0")]);
+            let (_one, first, _cw1, _cr1) = device(&world, 3, Role::Viewer).await;
+            let (mut sw1, mut sr1) = open_with(&first, false).await;
+            sw1.send(&FromDevice::RequestEntries { since: 0 })
+                .await
+                .expect("asked");
+            next_entries(&mut sr1).await;
+            let (_two, second, _cw2, _cr2) = device(&world, 4, Role::Viewer).await;
+            let (mut sw2, mut sr2) = open_with(&second, false).await;
+            let asked_at = Instant::now();
+            sw2.send(&FromDevice::RequestEntries { since: 0 })
+                .await
+                .expect("asked");
+            next_entries(&mut sr2).await;
+            let took = asked_at.elapsed();
+            assert!(took < ENTRIES_EVERY / 4, "first entries took {took:?}");
         });
     }
 
