@@ -689,6 +689,30 @@ of `StartSession`; an oversize length prefix; a zstd bomb; an unknown message;
 a device removed while connected; a leaked pairing QR used first. Each must
 end in the behaviour above, with no lost session and no replayed input.
 
+## 12. Speed targets
+
+What a person waits for, measured with `kriyon-remote-link`'s `speed_probe`
+example (the phone's own link code, from a cold start each round) against
+`dev_host` with `KRIYON_DEV_HOST_BIG=1` (500 earlier entries, 4 MB of earlier
+output that packs to about 1.1 MB, as real output does). Release builds, 20
+rounds, 5 Dec 2026; typical (median) and slowest.
+
+| Step | One Mac | Mac host, PC over Wi-Fi | PC host, Mac over Wi-Fi | Target |
+|---|---|---|---|---|
+| Connected | 7 / 8 ms | 45 / 152 ms | 81 / 216 ms | under 1 s; 3 s through the relay |
+| Session list | with Welcome | with Welcome | with Welcome | with Welcome |
+| First readable page | 0.5 / 0.6 ms | 14 / 24 ms | 21 / 97 ms | under 300 ms |
+| One older page | 0.2 / 0.3 ms | 6 / 45 ms | 10 / 50 ms | under 300 ms |
+| First screen | 0.1 / 0.2 ms | 7 / 48 ms | 10 / 81 ms | under 300 ms |
+| Earlier output (4 MB) | 13 / 13 ms | 140 / 304 ms | 305 / 446 ms | under 2 s on Wi-Fi |
+
+A target is for the slowest round on Wi-Fi; through the relay or a phone's
+network it may take longer. Not measured yet: through our relay, over
+Tailscale, an alert's arrival (Apple's and Google's push services) and the
+phone's own screens drawing; these need the relay set up for the probe, or
+a real phone. The first measurement found the first readable page waiting
+up to 500 ms when the session was already read; fixed (§6).
+
 ## Open
 
 None open now.
