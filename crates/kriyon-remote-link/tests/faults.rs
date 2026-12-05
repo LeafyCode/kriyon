@@ -797,19 +797,31 @@ fn a_device_that_never_reads_its_control_stream_is_closed_too_slow() {
         let (_stuck, stuck_link, _stuck_writer, _stuck_reader) =
             device(&world, 3, Role::Viewer).await;
         let (_ok, _ok_link, _ok_writer, mut ok_reader) = device(&world, 4, Role::Viewer).await;
-        // The other device keeps reading.
+        // The other device keeps reading: the last heartbeat and the last
+        // change it heard.
         let heard = Arc::new(std::sync::atomic::AtomicU64::new(0));
+        let changed = Arc::new(std::sync::atomic::AtomicU64::new(0));
         let hearing = Arc::clone(&heard);
+        let seeing = Arc::clone(&changed);
         tokio::spawn(async move {
             while let Ok(Some(Decoded::Message(message))) = ok_reader.next().await {
-                if let ToDevice::Heartbeat { at, .. } = message {
-                    hearing.store(at, Ordering::Relaxed);
+                match message {
+                    ToDevice::Heartbeat { at, .. } => hearing.store(at, Ordering::Relaxed),
+                    ToDevice::SessionStatus { session } => {
+                        if let Ok(at) = session.title.trim().parse() {
+                            seeing.store(at, Ordering::Relaxed);
+                        }
+                    }
+                    _ => {}
                 }
             }
         });
 
         // Session changes pile up behind the stuck device until its queue
-        // is full: a few KiB each, as a long title makes them.
+        // is full: a few KiB each, as a long title makes them. Each batch
+        // waits for the reading device to hear the last: faster, and a
+        // pause of a few ms in its reader (seen on Windows) overflows its
+        // queue too, which is right, but not what this tests.
         let deadline = Instant::now() + PATIENCE;
         let mut at = 0;
         let code = loop {
@@ -822,6 +834,9 @@ fn a_device_that_never_reads_its_control_stream_is_closed_too_slow() {
                 tokio::time::timeout(Duration::from_millis(1), stuck_link.closed()).await
             {
                 break code;
+            }
+            while changed.load(Ordering::Relaxed) != at && Instant::now() < deadline {
+                tokio::time::sleep(Duration::from_millis(1)).await;
             }
             assert!(
                 Instant::now() < deadline,
