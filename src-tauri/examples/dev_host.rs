@@ -167,17 +167,69 @@ fn earlier_turns() -> Vec<Keyed> {
 }
 
 /// The session's earlier output: a few hundred lines, or with [`big`]
-/// about 4 MB of them, as much as a real session's daemon keeps.
+/// about 4 MB of them, as much as a real session's daemon keeps. Words,
+/// paths, numbers and colours vary from line to line, so it packs about as
+/// well as real terminal output does, not as well as one line repeated.
 fn earlier_output() -> Vec<u8> {
-    let lines = if big() { 52_000 } else { 400 };
-    (1..=lines)
-        .flat_map(|n| {
-            format!(
-                "\x1b[2mearlier\x1b[0m line {n}: compiling module {n} of the build, all fine\r\n"
-            )
-            .into_bytes()
-        })
-        .collect()
+    const WORDS: [&str; 24] = [
+        "compiling",
+        "checking",
+        "test",
+        "passed",
+        "failed",
+        "warning",
+        "src",
+        "lib",
+        "module",
+        "build",
+        "finished",
+        "running",
+        "error",
+        "ok",
+        "fn",
+        "struct",
+        "impl",
+        "crate",
+        "release",
+        "debug",
+        "target",
+        "cargo",
+        "linking",
+        "done",
+    ];
+    const COLOURS: [&str; 4] = ["\x1b[32m", "\x1b[33m", "\x1b[31m", "\x1b[2m"];
+    let size = if big() { 4 << 20 } else { 16 << 10 };
+    let mut seed: u64 = 0x9e37_79b9_7f4a_7c15;
+    let mut next = move || {
+        seed = seed
+            .wrapping_mul(6_364_136_223_846_793_005)
+            .wrapping_add(1_442_695_040_888_963_407);
+        seed >> 33
+    };
+    let mut out = Vec::with_capacity(size + 256);
+    let mut line = 0_u64;
+    while out.len() < size {
+        line += 1;
+        let colour = COLOURS[usize::try_from(next() % 4).unwrap_or(0)];
+        out.extend_from_slice(format!("{colour}{line:>6}\x1b[0m ").as_bytes());
+        for _ in 0..(4 + next() % 9) {
+            let word = WORDS[usize::try_from(next() % 24).unwrap_or(0)];
+            out.extend_from_slice(format!("{word} ").as_bytes());
+            if next() % 5 == 0 {
+                out.extend_from_slice(
+                    format!(
+                        "src/m{}/f{}.rs:{} ",
+                        next() % 90,
+                        next() % 400,
+                        next() % 3000
+                    )
+                    .as_bytes(),
+                );
+            }
+        }
+        out.extend_from_slice(format!("({} ms)\r\n", next() % 10_000).as_bytes());
+    }
+    out
 }
 
 fn conversation(beat: u64, asking: bool) -> Vec<Keyed> {
