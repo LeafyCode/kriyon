@@ -458,6 +458,9 @@ pub fn refusal_words(reason: RefuseReason) -> &'static str {
         RefuseReason::NoSuchProject => "That project isn't on that computer any more.",
         RefuseReason::ScreenTooLarge => "That screen is too big to show here.",
         RefuseReason::StartFailed => "The session couldn't be started on that computer.",
+        RefuseReason::InputBoxInUse => {
+            "Someone is typing in Claude on that computer. Your message wasn't sent: send it again once they're done."
+        }
     }
 }
 

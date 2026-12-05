@@ -249,6 +249,8 @@ pub struct EventNote {
     /// A dialog appeared, changed or closed: its state now, and the `seq` of
     /// the update that drew it.
     pub dialog: Option<(DialogState, u64)>,
+    /// Claude Code's [Input box] filled (`true`) or emptied.
+    pub input_box: Option<bool>,
 }
 
 /// One served session: its fan-out, how to ask its daemon for a snapshot,
@@ -698,6 +700,9 @@ impl HostFacts for Facts {
             run: live.run,
             control: &live.control,
             dialog: live.dialog,
+            // Checked where it counts, at the write, under the gate's lock:
+            // the box may fill or empty while the message waits to go.
+            input_typed: false,
             cols: live.size.0,
             rows: live.size.1,
         })
@@ -944,6 +949,10 @@ impl Serve {
                 }
                 DaemonEvent::HistoryEnd { id } => {
                     served.history_end(id);
+                    Vec::new()
+                }
+                DaemonEvent::InputBox { typed } => {
+                    note.input_box = Some(typed);
                     Vec::new()
                 }
                 DaemonEvent::Busy(_) => Vec::new(),
@@ -1724,7 +1733,7 @@ impl Serve {
             });
         };
         // The writer's lock and the PTY write can wait: off the async runtime.
-        let call = |bytes: Vec<u8>, size: Option<(u16, u16)>| {
+        let call = |write: PendingWrite, bytes: Vec<u8>, size: Option<(u16, u16)>| {
             let id = id.to_string();
             async move {
                 self.blocking(move |host| match size {
@@ -1736,15 +1745,20 @@ impl Serve {
             }
         };
         let outcome = match message {
-            FromDevice::Input { bytes, .. } => call(bytes.clone(), None).await,
+            FromDevice::Input { bytes, .. } => call(write, bytes.clone(), None).await,
             FromDevice::Compose { text, .. } => {
                 // The same keys the desktop's composer sends, with its waits.
                 // A key that didn't reach the PTY ends it: what follows (the
                 // Enter) must not go in without it. A compose cut off partway
-                // leaves the keys before the cut typed.
+                // leaves the keys before the cut typed. Only its first key
+                // waits for an empty input box: the rest follow it into the
+                // box it fills.
                 let mut written = true;
+                let mut this_key = write;
                 for key in kriyon_core::attachment::keystrokes(text, &[]) {
-                    match call(key.text.into_bytes(), None).await {
+                    let sent = call(this_key, key.text.into_bytes(), None).await;
+                    this_key = write.rest_of_message();
+                    match sent {
                         Ok(true) => {}
                         Ok(false) => {
                             written = false;
@@ -1759,7 +1773,9 @@ impl Serve {
                 Ok(written)
             }
             // Acked like typing: whether the PTY took the size.
-            FromDevice::Resize { cols, rows, .. } => call(Vec::new(), Some((*cols, *rows))).await,
+            FromDevice::Resize { cols, rows, .. } => {
+                call(write, Vec::new(), Some((*cols, *rows))).await
+            }
             _ => Err(RefuseReason::NotAllowed),
         };
         Some(match outcome {

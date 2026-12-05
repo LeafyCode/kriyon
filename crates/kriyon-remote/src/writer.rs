@@ -42,6 +42,9 @@ pub struct SessionGate {
     /// The [Session run] now; `None` until the daemon says.
     run: Option<u64>,
     dialog: Dialog,
+    /// Claude Code's [Input box] holds text someone typed, as the daemon
+    /// last said.
+    input_typed: bool,
     /// The size the session's screen has now.
     screen: (u16, u16),
     /// The host's own size: what the desktop window last asked for.
@@ -59,6 +62,7 @@ impl SessionGate {
             control: Control::new(host_boot_id),
             run: None,
             dialog: Dialog::default(),
+            input_typed: false,
             screen,
             host_size: screen,
             device_sizes: HashMap::new(),
@@ -90,6 +94,11 @@ impl SessionGate {
     /// The dialog watch saw the session's dialog change.
     pub fn set_dialog(&mut self, dialog: Dialog) {
         self.dialog = dialog;
+    }
+
+    /// The daemon saw Claude Code's [Input box] fill or empty.
+    pub fn set_input_box(&mut self, typed: bool) {
+        self.input_typed = typed;
     }
 
     /// The person typed at the host.
@@ -151,6 +160,7 @@ impl SessionGate {
                 run,
                 control: &self.control,
                 dialog: self.dialog,
+                input_typed: self.input_typed,
                 cols: self.screen.0,
                 rows: self.screen.1,
             },
@@ -316,6 +326,7 @@ mod tests {
             epoch: g.control().epoch(),
             seen_seq: Some(seen_seq),
             compose: false,
+            starts_message: false,
         }
     }
 
@@ -325,6 +336,7 @@ mod tests {
             epoch: g.control().epoch(),
             seen_seq: None,
             compose: false,
+            starts_message: false,
         }
     }
 
@@ -427,6 +439,7 @@ mod tests {
             epoch: g.control().epoch(),
             seen_seq: Some(0),
             compose: false,
+            starts_message: false,
         };
         assert_eq!(
             g.device_write(&PHONE, Some(Role::Controller), &write, None),

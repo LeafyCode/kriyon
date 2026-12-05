@@ -19,6 +19,7 @@ pub mod history;
 pub mod hook_signal;
 pub mod hooks;
 pub mod host;
+pub mod input_box;
 pub mod integration;
 pub mod lease;
 pub mod links;

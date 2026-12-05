@@ -512,7 +512,7 @@ removal or new dialog between the check and the write still wins.
 | `Hello`, `Resync`, `Open`, `Screen`, `RequestEntries`, `StopEntries` | Viewer, Controller | control / session | paired (`NotPaired`), session exists (`NoSuchSession`); with the screen, its size (`ScreenTooLarge`) |
 | `TakeControl` | Controller | control | role (`NotAllowed`), control rules §7 (`NotInControl`) |
 | `Input`, `Resize` | Controller | session | role, holds control, run + epoch + `seen_seq` (`Stale`), size bounds shared with the local resize command (`OutOfRange`) |
-| `Compose` | Controller | session | role, holds control, run + epoch (`Stale`), no dialog showing (`DialogOpen`) |
+| `Compose` | Controller | session | role, holds control, run + epoch (`Stale`), no dialog showing (`DialogOpen`); at its first key, nothing typed in Claude Code's [Input box] (`InputBoxInUse`, ADR-0063's note) |
 | `StartSession` | Controller | control | role; project exists and its folder is inside an approved root (`FolderNotAllowed`) |
 | `ListFolders`, `AddProject` | Controller | control | role (`NotAllowed`); path one line, at most 4096 bytes, and a new folder one plain name (`OutOfRange`); on the host, the path inside the home folder (`FolderNotAllowed`) |
 | `PushToken` | Viewer, Controller | control | size (`OutOfRange`) |

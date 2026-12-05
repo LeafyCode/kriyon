@@ -149,6 +149,21 @@ impl ScreenRows for VtRows<'_> {
         row_text(self.0, row)
     }
 
+    fn bright_text(&self, row: u16) -> String {
+        let (_, cols) = self.0.size();
+        (0..cols)
+            .filter_map(|col| self.0.cell(row, col))
+            .filter(|cell| !cell.is_wide_continuation())
+            .map(|cell| {
+                if cell.has_contents() && !cell.dim() {
+                    cell.contents()
+                } else {
+                    " "
+                }
+            })
+            .collect()
+    }
+
     fn each_formatted(&self, first: u16, count: u16, each: &mut dyn FnMut(&[u8])) {
         let (_, cols) = self.0.size();
         for row in self
@@ -184,38 +199,67 @@ fn random_u64() -> u64 {
 /// whether output came since.
 struct DialogSight {
     watch: DialogWatch,
+    /// Whether Claude Code's [Input box] held typed text at the last look.
+    typed: bool,
     last_look: Option<Instant>,
     pending: bool,
+}
+
+/// What one look at the screen found that moved: the dialog's new state, and
+/// the [Input box] now holding text or not.
+#[derive(Default)]
+struct Moved {
+    dialog: Option<DialogState>,
+    typed: Option<bool>,
+}
+
+impl Moved {
+    /// The frames that tell it, in order after the output that drew it.
+    fn frames(&self) -> Vec<u8> {
+        let mut bytes = Vec::new();
+        if let Some(state) = self.dialog {
+            bytes.extend(dialog_frame(state));
+        }
+        if let Some(typed) = self.typed {
+            bytes.extend(Frame::InputBox { typed }.encode());
+        }
+        bytes
+    }
 }
 
 impl DialogSight {
     fn new(base: u64) -> Self {
         Self {
             watch: DialogWatch::new(base),
+            typed: false,
             last_look: None,
             pending: false,
         }
     }
 
     /// After output: look at `screen` if a look is due (see [`look_due`]),
-    /// else leave it pending for [`Shared::look_if_pending`]. The new state
-    /// when the generation moved.
-    fn after_output(&mut self, screen: &vt100::Screen) -> Option<DialogState> {
+    /// else leave it pending for [`Shared::look_if_pending`]. What moved.
+    fn after_output(&mut self, screen: &vt100::Screen) -> Moved {
         let since = self.last_look.map(|last| last.elapsed());
         if look_due(since) {
             self.look(screen)
         } else {
             self.pending = true;
-            None
+            Moved::default()
         }
     }
 
-    /// Look at `screen` now. The new state when the generation moved.
-    fn look(&mut self, screen: &vt100::Screen) -> Option<DialogState> {
+    /// Look at `screen` now: what moved.
+    fn look(&mut self, screen: &vt100::Screen) -> Moved {
         self.last_look = Some(Instant::now());
         self.pending = false;
         let (open, fingerprint) = dialog_look(screen);
-        self.watch.observe(open, fingerprint)
+        let typed = kriyon_core::input_box::input_box_typed(&VtRows(screen));
+        let was = std::mem::replace(&mut self.typed, typed);
+        Moved {
+            dialog: self.watch.observe(open, fingerprint),
+            typed: (typed != was).then_some(typed),
+        }
     }
 }
 
@@ -283,9 +327,7 @@ impl Shared {
         let mut frames = output_frames(bytes);
         // After the output that drew it, so a receiver numbering updates knows
         // which one the dialog changed after.
-        if let Some(state) = moved {
-            frames.extend(dialog_frame(state));
-        }
+        frames.extend(moved.frames());
         self.queue_frame(&mut client, frames);
     }
 
@@ -304,8 +346,9 @@ impl Shared {
             }
             dialog.look(emulator.screen())
         };
-        if let Some(state) = moved {
-            self.queue_frame(&mut client, dialog_frame(state));
+        let frames = moved.frames();
+        if !frames.is_empty() {
+            self.queue_frame(&mut client, frames);
         }
     }
 
@@ -485,6 +528,12 @@ impl Shared {
         let mut dialog = self.dialog.lock();
         dialog.look(emulator.screen());
         bytes.extend(dialog_frame(dialog.watch.state()));
+        bytes.extend(
+            Frame::InputBox {
+                typed: dialog.typed,
+            }
+            .encode(),
+        );
         bytes
     }
 
@@ -844,6 +893,7 @@ fn serve_client(stream: &mut UnixStream, engine: &Arc<PtyEngine>, shared: &Arc<S
                         Frame::Output(_)
                         | Frame::Busy(_)
                         | Frame::Dialog { .. }
+                        | Frame::InputBox { .. }
                         | Frame::History { .. }
                         | Frame::HistoryEnd { .. }
                         | Frame::Hello { .. }
@@ -1344,6 +1394,64 @@ mod tests {
             .any(|f| matches!(f, Frame::Dialog { open: true, .. })));
         shared.look_if_pending();
         assert!(queued(&shared).is_empty(), "nothing new to look at");
+    }
+
+    /// Claude Code's input box as it draws it (2.1.337's own escape codes,
+    /// 80 columns): rules in grey, `❯` and a no-break space, then `hint`
+    /// dim, or nothing.
+    fn input_box(hint: &str) -> Vec<u8> {
+        let rule = "─".repeat(80);
+        format!(
+            "\x1b[2J\x1b[H\x1b[38;2;136;136;136m{rule}\r\n\x1b[39m❯\u{a0}\x1b[2m{hint}\r\n\x1b[22m\x1b[38;2;136;136;136m{rule}\x1b[39m\x1b[2;3H"
+        )
+        .into_bytes()
+    }
+
+    /// The `InputBox` frames among `frames`.
+    fn input_box_frames(frames: &[Frame]) -> Vec<bool> {
+        frames
+            .iter()
+            .filter_map(|f| match f {
+                Frame::InputBox { typed } => Some(*typed),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn text_typed_in_claudes_input_box_is_told_when_it_comes_and_goes() {
+        let shared = with_client(SkipAheadQueue::new(CLIENT_QUEUE_LIMIT));
+        shared.on_output(&input_box("Try \"fix lint errors\""));
+        assert_eq!(
+            input_box_frames(&queued(&shared)),
+            Vec::<bool>::new(),
+            "empty, as it was"
+        );
+        std::thread::sleep(kriyon_core::cli_dialog::LOOK_EVERY);
+        // Typed over the hint, drawn plain (as the CLI redraws the row).
+        shared.on_output(b"\x1b[2;3H\x1b[Khello there");
+        std::thread::sleep(kriyon_core::cli_dialog::LOOK_EVERY);
+        shared.look_if_pending();
+        assert_eq!(input_box_frames(&queued(&shared)), vec![true]);
+        // Cleared: the hint again, dim.
+        shared.on_output(b"\x1b[2;3H\x1b[K\x1b[2mTry \"edit\"\x1b[22m");
+        std::thread::sleep(kriyon_core::cli_dialog::LOOK_EVERY);
+        shared.look_if_pending();
+        assert_eq!(input_box_frames(&queued(&shared)), vec![false]);
+    }
+
+    #[test]
+    fn an_attaching_client_hears_whether_the_input_box_holds_text() {
+        let shared = with_client(SkipAheadQueue::new(CLIENT_QUEUE_LIMIT));
+        shared.on_output(&input_box(""));
+        shared.on_output(b"\x1b[2;3Hhalf typed");
+        let mut decoder = FrameDecoder::new();
+        decoder.push(&shared.screen_frames());
+        let mut frames = Vec::new();
+        while let Ok(Some(frame)) = decoder.next_frame() {
+            frames.push(frame);
+        }
+        assert_eq!(input_box_frames(&frames), vec![true]);
     }
 
     #[test]

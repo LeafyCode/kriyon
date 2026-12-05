@@ -134,6 +134,8 @@ pub enum DaemonEvent<'a> {
     Snapshot { id: u32, bytes: &'a [u8] },
     /// The end of the snapshot for requester `id`.
     SnapshotEnd { id: u32 },
+    /// Whether Claude Code's [Input box] holds text someone typed.
+    InputBox { typed: bool },
 }
 
 impl<'a> DaemonEvent<'a> {
@@ -154,6 +156,7 @@ impl<'a> DaemonEvent<'a> {
             Frame::HistoryEnd { id } => Self::HistoryEnd { id: *id },
             Frame::Snapshot { id, bytes } => Self::Snapshot { id: *id, bytes },
             Frame::SnapshotEnd { id } => Self::SnapshotEnd { id: *id },
+            Frame::InputBox { typed } => Self::InputBox { typed: *typed },
             Frame::Stdin(_)
             | Frame::Resize { .. }
             | Frame::Attach { .. }
@@ -174,6 +177,10 @@ mod tests {
         assert_eq!(
             DaemonEvent::of(&Frame::Hello { run: 7 }),
             Some(DaemonEvent::Hello { run: 7 })
+        );
+        assert_eq!(
+            DaemonEvent::of(&Frame::InputBox { typed: true }),
+            Some(DaemonEvent::InputBox { typed: true })
         );
         assert_eq!(
             DaemonEvent::of(&Frame::Output(b"x".to_vec())),

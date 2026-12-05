@@ -131,6 +131,10 @@ pub struct SessionView<'a> {
     pub run: u64,
     pub control: &'a Control,
     pub dialog: Dialog,
+    /// Claude Code's [Input box] holds text someone typed, as the daemon
+    /// last said (`kriyon_core::input_box`); `false` from a daemon that
+    /// doesn't say.
+    pub input_typed: bool,
     /// The host's screen size now.
     pub cols: u16,
     pub rows: u16,
@@ -161,9 +165,22 @@ pub struct PendingWrite {
     pub seen_seq: Option<u64>,
     /// `Compose`, which is refused while a dialog shows.
     pub compose: bool,
+    /// The first key of a `Compose`: refused while someone has typed in
+    /// Claude Code's [Input box], so a whole message never lands in the
+    /// middle of theirs. The keys after it are the message's own.
+    pub starts_message: bool,
 }
 
 impl PendingWrite {
+    /// The same write, for a `Compose`'s keys after its first.
+    #[must_use]
+    pub fn rest_of_message(&self) -> Self {
+        Self {
+            starts_message: false,
+            ..*self
+        }
+    }
+
     /// The write `message` asks for, if it is one.
     #[must_use]
     pub fn of(message: &FromDevice) -> Option<Self> {
@@ -178,6 +195,7 @@ impl PendingWrite {
                 epoch,
                 seen_seq: Some(seen_seq),
                 compose: false,
+                starts_message: false,
             }),
             // It answers no dialog (refused while one shows), so what the
             // device saw of the screen doesn't matter.
@@ -186,12 +204,14 @@ impl PendingWrite {
                 epoch,
                 seen_seq: None,
                 compose: true,
+                starts_message: true,
             }),
             FromDevice::Resize { run, epoch, .. } => Some(Self {
                 run,
                 epoch,
                 seen_seq: None,
                 compose: false,
+                starts_message: false,
             }),
             _ => None,
         }
@@ -409,6 +429,11 @@ pub fn recheck_at_write(
     if write.compose && session.dialog.showing {
         return Err(RefuseReason::DialogOpen);
     }
+    // Someone is halfway through a message of their own in Claude's input
+    // box: a whole message from a device would land in it (ADR-0063's note).
+    if write.starts_message && session.input_typed {
+        return Err(RefuseReason::InputBoxInUse);
+    }
     Ok(())
 }
 
@@ -431,6 +456,7 @@ mod tests {
         devices: HashMap<EndpointId, Role>,
         control: Control,
         dialog: Dialog,
+        input_typed: bool,
         session_exists: bool,
         folder: ProjectFolder,
         screen: (u16, u16),
@@ -445,6 +471,7 @@ mod tests {
                 run: RUN,
                 control: &self.control,
                 dialog: self.dialog,
+                input_typed: self.input_typed,
                 cols: self.screen.0,
                 rows: self.screen.1,
             })
@@ -466,6 +493,7 @@ mod tests {
             devices: HashMap::from([(PHONE, Role::Controller), (VIEWER, Role::Viewer)]),
             control,
             dialog: Dialog::default(),
+            input_typed: false,
             session_exists: true,
             folder: ProjectFolder::Approved,
             screen: (120, 40),
@@ -1175,6 +1203,25 @@ mod tests {
             recheck_at_write(&PHONE, S, &compose, &h),
             Err(RefuseReason::DialogOpen)
         );
+    }
+
+    #[test]
+    fn a_message_waits_while_someone_has_typed_in_claudes_input_box() {
+        let (mut h, _) = host();
+        h.input_typed = true;
+        let message = PendingWrite::of(&compose(&h)).expect("a write");
+        assert_eq!(
+            recheck_at_write(&PHONE, S, &message, &h),
+            Err(RefuseReason::InputBoxInUse)
+        );
+        // The message's own keys after its first: its text is in the box now.
+        let rest = message.rest_of_message();
+        assert_eq!(recheck_at_write(&PHONE, S, &rest, &h), Ok(()));
+        // Plain typing is the person's own: it goes in, as at a keyboard.
+        let typing = PendingWrite::of(&input(&h, 0)).expect("a write");
+        assert_eq!(recheck_at_write(&PHONE, S, &typing, &h), Ok(()));
+        h.input_typed = false;
+        assert_eq!(recheck_at_write(&PHONE, S, &message, &h), Ok(()));
     }
 
     #[test]

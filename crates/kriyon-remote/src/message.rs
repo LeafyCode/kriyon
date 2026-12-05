@@ -177,6 +177,10 @@ pub enum RefuseReason {
     /// `StartSession` was allowed, but the session couldn't be started (its
     /// shell didn't open).
     StartFailed,
+    /// `Compose` while someone has typed in Claude Code's [Input box] at the
+    /// host: the message would land in the middle of theirs. Nothing was
+    /// typed; send it again once theirs is sent or cleared.
+    InputBoxInUse,
 }
 
 /// The protocol minor this side speaks: the host sends it in `Welcome`,

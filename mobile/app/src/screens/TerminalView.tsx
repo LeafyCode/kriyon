@@ -176,7 +176,12 @@ export function TerminalView({
     usePhone
       .getState()
       .sendMessage(hostId, sessionId, text)
-      .catch((error: unknown) => setNote(wordsOf(error)));
+      .catch((error: unknown) => {
+        // Not sent (someone typing at the computer, say): the words come
+        // back to send again, unless something new was typed meanwhile.
+        setLine((now) => now || text);
+        setNote(wordsOf(error));
+      });
   };
 
   /** Send `bytes` to the session, saying why if it can't go. */

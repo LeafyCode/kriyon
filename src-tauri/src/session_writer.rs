@@ -274,6 +274,11 @@ impl Writers {
         self.gate(id).lock().set_dialog(dialog);
     }
 
+    /// Session `id`'s daemon saw Claude Code's [Input box] fill or empty.
+    pub fn set_input_box(&self, id: &SessionId, typed: bool) {
+        self.gate(id).lock().set_input_box(typed);
+    }
+
     /// What the host's one check needs about session `id`: `None` until the
     /// daemon named its run, since no device may act on it before.
     #[must_use]
@@ -436,6 +441,7 @@ mod tests {
             },
             seen_seq: Some(seen),
             compose: false,
+            starts_message: false,
         }
     }
 
@@ -564,6 +570,7 @@ mod tests {
             },
             seen_seq: Some(0),
             compose: false,
+            starts_message: false,
         };
         let from = |device: &EndpointId, role: Role, bytes: &[u8]| {
             writers.device_input(&id, &engine, device, Some(role), &write, bytes)
@@ -581,6 +588,52 @@ mod tests {
         // Who typed last is told, for a "typing from" hint.
         let holder = writers.facts(&id).expect("live").control.holder();
         assert_eq!(holder, Holder::Device(PHONE));
+    }
+
+    /// ADR-0063's note: a device's whole message waits while someone has
+    /// typed in Claude Code's input box, as the session's daemon said;
+    /// nothing of it reaches the session.
+    #[test]
+    fn a_message_waits_while_the_daemon_says_the_input_box_holds_text() {
+        let writers = Writers::default();
+        let id = SessionId("s".into());
+        let (engine, mut daemon) = engine();
+        writers.set_run(&id, 1);
+        let message = PendingWrite {
+            run: 1,
+            epoch: kriyon_remote::message::Epoch {
+                host_boot_id: 0,
+                counter: 0,
+            },
+            seen_seq: None,
+            compose: true,
+            starts_message: true,
+        };
+        writers.set_input_box(&id, true);
+        assert_eq!(
+            writers.device_input(
+                &id,
+                &engine,
+                &PHONE,
+                Some(Role::Controller),
+                &message,
+                b"hi"
+            ),
+            Err(RefuseReason::InputBoxInUse)
+        );
+        writers.set_input_box(&id, false);
+        assert_eq!(
+            writers.device_input(
+                &id,
+                &engine,
+                &PHONE,
+                Some(Role::Controller),
+                &message,
+                b"hi"
+            ),
+            Ok(true)
+        );
+        assert_eq!(typed(&mut daemon), b"hi");
     }
 
     /// ADR-0063: the session takes the size of whoever typed last: a phone's
@@ -605,6 +658,7 @@ mod tests {
             },
             seen_seq: None,
             compose: false,
+            starts_message: false,
         };
         let size = |w: &Writers| w.facts(&id).expect("live").size;
         // The phone says its size: it stands only once the phone types.

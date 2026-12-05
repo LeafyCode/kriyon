@@ -150,6 +150,9 @@ pub trait ScreenRows {
     fn filled(&self, row: u16) -> bool;
     /// `row`'s text, as the desktop's terminal reads it.
     fn text(&self, row: u16) -> String;
+    /// `row`'s text with every cell drawn dim as a space: what the
+    /// [Input box] holds apart from its dim hint.
+    fn bright_text(&self, row: u16) -> String;
     /// Each of `count` rows from `first`, with its colours and attributes as
     /// the terminal would draw it, in turn to `each`.
     fn each_formatted(&self, first: u16, count: u16, each: &mut dyn FnMut(&[u8]));
@@ -215,6 +218,9 @@ mod tests {
         }
         fn text(&self, row: u16) -> String {
             self.0[usize::from(row)].clone()
+        }
+        fn bright_text(&self, row: u16) -> String {
+            self.text(row)
         }
         fn each_formatted(&self, first: u16, count: u16, each: &mut dyn FnMut(&[u8])) {
             for row in first..first + count {

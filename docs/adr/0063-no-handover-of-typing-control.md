@@ -52,3 +52,15 @@ and its own remote do.
   the wait.
 - The desktop's "Take control" button, its "Let <device> type" asks and the phone's take /
   give-back buttons go.
+
+## Note, 5 Dec 2026: half-typed text is kept whole
+
+Typing from two places interleaves keys, as above, and that stays so for keys. A device's
+**whole message** (`Compose`, "Message Claude…") is different: the host types it and presses
+Enter, so landing in the middle of a message the person at the computer is still typing would
+send both, mixed, to Claude. So a `Compose` is refused `InputBoxInUse` while Claude Code's
+[Input box] holds text someone typed, as the session's [PTY daemon] sees it on its screen
+(`kriyon_core::input_box`). Only the message's first key is checked: the rest follow it into
+the box it fills. Nothing of a refused message is typed; the phone keeps its words to send
+again. Keys a device types one by one are not checked, and a daemon too old to say leaves the
+box counted empty, as before. The person approved this narrowing.

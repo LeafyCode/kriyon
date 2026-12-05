@@ -40,6 +40,8 @@ pub struct FakeHost {
     pub paired: Mutex<HashMap<EndpointId, Role>>,
     pub gate: Mutex<kriyon_remote::writer::SessionGate>,
     pub typed: Mutex<Vec<u8>>,
+    /// Typing fills Claude Code's input box, as the daemon would see it.
+    pub fills_input_box: std::sync::atomic::AtomicBool,
     pub onlooked: Mutex<HashSet<String>>,
     pub title: Mutex<String>,
     /// The host's sessions, in its order, instead of the one session "s".
@@ -101,6 +103,7 @@ impl Default for FakeHost {
             paired: Mutex::default(),
             gate: Mutex::new(gate),
             typed: Mutex::default(),
+            fills_input_box: std::sync::atomic::AtomicBool::new(false),
             onlooked: Mutex::default(),
             title: Mutex::default(),
             sessions: Mutex::default(),
@@ -202,6 +205,12 @@ impl ServeHost for FakeHost {
             .lock()
             .device_write(device, Some(role), write, None)?;
         self.typed.lock().extend_from_slice(bytes);
+        if self
+            .fills_input_box
+            .load(std::sync::atomic::Ordering::Relaxed)
+        {
+            self.gate.lock().set_input_box(true);
+        }
         self.tell(took.change);
         Ok(true)
     }

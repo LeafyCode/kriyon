@@ -129,6 +129,9 @@ pub fn on_event<R: tauri::Runtime>(
     if let Some(run) = note.run {
         state.writers.set_run(id, run);
     }
+    if let Some(typed) = note.input_box {
+        state.writers.set_input_box(id, typed);
+    }
     if let Some((dialog, at)) = note.dialog {
         let ask = state
             .runtimes

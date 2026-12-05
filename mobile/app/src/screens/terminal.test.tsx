@@ -421,6 +421,36 @@ test("a line typed with no question showing goes as one compose", async () => {
   expect(native.input).not.toHaveBeenCalled();
 });
 
+test("a message the computer holds keeps its words in the field, and says why", async () => {
+  const summary = state({}, "you");
+  const [one] = summary.sessions;
+  usePhone.setState({
+    states: {
+      [MAC]: {
+        ...summary,
+        sessions: one ? [{ ...one, mayCompose: true }] : [],
+      },
+    },
+  });
+  native.compose.mockRejectedValueOnce(
+    new Error(
+      "Someone is typing in Claude on that computer. Your message wasn't sent: send it again once they're done."
+    )
+  );
+  await render(<TerminalView hostId={MAC} sessionId="s1" />);
+  const field = screen.getByLabelText("Type into the terminal");
+  await fireEvent.changeText(field, "run the tests");
+  await fireEvent.press(screen.getByRole("button", { name: "Enter" }));
+  expect(
+    await screen.findByText(
+      "Someone is typing in Claude on that computer. Your message wasn't sent: send it again once they're done."
+    )
+  ).toBeOnTheScreen();
+  expect(screen.getByLabelText("Type into the terminal")).toHaveDisplayValue(
+    "run the tests"
+  );
+});
+
 /** The page says what fits the phone, as the real one does once drawn. */
 async function pageSize(cols: number, rows: number) {
   await act(() =>

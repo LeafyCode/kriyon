@@ -25,6 +25,7 @@ const TAG_SCREEN: u8 = 12;
 const TAG_REQUEST_SNAPSHOT: u8 = 13;
 const TAG_SNAPSHOT: u8 = 14;
 const TAG_SNAPSHOT_END: u8 = 15;
+const TAG_INPUT_BOX: u8 = 16;
 
 const HEADER_LEN: usize = 5;
 
@@ -112,6 +113,11 @@ pub enum Frame {
     Snapshot { id: u32, bytes: Vec<u8> },
     /// The last frame of a snapshot for requester `id`, daemon → app.
     SnapshotEnd { id: u32 },
+    /// Whether Claude Code's [Input box] on the daemon's screen holds text
+    /// someone typed, daemon → app: sent when it changes, and once on
+    /// attach. An app that doesn't know it skips it; a daemon that doesn't
+    /// send it leaves the app taking the box as empty.
+    InputBox { typed: bool },
 }
 
 /// A frame kind that carries a stream of bytes with no message boundaries, so
@@ -215,6 +221,7 @@ impl Frame {
             Frame::Attach { cols, rows } => (TAG_ATTACH, dims(*cols, *rows)),
             Frame::Shutdown => (TAG_SHUTDOWN, Vec::new()),
             Frame::Busy(busy) => (TAG_BUSY, vec![u8::from(*busy)]),
+            Frame::InputBox { typed } => (TAG_INPUT_BOX, vec![u8::from(*typed)]),
             Frame::Repaint => (TAG_REPAINT, Vec::new()),
             Frame::RequestHistory { id } => (TAG_REQUEST_HISTORY, id.to_le_bytes().to_vec()),
             Frame::History { id, bytes } => (TAG_HISTORY, with_id(*id, bytes)),
@@ -315,6 +322,11 @@ impl FrameDecoder {
                     }));
                 }
                 TAG_SHUTDOWN => return Ok(Some(Frame::Shutdown)),
+                TAG_INPUT_BOX if payload.len() == BUSY_LEN => {
+                    return Ok(Some(Frame::InputBox {
+                        typed: payload[0] != 0,
+                    }));
+                }
                 TAG_BUSY if payload.len() == BUSY_LEN => {
                     return Ok(Some(Frame::Busy(payload[0] != 0)));
                 }
@@ -410,6 +422,8 @@ mod tests {
                 open: false,
                 generation: 7,
             },
+            Frame::InputBox { typed: true },
+            Frame::InputBox { typed: false },
         ];
         let mut dec = FrameDecoder::new();
         for f in &frames {

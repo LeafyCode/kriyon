@@ -584,6 +584,61 @@ fn a_phone_reading_entries_writes_to_claude_without_a_screen() {
     });
 }
 
+/// `text` composed on `phone`, once it knows the session's run.
+async fn compose_when_ready(phone: &Phone, text: &str) -> Result<(), DeviceError> {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        match phone.rt.compose(&phone.host, "s", text.into()).await {
+            Err(DeviceError::NoScreen) => {}
+            other => return other,
+        }
+        assert!(Instant::now() < deadline, "never told the run");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+}
+
+#[test]
+fn a_message_waits_while_someone_is_typing_in_claude_at_the_computer() {
+    run(async {
+        let world = world().await;
+        let _beats = Beats::start(&world);
+        let phone = Phone::connect(&world, 3, Role::Controller).await;
+        *world.fake.entries.lock() = Ok(vec![note("a", "A")]);
+        phone.view("s", false, Some(Arc::new(|_| {}))).await;
+        world.fake.gate.lock().set_input_box(true);
+        assert_eq!(
+            compose_when_ready(&phone, "hi").await,
+            Err(DeviceError::Link(
+                kriyon_remote::device_view::refusal_words(RefuseReason::InputBoxInUse).into()
+            ))
+        );
+        assert!(world.fake.typed.lock().is_empty(), "nothing typed");
+        // Theirs sent or cleared: the message goes.
+        world.fake.gate.lock().set_input_box(false);
+        assert_eq!(compose_when_ready(&phone, "hi").await, Ok(()));
+        assert!(!world.fake.typed.lock().is_empty());
+    });
+}
+
+#[test]
+fn a_message_typed_into_an_empty_box_goes_in_whole_though_it_fills_the_box() {
+    run(async {
+        let world = world().await;
+        let _beats = Beats::start(&world);
+        world
+            .fake
+            .fills_input_box
+            .store(true, std::sync::atomic::Ordering::Relaxed);
+        let phone = Phone::connect(&world, 3, Role::Controller).await;
+        *world.fake.entries.lock() = Ok(vec![note("a", "A")]);
+        phone.view("s", false, Some(Arc::new(|_| {}))).await;
+        assert_eq!(compose_when_ready(&phone, "hi").await, Ok(()));
+        let typed = String::from_utf8(world.fake.typed.lock().clone()).expect("text");
+        assert!(typed.contains("hi"), "{typed:?}");
+        assert!(typed.ends_with('\r'), "and its Enter: {typed:?}");
+    });
+}
+
 #[test]
 fn a_compose_refused_while_a_dialog_shows_leaves_the_entries_showing() {
     use kriyon_remote::device_view::EntriesEvent;

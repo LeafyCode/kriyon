@@ -38,6 +38,12 @@ Part of the Kriyon glossary. The index and the naming rule are in [`CONTEXT.md`]
   [Structured view]'s working line. Claude Code gives a mod no way to see it and its tips are its own
   text, so Kriyon never copies them: the screen is the one source, and a screen that doesn't match
   shows no tip. A todo list's `Next:` in the same slot is not a tip.
+- **Input box** (`kriyon_core::input_box::input_box_typed`) — Claude Code's own input line in
+  the terminal: a row that opens with `❯` between two full-width rules of `─`, with more rows
+  under it for a longer message. Empty, it shows a hint drawn dim; text someone typed or pasted
+  is drawn plain, which is how the [PTY daemon] knows it holds a half-typed message and tells
+  the app (`Frame::InputBox`). A [Remote device]'s whole message waits while it does
+  (`RefuseReason::InputBoxInUse`, ADR-0063's note). Learned from Claude Code 2.1.337's screen.
 - **CLI dialog** (`useCliDialog`, `watchCliDialog`, `followCliDialog`, `dialogOnScreen`,
   `useDialogDetour`; in Rust `kriyon_core::cli_dialog::dialog_on_screen`, both held to the
   screens in `scripts/dialog-screens.json`) — Claude Code asking for keys in its own terminal: a question, a permission, a
