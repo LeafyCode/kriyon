@@ -553,8 +553,11 @@ fn the_first_readable_page_through_a_far_relay_takes_one_round_trip() {
         })
         .await;
         let older = read.lock().last().expect("a page").0 - at;
+        // Under two round trips: QUIC's usual start took three (about 305 ms
+        // here) and still fails, while a slow test machine's timers (160 ms
+        // on Windows CI) still pass.
         assert!(
-            first < round_trip * 3 / 2,
+            first < round_trip * 2,
             "the first page took {first:?}, an older one {older:?} (one round trip: {round_trip:?})"
         );
     });

@@ -48,6 +48,13 @@ confidence-threshold = 0.9
 crate = "webpki-roots"
 allow = ["CDLA-Permissive-2.0"]
 
+# The same Mozilla root list, as certificates: kriyon-relay-client checks the
+# relay API against it on Android, where the platform verifier can't run.
+# Allowed for this crate only.
+[[licenses.exceptions]]
+crate = "webpki-root-certs"
+allow = ["CDLA-Permissive-2.0"]
+
 [licenses.private]
 # Kriyon's own crates are not published to crates.io.
 ignore = true
