@@ -57,7 +57,10 @@ freeze test). The full protocol is in
   behind skips ahead to a fresh [Screen snapshot]; it never slows the session
   or another device.
 - **Never drop silently.** A heartbeat every 15 seconds from the host's main
-  loop; a dimmed "Disconnected, reconnecting" screen with typing off;
+  loop (7 seconds since November 2026, and a link is lost after 20 with
+  none: at 15 a phone took most of a minute to notice a computer that went
+  away; the protocol spec has the numbers in force); a dimmed
+  "Disconnected, reconnecting" screen with typing off;
   numbered [Screen update]s where a gap means "send the whole screen"; old
   keystrokes are never resent after a reconnect.
 - **Dialogs are answered in the terminal** (ADR-0040), remotely too. The host,
