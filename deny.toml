@@ -21,6 +21,12 @@ ignore = [
   # the app or the phone library. Look again with the next uniffi release,
   # or by 2027-03-01.
   { id = "RUSTSEC-2026-0374", reason = "build-time binding generator only (uniffi_bindgen); never shipped" },
+  # chrono is unmaintained, with no fixed release. It comes only through
+  # tokio-rustls-acme, behind iroh-relay's `server` feature: the local relay
+  # kriyon-remote-link's tests run (a dev-dependency). The app and the phone
+  # library never build it. Look again with the next iroh release, or by
+  # 2027-03-01.
+  { id = "RUSTSEC-2026-0543", reason = "test-only local relay (iroh-relay server); never shipped" },
 ]
 
 [licenses]
