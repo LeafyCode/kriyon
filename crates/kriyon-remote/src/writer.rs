@@ -194,6 +194,12 @@ impl SessionGate {
     pub fn screen(&self) -> (u16, u16) {
         self.screen
     }
+
+    /// Whether the screen size now is a device's, not the host window's.
+    #[must_use]
+    pub fn device_size(&self) -> bool {
+        self.screen != self.host_size
+    }
 }
 
 /// The host as the recheck sees it from inside one session's gate: this one

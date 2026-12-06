@@ -661,6 +661,21 @@ export interface TitleUpdate {
  */
 export const onSessionTitle = subscribe<TitleUpdate>("session-title");
 
+/**
+ * A session's screen size changed (Rust `HostScreen`, event
+ * `session-screen`). `deviceSize`: the size is a paired device's (it typed
+ * last, ADR-0063), not this window's; the view takes it so the device's
+ * lines don't wrap.
+ */
+export interface SessionScreen {
+  cols: number;
+  deviceSize: boolean;
+  rows: number;
+  sessionId: string;
+}
+
+export const onSessionScreen = subscribe<SessionScreen>("session-screen");
+
 /** A Claude-session-id update emitted by the backend (learned from hooks). */
 export interface ClaudeIdUpdate {
   claudeSessionId: string;

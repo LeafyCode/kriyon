@@ -1,6 +1,7 @@
 import { render, waitFor } from "@testing-library/react";
 import { WebLinksAddon } from "@xterm/addon-web-links";
 import { afterEach, beforeAll, beforeEach, expect, test, vi } from "vitest";
+import type { SessionScreen } from "../ipc/bridge.ts";
 import {
   openExternalUrl,
   openPath,
@@ -99,6 +100,7 @@ const fitHolder = vi.hoisted(() => ({
 vi.mock("@xterm/addon-fit", () => ({
   FitAddon: class {
     fit = vi.fn();
+    proposeDimensions = vi.fn(() => ({ cols: 100, rows: 30 }));
     constructor() {
       fitHolder.current = this.fit;
     }
@@ -133,6 +135,16 @@ vi.mock("../ipc/bridge", () => ({
   writeStdin: vi.fn(),
   resizePty: vi.fn(),
   reportDrained: vi.fn(),
+  onSessionScreen: vi.fn((cb: (screen: SessionScreen) => void) => {
+    screenHolder.current = cb;
+    return Promise.resolve(() => {
+      screenHolder.current = undefined;
+    });
+  }),
+}));
+
+const screenHolder = vi.hoisted(() => ({
+  current: undefined as ((screen: SessionScreen) => void) | undefined,
 }));
 
 const detach = vi.hoisted(() => vi.fn());
@@ -503,6 +515,53 @@ test("plain enter is left to xterm (submits)", async () => {
 // SIGWINCH-ed the running child (Claude, vim, a dev server) into dying and
 // shredded the scrollback on reflow. A terminal with no box must not be fit at
 // all; activation re-syncs the real geometry.
+// Seen on the Windows test PC: a phone typing gave the session the phone's
+// size, and the desktop's own view, still at its window's width, wrapped
+// every line into a mess.
+test("while a device's size stands, the view takes it; then fits its window again", async () => {
+  render(<Terminal active cwd="/work" sessionId="sess-uuid" />);
+  await waitFor(() => {
+    expect(screenHolder.current).toBeDefined();
+    expect(sizeSyncHolder.current).toBeDefined();
+  });
+  const term = termHolder.current as unknown as {
+    resize: ReturnType<typeof vi.fn>;
+  };
+  // Another session's size is not this one's.
+  screenHolder.current?.({
+    cols: 40,
+    deviceSize: true,
+    rows: 10,
+    sessionId: "other",
+  });
+  expect(term.resize).not.toHaveBeenCalled();
+
+  screenHolder.current?.({
+    cols: 60,
+    deviceSize: true,
+    rows: 20,
+    sessionId: "sess-uuid",
+  });
+  expect(term.resize).toHaveBeenCalledWith(60, 20);
+
+  // The window resizes meanwhile: its size is told (kept for later), but
+  // the view stays at the device's.
+  fitHolder.current?.mockClear();
+  mockedResizePty.mockClear();
+  sizeSyncHolder.current?.();
+  expect(fitHolder.current).not.toHaveBeenCalled();
+  expect(mockedResizePty).toHaveBeenCalledWith("sess-uuid", 100, 30);
+
+  // The person types here: the window's size is back.
+  screenHolder.current?.({
+    cols: 100,
+    deviceSize: false,
+    rows: 30,
+    sessionId: "sess-uuid",
+  });
+  expect(fitHolder.current).toHaveBeenCalled();
+});
+
 test("does not fit or push a PTY size while the pane is hidden", async () => {
   render(<Terminal active cwd="/work" sessionId="sess-uuid" />);
 

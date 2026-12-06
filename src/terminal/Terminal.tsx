@@ -6,7 +6,12 @@ import { Terminal as XTerm } from "@xterm/xterm";
 import { registerScreenText } from "./screenText.ts";
 import "@xterm/xterm/css/xterm.css";
 import { useEffect, useRef } from "react";
-import { reportDrained, resizePty, writeStdin } from "../ipc/bridge.ts";
+import {
+  onSessionScreen,
+  reportDrained,
+  resizePty,
+  writeStdin,
+} from "../ipc/bridge.ts";
 import { useLayout } from "../state/layout.ts";
 import { terminalTheme } from "../theme/terminalTheme.ts";
 import { themeById } from "../theme/themes/index.ts";
@@ -501,10 +506,45 @@ export function Terminal({
       if (container.clientHeight === 0 || container.clientWidth === 0) {
         return;
       }
+      if (deviceSize) {
+        // A device's size stands: the view keeps it, and the window's size
+        // is only told, for when the person types here again.
+        const fitted = fit.proposeDimensions();
+        if (fitted) {
+          ignore(resizePty(sessionId, fitted.cols, fitted.rows));
+        }
+        return;
+      }
       fit.fit();
       ignore(resizePty(sessionId, term.cols, term.rows));
     };
     syncSizeRef.current = syncSize;
+
+    // While a paired device's size stands (it typed last, ADR-0063), the
+    // view takes that size, so the device's lines don't wrap here; when the
+    // person types here, Rust puts the window's size back and it fits again.
+    let deviceSize = false;
+    let screenClosed = false;
+    let stopScreen: (() => void) | undefined;
+    onSessionScreen((screen) => {
+      if (screen.sessionId !== sessionId) {
+        return;
+      }
+      ({ deviceSize } = screen);
+      if (deviceSize) {
+        term.resize(screen.cols, screen.rows);
+      } else {
+        syncSize();
+      }
+    })
+      .then((stop) => {
+        if (screenClosed) {
+          stop();
+        } else {
+          stopScreen = stop;
+        }
+      })
+      .catch(() => undefined);
 
     // Registered (not chained on this call's promise) so a pty revived by a
     // later ensureSession — e.g. the activation retry after a failed creation —
@@ -562,6 +602,8 @@ export function Terminal({
       detach();
       unregisterSizeSync();
       unregisterScreenText();
+      screenClosed = true;
+      stopScreen?.();
       term.dispose();
       termRef.current = undefined;
       syncSizeRef.current = undefined;

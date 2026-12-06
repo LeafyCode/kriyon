@@ -56,6 +56,17 @@ type OnChange = Arc<dyn Fn(&SessionId, Change) + Send + Sync>;
 /// What hears the host giving a session's PTY a new size.
 type OnResize = Arc<dyn Fn(&SessionId) + Send + Sync>;
 
+/// A session's screen size as the desktop's own view of it takes it: a
+/// device's size while it stands (so its lines don't wrap there), else the
+/// window's. Sent as the `session-screen` event.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct HostScreen {
+    pub cols: u16,
+    pub rows: u16,
+    /// The size is a device's, not this window's.
+    pub device_size: bool,
+}
+
 /// One session's gate as the host's one check sees it, copied out from under
 /// its lock.
 #[derive(Clone, Debug)]
@@ -291,6 +302,19 @@ impl Writers {
             dialog: gate.dialog(),
             size: gate.screen(),
         })
+    }
+
+    /// Session `id`'s screen size now, and whether it is a device's.
+    #[must_use]
+    pub fn screen_of(&self, id: &SessionId) -> HostScreen {
+        let gate = self.gate(id);
+        let gate = gate.lock();
+        let (cols, rows) = gate.screen();
+        HostScreen {
+            cols,
+            rows,
+            device_size: gate.device_size(),
+        }
     }
 
     /// Drop session `id`'s gate: the session is closed.
@@ -707,6 +731,57 @@ mod tests {
         // The person types: control and the window's size come back.
         writers.host_write(&id, &engine, b"x").expect("typed");
         assert_eq!(*heard.lock(), 2, "the window's size put back");
+    }
+
+    /// The desktop's own view of a session takes a device's size while it
+    /// stands, so the device's lines don't wrap there; then its window's.
+    #[test]
+    fn the_desktop_hears_whether_a_devices_size_stands() {
+        let writers = Writers::default();
+        let id = SessionId("s".into());
+        let (engine, _daemon) = engine();
+        writers.set_run(&id, 1);
+        writers
+            .host_resize(&id, &engine, (100, 30))
+            .expect("resized");
+        assert_eq!(
+            writers.screen_of(&id),
+            HostScreen {
+                cols: 100,
+                rows: 30,
+                device_size: false
+            }
+        );
+        let write = input(&writers, &id, 0, 0);
+        assert_eq!(
+            writers.device_resize(
+                &id,
+                &engine,
+                &PHONE,
+                Some(Role::Controller),
+                &write,
+                (60, 20)
+            ),
+            Ok(true)
+        );
+        phone_types(&writers, &id, &engine);
+        assert_eq!(
+            writers.screen_of(&id),
+            HostScreen {
+                cols: 60,
+                rows: 20,
+                device_size: true
+            }
+        );
+        writers.host_write(&id, &engine, b"x").expect("typed");
+        assert_eq!(
+            writers.screen_of(&id),
+            HostScreen {
+                cols: 100,
+                rows: 30,
+                device_size: false
+            }
+        );
     }
 
     /// The host's terminal answers what the program asks of it on its own (a
