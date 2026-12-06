@@ -112,10 +112,24 @@ function hasCode(error: unknown, code: string): boolean {
   );
 }
 
+/**
+ * Who wants a session's screen on: its terminal view while it shows, or an
+ * answer given where the screen is off (the readable view, Home), which
+ * the computer takes only from a screen that showed the question.
+ */
+export type ScreenAsker = "answer" | "terminal";
+
 /** How the person wants a session shown here: its screen, its entries. */
 interface View {
   entries: boolean;
-  screen: boolean;
+  /** Who wants its screen now: on while anyone does. */
+  screenFor: ScreenAsker[];
+  /**
+   * Its session screen shows, which keeps it open until that screen closes
+   * it. Otherwise it is open only for an answer (from Home), and closes
+   * once the answer gives its screen up.
+   */
+  shown: boolean;
 }
 
 interface PhoneStore {
@@ -173,8 +187,16 @@ interface PhoneStore {
   forgetReadable: (hostId: string, sessionId: string) => void;
   /** Give back typing control of a session: the computer holds it again. */
   giveBack: (hostId: string, sessionId: string) => Promise<void>;
-  /** Turn an open session's screen off, after what was asked before it. */
-  hideScreen: (hostId: string, sessionId: string) => Promise<void>;
+  /**
+   * `asker` no longer wants an open session's screen: off once nobody
+   * does, and a session open only for an answer closes. Nothing for a
+   * session not open (closed already, this would open it again).
+   */
+  hideScreen: (
+    hostId: string,
+    sessionId: string,
+    asker: ScreenAsker
+  ) => Promise<void>;
   hostChanged: (state: HostSummary) => void;
   hosts: PairedHost[];
   /** The sessions an older page was asked for and hasn't come, by
@@ -273,8 +295,16 @@ interface PhoneStore {
     sessionId: string,
     all?: boolean
   ) => Promise<void>;
-  /** Turn an open session's screen on, after what was asked before it. */
-  showScreen: (hostId: string, sessionId: string) => Promise<void>;
+  /**
+   * `asker` wants an open session's screen: on, from a fresh one, until
+   * everyone who asked has hidden it. A session not open is opened only
+   * for an answer, to see its question; the terminal's ask does nothing.
+   */
+  showScreen: (
+    hostId: string,
+    sessionId: string,
+    asker: ScreenAsker
+  ) => Promise<void>;
   start: (deviceName: string) => Promise<void>;
   startError: string | null;
   states: Record<string, HostSummary>;
@@ -351,29 +381,89 @@ function setView(
     sessionId,
     nextSeq(),
     view !== null,
-    view?.screen ? screen : "off",
+    view?.screenFor.length ? screen : "off",
     view?.entries ?? false
   );
 }
 
-/** Change part of a session's view; the rest stays as last asked. */
-function changeView(
+/**
+ * Read a session's entries or not, as its session screen asks: the session
+ * is open while that screen shows, and its screen stays as it is.
+ */
+function changeEntries(
   hostId: string,
   sessionId: string,
-  change: Partial<View>
+  entries: boolean
 ): Promise<void> {
-  const now = usePhone.getState().views[readableKey(hostId, sessionId)] ?? {
-    entries: false,
-    screen: false,
-  };
-  // A screen shown asks for a fresh one; with one on, a change to
-  // something else keeps it as it is.
+  const now = usePhone.getState().views[readableKey(hostId, sessionId)];
   return setView(
     hostId,
     sessionId,
-    { ...now, ...change },
-    change.screen ? "fresh" : "kept"
+    { entries, screenFor: now?.screenFor ?? [], shown: true },
+    "kept"
   );
+}
+
+/**
+ * Pairings started so far, and cancels. Only the newest attempt's news is
+ * taken: one cancelled or followed by another says nothing when it ends.
+ */
+let pairAttempts = 0;
+
+/**
+ * Whether a pairing connects or shows its code. No other starts then: Rust
+ * keeps one pairing, and a second would cancel it.
+ */
+function pairingRuns(): boolean {
+  const { phase } = usePhone.getState().pairing;
+  return phase === "working" || phase === "code";
+}
+
+/**
+ * One pairing attempt, from `offer` (Rust's code step, once it reached the
+ * computer) to paired or failed; none while another runs.
+ */
+async function runPairing(
+  offer: () => Promise<string>,
+  byAccount: boolean
+): Promise<void> {
+  if (pairingRuns()) {
+    return;
+  }
+  pairAttempts += 1;
+  const attempt = pairAttempts;
+  const newest = () => attempt === pairAttempts;
+  usePhone.setState({ pairing: { phase: "working" } });
+  try {
+    const step = codeStep(await offer());
+    if (!newest()) {
+      // Cancelled while it connected, when Rust had no pairing to cancel
+      // yet. It has one now: stop it, unless a newer attempt is connecting,
+      // whose own pairing replaces this one in Rust (a cancel now could
+      // stop that one instead).
+      if (usePhone.getState().pairing.phase !== "working") {
+        await KriyonNative.cancelPairing().catch(() => undefined);
+      }
+      return;
+    }
+    usePhone.setState({
+      pairing: byAccount ? { ...step, byAccount: true } : step,
+    });
+    const host = await KriyonNative.finishPairing();
+    const hosts = await KriyonNative.hosts();
+    // The computer is paired either way; only the newest attempt says so.
+    usePhone.setState(
+      newest()
+        ? { hosts, pairing: { name: host.name, phase: "paired" } }
+        : { hosts }
+    );
+  } catch (error) {
+    if (newest()) {
+      usePhone.setState({
+        pairing: { phase: "failed", reason: wordsOf(error) },
+      });
+    }
+  }
 }
 
 /**
@@ -399,6 +489,8 @@ export const usePhone = create<PhoneStore>((set, get) => ({
     return true;
   },
   cancelPairing: async () => {
+    // The attempt on its way is no longer the newest: its news is dropped.
+    pairAttempts += 1;
     set({ pairing: { phase: "idle" } });
     await KriyonNative.cancelPairing().catch(() => undefined);
   },
@@ -419,9 +511,25 @@ export const usePhone = create<PhoneStore>((set, get) => ({
       (json) => (JSON.parse(json) as { bytes: string }).bytes || null,
       () => null
     ),
-  // The session stays open while its screen goes off (reading again).
-  hideScreen: (hostId, sessionId) =>
-    changeView(hostId, sessionId, { screen: false }),
+  hideScreen: (hostId, sessionId, asker) => {
+    const key = readableKey(hostId, sessionId);
+    const view = get().views[key];
+    if (!view?.screenFor.includes(asker)) {
+      return Promise.resolve();
+    }
+    const left = {
+      ...view,
+      screenFor: view.screenFor.filter((one) => one !== asker),
+    };
+    if (left.screenFor.length > 0) {
+      // Someone else still wants it: it stays on, and Rust hears nothing.
+      set((state) => ({ views: { ...state.views, [key]: left } }));
+      return Promise.resolve();
+    }
+    // Under its session screen it stays open with its screen off (reading
+    // again); opened only for an answer, it closes.
+    return setView(hostId, sessionId, left.shown ? left : null);
+  },
   deviceId: null,
   earlier: null,
   entriesChanged: ({ hostId, sessionId, summary }) =>
@@ -563,17 +671,36 @@ export const usePhone = create<PhoneStore>((set, get) => ({
   openReadable: (hostId, sessionId, entries = true) => {
     const key = readableKey(hostId, sessionId);
     set((state) => ({ reading: { ...state.reading, [key]: true } }));
-    return changeView(hostId, sessionId, { entries }).catch(
-      (error: unknown) => {
-        set((state) => ({ reading: without(state.reading, key) }));
-        throw error;
-      }
+    return changeEntries(hostId, sessionId, entries).catch((error: unknown) => {
+      set((state) => ({ reading: without(state.reading, key) }));
+      throw error;
+    });
+  },
+  showScreen: (hostId, sessionId, asker) => {
+    const view =
+      get().views[readableKey(hostId, sessionId)] ??
+      (asker === "answer"
+        ? { entries: false, screenFor: [], shown: false }
+        : null);
+    if (!view) {
+      return Promise.resolve();
+    }
+    // A fresh screen each time, also for one on already: whoever asks
+    // hasn't seen it yet.
+    return setView(
+      hostId,
+      sessionId,
+      {
+        ...view,
+        screenFor: [...view.screenFor.filter((one) => one !== asker), asker],
+      },
+      "fresh"
     );
   },
-  // On the session open (openReadable): a fresh screen each time.
-  showScreen: (hostId, sessionId) =>
-    changeView(hostId, sessionId, { screen: true }),
   pair: async (inviteText) => {
+    if (pairingRuns()) {
+      return;
+    }
     if (inviteText.trim() === "") {
       set({
         pairing: {
@@ -594,35 +721,11 @@ export const usePhone = create<PhoneStore>((set, get) => ({
       });
       return;
     }
-    set({ pairing: { phase: "working" } });
-    try {
-      set({ pairing: codeStep(await KriyonNative.pair(text)) });
-      const host = await KriyonNative.finishPairing();
-      set({
-        hosts: await KriyonNative.hosts(),
-        pairing: { name: host.name, phase: "paired" },
-      });
-    } catch (error) {
-      set({ pairing: { phase: "failed", reason: wordsOf(error) } });
-    }
+    await runPairing(() => KriyonNative.pair(text), false);
   },
   pairByAccount: async (hostId) => {
-    set({ pairing: { phase: "working" }, screen: { kind: "pair" } });
-    try {
-      set({
-        pairing: {
-          ...codeStep(await KriyonNative.pairByAccount(hostId)),
-          byAccount: true,
-        },
-      });
-      const host = await KriyonNative.finishPairing();
-      set({
-        hosts: await KriyonNative.hosts(),
-        pairing: { name: host.name, phase: "paired" },
-      });
-    } catch (error) {
-      set({ pairing: { phase: "failed", reason: wordsOf(error) } });
-    }
+    set({ screen: { kind: "pair" } });
+    await runPairing(() => KriyonNative.pairByAccount(hostId), true);
   },
   pairing: { phase: "idle" },
   push: null,
@@ -632,7 +735,7 @@ export const usePhone = create<PhoneStore>((set, get) => ({
     const view = get().views[readableKey(hostId, sessionId)];
     // Only an open session's, and only a change.
     if (view && view.entries !== on) {
-      changeView(hostId, sessionId, { entries: on }).catch(() => undefined);
+      changeEntries(hostId, sessionId, on).catch(() => undefined);
     }
   },
   retryReadable: (hostId, sessionId) => {
@@ -642,8 +745,8 @@ export const usePhone = create<PhoneStore>((set, get) => ({
     }
     set((state) => ({ readable: without(state.readable, key) }));
     // The session stays open: its entries off, then on, are read afresh.
-    changeView(hostId, sessionId, { entries: false }).catch(() => undefined);
-    changeView(hostId, sessionId, { entries: true }).catch(() => undefined);
+    changeEntries(hostId, sessionId, false).catch(() => undefined);
+    changeEntries(hostId, sessionId, true).catch(() => undefined);
   },
   screen: { kind: "home" },
   views: {},
@@ -688,7 +791,8 @@ export const usePhone = create<PhoneStore>((set, get) => ({
         startError: null,
       }));
       // Alerts come once Rust is up: it seals the token for each computer.
-      set({ push: await registerPush() });
+      // A token renewed later says again where they stand.
+      set({ push: await registerPush((push) => set({ push })) });
     } catch (error) {
       set({ startError: wordsOf(error) });
     }

@@ -237,6 +237,31 @@ test("a waiting sign-in can be cancelled or its page opened again", async () => 
   ).toBeOnTheScreen();
 });
 
+test("a sign-in page that isn't https is never opened, and the person is told", async () => {
+  const opened = jest
+    .spyOn(Linking, "openURL")
+    .mockResolvedValue(true as never);
+  native.relay.mockResolvedValue(
+    view({
+      signIn: {
+        userCode: "ABCD1234",
+        verificationUri: "https://web.test/device",
+        verificationUriComplete: "intent://web.test/device#Intent;end",
+      },
+    })
+  );
+  await render(<RelaySection />);
+  await fireEvent.press(
+    await screen.findByRole("button", { name: "Open the page again" })
+  );
+  expect(
+    await screen.findByText(
+      "The sign-in page couldn't be opened. Cancel, then sign in again."
+    )
+  ).toBeOnTheScreen();
+  expect(opened).not.toHaveBeenCalled();
+});
+
 test("turning the relay on reads the account again; a reload keeps the old until the new comes", async () => {
   const account = {
     blocked: false,

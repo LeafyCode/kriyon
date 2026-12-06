@@ -16,8 +16,15 @@ import { TerminalView } from "./TerminalView.tsx";
 
 const injected: string[] = [];
 let pageProps: {
+  onContentProcessDidTerminate: () => void;
   onMessage: (event: { nativeEvent: { data: string } }) => void;
+  onRenderProcessGone: () => void;
+  onShouldStartLoadWithRequest: (request: { url: string }) => boolean;
+  originWhitelist: string[];
+  setSupportMultipleWindows: boolean;
 };
+/** Pages made so far, and how often one was told to load again. */
+const pages = { made: 0, reloads: 0 };
 
 jest.mock("react-native-webview", () => {
   const React = jest.requireActual<typeof import("react")>("react");
@@ -28,7 +35,13 @@ jest.mock("react-native-webview", () => {
       pageProps = props;
       React.useImperativeHandle(ref, () => ({
         injectJavaScript: (code: string) => injected.push(code),
+        reload: () => {
+          pages.reloads += 1;
+        },
       }));
+      React.useEffect(() => {
+        pages.made += 1;
+      }, []);
       return <View testID="terminal-page" />;
     }),
   };
@@ -111,7 +124,13 @@ beforeEach(() => {
   jest.clearAllMocks();
   injected.length = 0;
   frameListeners.length = 0;
+  pages.made = 0;
+  pages.reloads = 0;
   usePhone.setState(usePhone.getInitialState());
+  // The session is open, as its session screen leaves it for the terminal.
+  usePhone.setState({
+    views: { [`${MAC}/s1`]: { entries: false, screenFor: [], shown: true } },
+  });
 });
 
 test("the session's screen comes on in Rust, and its frames reach the page once it is ready", async () => {
@@ -520,6 +539,68 @@ test("a Controller tells the computer the phone's own size, once for each new si
   expect(native.resize).toHaveBeenLastCalledWith(MAC, "s1", 80, 20);
 });
 
+/** The computer's screen stream sends `frame` for the session. */
+async function screenFrame(frame: number[]) {
+  await act(() => {
+    for (const listener of frameListeners) {
+      listener({ frame: new Uint8Array(frame), hostId: MAC, sessionId: "s1" });
+    }
+  });
+}
+
+/** A whole screen, 80 × 24. */
+const SCREEN = [1, 0, 80, 0, 24, 0];
+
+test("a size the computer refused before its first screen is told again once the screen comes", async () => {
+  // Seen: the page measured the phone before the first screen came, the
+  // size was refused (no screen yet), and the session kept the computer's.
+  usePhone.setState({ states: { [MAC]: state({}, "host") } });
+  native.resize.mockRejectedValueOnce(new Error("no screen yet"));
+  await render(<TerminalView hostId={MAC} sessionId="s1" />);
+  await pageReady();
+  await pageSize(80, 40);
+  expect(native.resize).toHaveBeenCalledTimes(1);
+  await screenFrame(SCREEN);
+  expect(native.resize).toHaveBeenCalledTimes(2);
+  expect(native.resize).toHaveBeenLastCalledWith(MAC, "s1", 80, 40);
+  // Taken this time: more screens, or output, tell nothing again.
+  await screenFrame(SCREEN);
+  await screenFrame([0, 104, 105]);
+  expect(native.resize).toHaveBeenCalledTimes(2);
+});
+
+test("a refusal that comes after the screen it waited for is still told again", async () => {
+  usePhone.setState({ states: { [MAC]: state({}, "host") } });
+  let refuse: (error: Error) => void = () => undefined;
+  native.resize.mockReturnValueOnce(
+    new Promise((_taken, no) => {
+      refuse = no;
+    })
+  );
+  await render(<TerminalView hostId={MAC} sessionId="s1" />);
+  await pageReady();
+  await pageSize(80, 40);
+  // The screen comes while the size is still on its way to being refused.
+  await screenFrame(SCREEN);
+  expect(native.resize).toHaveBeenCalledTimes(1);
+  await act(async () => {
+    refuse(new Error("no screen yet"));
+    await Promise.resolve();
+  });
+  expect(native.resize).toHaveBeenCalledTimes(2);
+});
+
+test("a size refused with no new screen is not told again and again", async () => {
+  usePhone.setState({ states: { [MAC]: state({}, "host") } });
+  native.resize.mockRejectedValue(new Error("not connected"));
+  await render(<TerminalView hostId={MAC} sessionId="s1" />);
+  await pageReady();
+  await screenFrame(SCREEN);
+  await pageSize(80, 40);
+  await act(() => Promise.resolve());
+  expect(native.resize).toHaveBeenCalledTimes(1);
+});
+
 test("a Viewer never sizes the computer's session", async () => {
   usePhone.setState({ states: { [MAC]: state({ role: "viewer" }, "host") } });
   await render(<TerminalView hostId={MAC} sessionId="s1" />);
@@ -681,4 +762,85 @@ test("rows free above the screen fill with the newest earlier output, asked once
   ).toBe(true);
   // Not the Earlier output panel: nothing covers the screen.
   expect(usePhone.getState().earlier).toBeNull();
+});
+
+test("the page loads nothing but itself, and opens no window", async () => {
+  // A link in the output must never leave the page: refused by the web
+  // view, an address would be handed to the phone to open.
+  usePhone.setState({ states: { [MAC]: state({}, "host") } });
+  await render(<TerminalView hostId={MAC} sessionId="s1" />);
+  const load = (url: string) => pageProps.onShouldStartLoadWithRequest({ url });
+  expect(load("about:blank")).toBe(true);
+  for (const url of [
+    "https://evil.test/",
+    "http://evil.test/",
+    "intent://evil.test#Intent;scheme=https;end",
+    "javascript:alert(1)",
+    "file:///etc/hosts",
+    "about:blank#x",
+    "",
+  ]) {
+    expect(load(url)).toBe(false);
+  }
+  // Every address reaches that check: none is passed on to the phone.
+  expect(pageProps.originWhitelist).toEqual(["*"]);
+  expect(pageProps.setSupportMultipleWindows).toBe(false);
+});
+
+test("a page whose process Android ended is made again, and gets the screen afresh", async () => {
+  // Android can't use a web view again once its process is gone: reload
+  // does nothing there, and the terminal stayed blank.
+  usePhone.setState({ states: { [MAC]: state({}, "host") } });
+  await render(<TerminalView hostId={MAC} sessionId="s1" />);
+  await pageReady();
+  expect(pages.made).toBe(1);
+  native.setView.mockClear();
+  await act(() => pageProps.onRenderProcessGone());
+  expect(pages.made).toBe(2);
+  // Frames wait for the new page, which then asks for the whole screen.
+  await screenFrame([0, 104, 105]);
+  expect(injected.some((code) => code.includes("AGhp"))).toBe(false);
+  await pageReady();
+  expect(native.setView).toHaveBeenLastCalledWith(
+    MAC,
+    "s1",
+    expect.any(Number),
+    true,
+    "fresh",
+    false
+  );
+});
+
+test("a page whose process iOS ended is loaded again", async () => {
+  usePhone.setState({ states: { [MAC]: state({}, "host") } });
+  await render(<TerminalView hostId={MAC} sessionId="s1" />);
+  await pageReady();
+  await act(() => pageProps.onContentProcessDidTerminate());
+  expect(pages.reloads).toBe(1);
+  expect(pages.made).toBe(1);
+});
+
+test("earlier output whose page's process ended is drawn again on a new page", async () => {
+  // Its page holds up to 4 MB of output: the likeliest one to be ended.
+  usePhone.setState({ states: { [MAC]: state({}, "host") } });
+  native.earlierOutput.mockResolvedValue('{"cols":120,"bytes":"b2sNCg=="}');
+  await render(<TerminalView hostId={MAC} sessionId="s1" />);
+  await fireEvent.press(screen.getByRole("button", { name: "Earlier output" }));
+  await pageReady();
+  await act(() =>
+    pageProps.onMessage({ nativeEvent: { data: '{"type":"drawn"}' } })
+  );
+  const { made } = pages;
+  injected.length = 0;
+  await act(() => pageProps.onRenderProcessGone());
+  expect(pages.made).toBe(made + 1);
+  expect(
+    screen.getByRole("progressbar", { name: "Getting the earlier output" })
+  ).toBeOnTheScreen();
+  await pageReady();
+  expect(
+    injected.some((code) =>
+      code.includes('window.kriyon.history(120,"b2sNCg==")')
+    )
+  ).toBe(true);
 });

@@ -91,6 +91,27 @@ test("a token the push service renews goes to Rust again", async () => {
   expect(native.setPushToken).toHaveBeenLastCalledWith("c3d4", "apns");
 });
 
+test("a renewed token that didn't reach Rust says alerts can't arrive, not that they are on", async () => {
+  permissions.mockResolvedValue({ granted: true } as never);
+  token.mockResolvedValue({ data: "a1b2", type: "ios" });
+  native.setPushToken.mockResolvedValue(true);
+  const renewed = jest.fn();
+  expect(await registerPush(renewed)).toBe("on");
+  const [listener] = rotated.mock.calls[0] as unknown as [
+    (next: { data: string; type: string }) => void,
+  ];
+  native.setPushToken.mockRejectedValueOnce(new Error("store is locked"));
+  listener({ data: "c3d4", type: "ios" });
+  await Promise.resolve();
+  await Promise.resolve();
+  expect(renewed).toHaveBeenLastCalledWith("unavailable: store is locked");
+  // The next renewal that arrives says they are on again.
+  listener({ data: "e5f6", type: "ios" });
+  await Promise.resolve();
+  await Promise.resolve();
+  expect(renewed).toHaveBeenLastCalledWith("on");
+});
+
 test("an Android build without a Firebase file says so, and asks nothing", async () => {
   native.hasPushService.mockReturnValue(false);
   expect(await registerPush()).toBe("needs Firebase");

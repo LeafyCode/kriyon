@@ -3,6 +3,7 @@ import type { HostSummary } from "../../../../src/remote/hostSummary.ts";
 import type { PairedHost } from "../../modules/kriyon-native/index.ts";
 import { KriyonNative } from "../../modules/kriyon-native/index.ts";
 import { readableKey, toBase64, usePhone } from "./phone.ts";
+import { registerPush } from "./push.ts";
 
 jest.mock("../../modules/kriyon-native/index.ts", () => ({
   KriyonNative: {
@@ -19,6 +20,7 @@ jest.mock("../../modules/kriyon-native/index.ts", () => ({
     input: jest.fn(),
     loadOlder: jest.fn(),
     pair: jest.fn(),
+    pairByAccount: jest.fn(),
     setAlerts: jest.fn(),
     setLook: jest.fn(() => Promise.resolve()),
     setView: jest.fn(),
@@ -102,6 +104,16 @@ test("the phone's theme starts as the person left it, and a new one is kept", as
   expect(native.setLook).toHaveBeenLastCalledWith("nord");
 });
 
+test("alerts follow a push token renewed later: one that didn't reach Rust is said", async () => {
+  native.start.mockResolvedValue(MAC);
+  native.hosts.mockResolvedValue([]);
+  await usePhone.getState().start("Test phone");
+  expect(usePhone.getState().push).toBe("on");
+  const [renewed] = jest.mocked(registerPush).mock.calls[0] ?? [];
+  renewed?.("unavailable: store is locked");
+  expect(usePhone.getState().push).toBe("unavailable: store is locked");
+});
+
 test("a start that fails says why", async () => {
   native.start.mockRejectedValue(new Error("keychain read failed (-25308)"));
   await usePhone.getState().start("Test phone");
@@ -175,6 +187,98 @@ test("backing out of a pairing cancels it in Rust", async () => {
   await usePhone.getState().cancelPairing();
   expect(native.cancelPairing).toHaveBeenCalled();
   expect(usePhone.getState().pairing.phase).toBe("idle");
+});
+
+/** A promise settled from outside, as a native call still on its way. */
+function pending<T>() {
+  let resolve: (value: T) => void = () => undefined;
+  let reject: (error: Error) => void = () => undefined;
+  const promise = new Promise<T>((yes, no) => {
+    resolve = yes;
+    reject = no;
+  });
+  return { promise, reject, resolve };
+}
+
+/** Let what waits on settled promises run. */
+function settle() {
+  return new Promise<void>((done) => {
+    setTimeout(done, 0);
+  });
+}
+
+test("Cancel while still connecting cancels: the code never shows, and Rust's pairing is stopped once it has one", async () => {
+  // Seen: Cancel during "Connecting…" went home, then the code showed
+  // anyway, since Rust had no pairing to cancel until it had connected.
+  native.cancelPairing.mockResolvedValue();
+  const offer = pending<string>();
+  native.pair.mockReturnValue(offer.promise);
+  const pairing = usePhone.getState().pair("kriyon-pair:1:ab");
+  expect(usePhone.getState().pairing.phase).toBe("working");
+  await usePhone.getState().cancelPairing();
+  expect(native.cancelPairing).toHaveBeenCalledTimes(1);
+  offer.resolve('{"code":"123456"}');
+  await pairing;
+  expect(usePhone.getState().pairing).toEqual({ phase: "idle" });
+  expect(native.cancelPairing).toHaveBeenCalledTimes(2);
+  expect(native.finishPairing).not.toHaveBeenCalled();
+});
+
+test("a cancelled pairing that fails later says nothing over the one that followed", async () => {
+  native.cancelPairing.mockResolvedValue();
+  const first = pending<string>();
+  native.pair.mockReturnValueOnce(first.promise);
+  const cancelled = usePhone.getState().pair("kriyon-pair:1:ab");
+  await usePhone.getState().cancelPairing();
+  native.pair.mockResolvedValueOnce('{"code":"654321"}');
+  native.finishPairing.mockReturnValue(new Promise(() => undefined));
+  usePhone.getState().pair("kriyon-pair:1:cd");
+  await settle();
+  expect(usePhone.getState().pairing).toMatchObject({ code: "654321" });
+  first.reject(new Error("that computer didn't answer"));
+  await cancelled;
+  expect(usePhone.getState().pairing).toMatchObject({
+    code: "654321",
+    phase: "code",
+  });
+});
+
+test("a cancelled pairing that connects while the next still connects is left for the next to replace", async () => {
+  // Rust keeps one pairing: cancelling now could stop the next one's,
+  // which replaces this one when it comes.
+  native.cancelPairing.mockResolvedValue();
+  const first = pending<string>();
+  const second = pending<string>();
+  native.pair
+    .mockReturnValueOnce(first.promise)
+    .mockReturnValueOnce(second.promise);
+  native.finishPairing.mockReturnValue(new Promise(() => undefined));
+  const cancelled = usePhone.getState().pair("kriyon-pair:1:ab");
+  await usePhone.getState().cancelPairing();
+  usePhone.getState().pair("kriyon-pair:1:cd");
+  first.resolve('{"code":"111111"}');
+  await cancelled;
+  expect(native.cancelPairing).toHaveBeenCalledTimes(1);
+  expect(usePhone.getState().pairing.phase).toBe("working");
+  second.resolve('{"code":"222222"}');
+  await settle();
+  expect(usePhone.getState().pairing).toMatchObject({ code: "222222" });
+});
+
+test("a second pairing asked while one connects or shows its code is not started", async () => {
+  native.pair.mockReturnValue(new Promise(() => undefined));
+  usePhone.getState().pair("kriyon-pair:1:ab");
+  usePhone.getState().pair("kriyon-pair:1:ab");
+  expect(native.pair).toHaveBeenCalledTimes(1);
+  usePhone.setState({ pairing: { code: "123456", phase: "code" } });
+  await usePhone.getState().pair("kriyon-pair:1:cd");
+  await usePhone.getState().pair("not a code");
+  await usePhone.getState().pairByAccount(STUDIO);
+  expect(native.pair).toHaveBeenCalledTimes(1);
+  expect(native.pairByAccount).not.toHaveBeenCalled();
+  // The code showing stays; pairing by account still shows its screen.
+  expect(usePhone.getState().pairing).toMatchObject({ code: "123456" });
+  expect(usePhone.getState().screen).toEqual({ kind: "pair" });
 });
 
 test("the phone's Back goes home from any screen, and leaves the app from home", () => {
@@ -256,8 +360,8 @@ test("each change to a session's view goes to Rust whole, numbered, without wait
   const { closeReadable, hideScreen, openReadable, showScreen } =
     usePhone.getState();
   openReadable(MAC, "s");
-  showScreen(MAC, "s");
-  hideScreen(MAC, "s");
+  showScreen(MAC, "s", "terminal");
+  hideScreen(MAC, "s", "terminal");
   closeReadable(MAC, "s");
   const asked = viewsAsked();
   expect(
@@ -333,22 +437,84 @@ test("views are numbered above any a run of the app before could have asked", as
 
 test("a screen asked for again comes fresh; one already on stays as it is otherwise", async () => {
   native.setView.mockResolvedValue();
-  const { openReadable, retryReadable, showScreen } = usePhone.getState();
-  await showScreen(MAC, "s1");
-  await showScreen(MAC, "s1");
+  const { openReadable, readEntries, showScreen } = usePhone.getState();
   await openReadable(MAC, "s1");
+  await showScreen(MAC, "s1", "terminal");
+  await showScreen(MAC, "s1", "terminal");
+  readEntries(MAC, "s1", false);
   expect(viewsAsked().map(([, , screen]) => screen)).toEqual([
+    "off",
     "fresh",
     "fresh",
     "kept",
   ]);
-  retryReadable(MAC, "s1");
+});
+
+test("the terminal's screen is shown or hidden only on an open session", async () => {
+  // Seen leaving a session from its terminal: the session closed, then the
+  // terminal's own goodbye turned its screen off, which opened it again.
+  native.setView.mockResolvedValue();
+  const { closeReadable, hideScreen, openReadable, showScreen } =
+    usePhone.getState();
+  await showScreen(MAC, "s1", "terminal");
+  await hideScreen(MAC, "s1", "terminal");
+  expect(native.setView).not.toHaveBeenCalled();
+  await openReadable(MAC, "s1");
+  await showScreen(MAC, "s1", "terminal");
+  await closeReadable(MAC, "s1");
+  native.setView.mockClear();
+  await hideScreen(MAC, "s1", "terminal");
+  expect(native.setView).not.toHaveBeenCalled();
+  expect(usePhone.getState().views).toEqual({});
+});
+
+test("a session's screen stays on until everyone who asked for it has let it go", async () => {
+  native.setView.mockResolvedValue();
+  const { hideScreen, openReadable, showScreen } = usePhone.getState();
+  await openReadable(MAC, "s1");
+  await showScreen(MAC, "s1", "answer");
+  await showScreen(MAC, "s1", "terminal");
+  native.setView.mockClear();
+  // The answer is done; the terminal still shows.
+  await hideScreen(MAC, "s1", "answer");
+  // Hidden twice by one asker: still only its own ask.
+  await hideScreen(MAC, "s1", "answer");
+  expect(native.setView).not.toHaveBeenCalled();
+  await hideScreen(MAC, "s1", "terminal");
+  expect(
+    viewsAsked().map(([, open, screen, entries]) => [open, screen, entries])
+  ).toEqual([[true, "off", true]]);
+});
+
+test("an answer opens a session that isn't open for its screen, and closes it after", async () => {
+  // From Home, where no session is open.
+  native.setView.mockResolvedValue();
+  const { hideScreen, showScreen } = usePhone.getState();
+  await showScreen(MAC, "s1", "answer");
+  await hideScreen(MAC, "s1", "answer");
+  expect(
+    viewsAsked().map(([, open, screen, entries]) => [open, screen, entries])
+  ).toEqual([
+    [true, "fresh", false],
+    [false, "off", false],
+  ]);
+  expect(usePhone.getState().views).toEqual({});
+});
+
+test("a session opened for an answer stays open once its own screen shows it", async () => {
+  native.setView.mockResolvedValue();
+  const { hideScreen, openReadable, showScreen } = usePhone.getState();
+  await showScreen(MAC, "s1", "answer");
+  // The person opens the session while the answer is on its way.
+  await openReadable(MAC, "s1");
+  await hideScreen(MAC, "s1", "answer");
+  expect(viewsAsked().at(-1)?.slice(1)).toEqual([true, "off", true]);
 });
 
 test("forgetting a computer forgets its sessions' views", async () => {
   native.setView.mockResolvedValue();
   native.forget.mockResolvedValue();
-  await usePhone.getState().showScreen(MAC, "s1");
+  await usePhone.getState().openReadable(MAC, "s1");
   await usePhone.getState().forget(MAC);
   expect(usePhone.getState().views).toEqual({});
 });
@@ -412,7 +578,7 @@ test("trying again asks Rust for the entries afresh, the session staying open", 
   native.setView.mockResolvedValue();
   const { openReadable, retryReadable, showScreen } = usePhone.getState();
   await openReadable(MAC, "s1");
-  await showScreen(MAC, "s1");
+  await showScreen(MAC, "s1", "terminal");
   usePhone.setState({
     readable: {
       [readableKey(MAC, "s1")]: {

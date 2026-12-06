@@ -30,6 +30,7 @@ import {
   useLook,
   useNow,
 } from "../kit.tsx";
+import type { Answered } from "../state/answer.ts";
 import {
   homeLists,
   linkWords,
@@ -40,7 +41,7 @@ import {
 } from "../state/home.ts";
 import { usePhone } from "../state/phone.ts";
 import { fonts } from "../theme.ts";
-import { type Answered, Answers } from "./Answers.tsx";
+import { Answers } from "./Answers.tsx";
 
 /** How many idle sessions show before "Show all". */
 const IDLE_SHOWN = 5;
@@ -179,7 +180,7 @@ function AskingCard({
         session={session}
       />
       {question ? <Text style={text.body}>{question.text}</Text> : null}
-      {here ? (
+      {here && question ? (
         <Answers
           hostId={host.hostId}
           onAnswered={setAnswered}

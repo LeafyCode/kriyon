@@ -95,7 +95,15 @@ export function alertsCanWork(status: PushStatus | null): boolean {
   return !(status === "needs Firebase" || status?.startsWith("unavailable"));
 }
 
-export async function registerPush(): Promise<PushStatus> {
+/**
+ * Ask to show alerts and give Rust this phone's push token: where alerts
+ * stand. Each token the push service renews later goes to Rust too, and
+ * `renewed` hears where alerts stand then: a token that didn't reach Rust
+ * means they can't arrive, whatever was said before.
+ */
+export async function registerPush(
+  renewed: (status: PushStatus) => void = () => undefined
+): Promise<PushStatus> {
   if (!KriyonNative.hasPushService()) {
     // An Android build without the person's Firebase file (app.config.ts):
     // no token can come, so don't ask to show alerts that can't arrive.
@@ -112,7 +120,9 @@ export async function registerPush(): Promise<PushStatus> {
     renewals =
       status === "on"
         ? addPushTokenListener((next) => {
-            give(next).catch(() => undefined);
+            give(next).then(renewed, (error: unknown) =>
+              renewed(`unavailable: ${wordsOf(error)}`)
+            );
           })
         : null;
     return status;

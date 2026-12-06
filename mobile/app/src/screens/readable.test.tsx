@@ -636,3 +636,92 @@ test("how an answer went doesn't linger into the next question", async () => {
   );
   expect(screen.queryByText("Answered.")).toBeNull();
 });
+
+/** A session that asks `text` with `options`, as the computer says it. */
+function askingOf(text: string, options: string[]): HostSummary {
+  const summary = asController(true);
+  return {
+    ...summary,
+    sessions: summary.sessions.map((one) => ({
+      ...one,
+      question: { options, text },
+    })),
+  };
+}
+
+const NOTHING_READ: ReadableSummary = {
+  entries: [{ kind: "you", seq: 1, text: "Clean up the branches" }],
+  moreOlder: false,
+  older: [],
+  unavailable: null,
+};
+
+test("an answer tapped for one question is never sent to another that took its place", async () => {
+  // The digit means a choice of the question tapped: on another question
+  // it would pick something the person never read.
+  usePhone.setState({
+    states: { [MAC]: askingOf("Run the tests?", ["Yes", "No"]) },
+  });
+  await render(<SessionScreen hostId={MAC} sessionId="s1" />);
+  await act(() => send(NOTHING_READ));
+  await fireEvent.press(screen.getByRole("button", { name: "1. Yes" }));
+  // Before its screen comes, Claude asks something else.
+  await act(() =>
+    usePhone
+      .getState()
+      .hostChanged(
+        askingOf("Delete the old branches?", ["Delete them", "Keep them"])
+      )
+  );
+  await screenFrame(SCREEN);
+  expect(native.input).not.toHaveBeenCalled();
+  expect(
+    screen.getByText("The question changed, so your answer wasn't sent.")
+  ).toBeOnTheScreen();
+  // Its screen goes off again, as it was.
+  expect(viewsAsked().at(-1)).toEqual([true, false, true]);
+  // The new question can be answered.
+  expect(screen.getByRole("button", { name: "1. Delete them" })).toBeEnabled();
+});
+
+test("an answer isn't sent once its question is gone", async () => {
+  usePhone.setState({ states: { [MAC]: asController(true) } });
+  await render(<SessionScreen hostId={MAC} sessionId="s1" />);
+  await act(() => send(CONVERSATION));
+  await fireEvent.press(screen.getByRole("button", { name: "1. Yes, fix it" }));
+  // Answered at the computer meanwhile: nothing is asked now.
+  await act(() => usePhone.getState().hostChanged(asController(false)));
+  await screenFrame(SCREEN);
+  expect(native.input).not.toHaveBeenCalled();
+  expect(
+    screen.getByText("The question changed, so your answer wasn't sent.")
+  ).toBeOnTheScreen();
+});
+
+test("leaving a session from its terminal closes it, and nothing opens it again", async () => {
+  const view = await render(
+    <SessionScreen hostId={MAC} initialView="terminal" sessionId="s1" />
+  );
+  await act(() => Promise.resolve());
+  await view.unmount();
+  await act(() => Promise.resolve());
+  expect(viewsAsked().at(-1)).toEqual([false, false, false]);
+});
+
+test("an answer that ends under the terminal leaves the terminal's screen on", async () => {
+  usePhone.setState({ states: { [MAC]: asController(true) } });
+  await render(<SessionScreen hostId={MAC} sessionId="s1" />);
+  await act(() => send(CONVERSATION));
+  await fireEvent.press(screen.getByRole("button", { name: "1. Yes, fix it" }));
+  await screenFrame(SCREEN);
+  expect(native.input).toHaveBeenCalledTimes(1);
+  // The person goes to the terminal before the computer's word comes.
+  await fireEvent.press(screen.getByRole("tab", { name: "Terminal" }));
+  await act(() => Promise.resolve());
+  await screenFrame([2, 1]);
+  expect(viewsAsked().at(-1)).toEqual([true, true, false]);
+  // Back on the readable view, nobody wants the screen: off.
+  await fireEvent.press(screen.getByRole("tab", { name: "Readable" }));
+  await act(() => Promise.resolve());
+  expect(viewsAsked().at(-1)).toEqual([true, false, true]);
+});

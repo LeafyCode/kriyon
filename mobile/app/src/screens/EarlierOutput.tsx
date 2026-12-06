@@ -5,7 +5,7 @@
  * page draws it at the session's width and scrolls through every line;
  * nothing typed goes to it, and its page never sets the session's size.
  */
-import { useRef, useState } from "react";
+import { useReducer, useRef, useState } from "react";
 import { StyleSheet, Text, View } from "react-native";
 import { terminalTheme } from "../../../../src/theme/terminalTheme.ts";
 import { Button, useLook, WaitingCover } from "../kit.tsx";
@@ -30,6 +30,13 @@ export function EarlierOutput({
   // What is on its way, until the page says it has drawn it: asked for,
   // then drawn on a fresh page, never a blank panel meanwhile.
   const [waiting, setWaiting] = useState<string | null>(null);
+  // The phone ended the page's process (it can hold 4 MB of output): a new
+  // page is made, which draws the output again.
+  const [pageMade, makePageAgain] = useReducer((made: number) => made + 1, 0);
+  const pageEnded = () => {
+    setWaiting("Getting the earlier output");
+    makePageAgain();
+  };
   const shownHere =
     earlier?.hostId === hostId && earlier.sessionId === sessionId;
   const asked = shownHere && earlier.bytes === null;
@@ -100,7 +107,8 @@ export function EarlierOutput({
           <Page
             accessibilityLabel="Earlier output"
             // A new answer (all of it, say) is drawn on a fresh page.
-            key={`${older}-${bytes?.length ?? 0}`}
+            key={`${pageMade}-${older}-${bytes?.length ?? 0}`}
+            onContentProcessDidTerminate={pageEnded}
             onMessage={(event) => {
               // Ready, and drawn: its size is never the session's.
               const kind = readPageMessage(event.nativeEvent.data)?.type;
@@ -112,7 +120,7 @@ export function EarlierOutput({
                 setWaiting(null);
               }
             }}
-            originWhitelist={["about:blank"]}
+            onRenderProcessGone={pageEnded}
             ref={page}
             source={PAGE_SOURCE}
             style={{ backgroundColor: t.bg }}

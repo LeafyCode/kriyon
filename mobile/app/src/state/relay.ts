@@ -13,6 +13,24 @@ import {
 } from "../../modules/kriyon-native/index.ts";
 import { wordsOf } from "./words.ts";
 
+/** A whole https address. */
+const HTTPS = /^https:\/\/\S+$/i;
+
+/**
+ * Open `url` in the phone's browser, only if it is an https page: the phone
+ * hands any other kind (`intent:`, `file:`, `javascript:`) to whatever app
+ * takes it. Resolves to whether it opened.
+ */
+export function openHttps(url: string): Promise<boolean> {
+  if (!HTTPS.test(url)) {
+    return Promise.resolve(false);
+  }
+  return Linking.openURL(url).then(
+    () => true,
+    () => false
+  );
+}
+
 interface RelayStore {
   account: RelayAccount | null;
   /** Stop the sign-in in progress. */
@@ -21,6 +39,8 @@ interface RelayStore {
   error: string | null;
   /** Read the relay, and the account while signed in. */
   load: () => Promise<void>;
+  /** Open the page of the sign-in in progress again. */
+  openSignInPage: () => Promise<void>;
   setOn: (on: boolean) => Promise<void>;
   /** Start a device sign-in: show the code, open the page, wait. */
   signIn: () => Promise<void>;
@@ -54,6 +74,16 @@ export const useRelay = create<RelayStore>((set, get) => {
     }
   }
 
+  /** Open a sign-in's page, saying so when it couldn't be opened. */
+  async function openPage(page: string): Promise<void> {
+    const opened = await openHttps(page);
+    set({
+      error: opened
+        ? null
+        : "The sign-in page couldn't be opened. Cancel, then sign in again.",
+    });
+  }
+
   /** Read the relay until the sign-in in progress shows its code (a few
    * tries, half a second apart), so the waiting screen can show it. */
   async function showCodeWhenStarted(triesLeft = 10): Promise<void> {
@@ -82,6 +112,12 @@ export const useRelay = create<RelayStore>((set, get) => {
         set({ view: await KriyonNative.relay() });
         await readAccount();
       }),
+    openSignInPage: async () => {
+      const page = get().view?.signIn?.verificationUriComplete;
+      if (page) {
+        await openPage(page);
+      }
+    },
     setOn: (on) =>
       attempt(async () => {
         set({ view: await KriyonNative.relaySetOn(on) });
@@ -95,9 +131,7 @@ export const useRelay = create<RelayStore>((set, get) => {
         if (view) {
           set({ view: { ...view, signIn } });
         }
-        await Linking.openURL(signIn.verificationUriComplete).catch(
-          () => undefined
-        );
+        await openPage(signIn.verificationUriComplete);
         await KriyonNative.relayWaitSignIn();
         await get().load();
       }),

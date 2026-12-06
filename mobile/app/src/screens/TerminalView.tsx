@@ -8,11 +8,12 @@
  * the computer's columns, shrunk to fit the phone's width unless the
  * person turns that off (then it scrolls sideways).
  */
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useReducer, useRef, useState } from "react";
 import { Pressable, Text, TextInput, View } from "react-native";
 import type { Typing } from "../../../../src/remote/hostSummary.ts";
 import {
   askLine,
+  decodeScreenFrame,
   linkLine,
   noteLine,
   typedLastLine,
@@ -98,6 +99,7 @@ export function TerminalView({
   const waiting = useRef<string[]>([]);
   const fresh = useRef(false);
   const loads = useRef(0);
+  const [pageMade, makePageAgain] = useReducer((made: number) => made + 1, 0);
   const [note, setNote] = useState<string | null>(null);
   // Whether a screen has come yet: until then, it says it is getting one.
   const [seen, setSeen] = useState(false);
@@ -125,6 +127,11 @@ export function TerminalView({
   // (ADR-0063). Told again for each new size, and after typing was off.
   const [size, setSize] = useState<{ cols: number; rows: number } | null>(null);
   const told = useRef<string | null>(null);
+  // The computer takes a size only once it has sent the screen (and again
+  // on each new link), so a size it refused is told again when a whole
+  // screen comes: `screens` counts them, `sizeTurn` runs the telling again.
+  const screens = useRef(0);
+  const [sizeTurn, tellSizeAgain] = useReducer((turn: number) => turn + 1, 0);
   // The newest earlier output was asked for the rows above the screen:
   // once while shown, and again for a new page.
   const tailAsked = useRef(false);
@@ -137,6 +144,7 @@ export function TerminalView({
       setNote(null);
     }
   }, [mayType]);
+  // biome-ignore lint/correctness/useExhaustiveDependencies: `sizeTurn` is the re-run trigger (a whole screen came), not a value the body reads.
   useEffect(() => {
     if (!mayType) {
       told.current = null;
@@ -150,16 +158,25 @@ export function TerminalView({
       return;
     }
     told.current = said;
+    const before = screens.current;
     KriyonNative.resize(hostId, sessionId, cols, rows).catch(() => {
-      // Not taken (no screen yet, the link down): told again next time.
+      // Not taken (no screen yet, the link down): told again at the next
+      // whole screen, or now if one came while this was refused.
       told.current = null;
+      if (screens.current !== before) {
+        tellSizeAgain();
+      }
     });
-  }, [cols, hostId, mayType, rows, sessionId]);
+  }, [cols, hostId, mayType, rows, sessionId, sizeTurn]);
 
   useEffect(() => {
     const frames = KriyonNative.addListener("onScreenFrame", (event) => {
       if (event.hostId === hostId && event.sessionId === sessionId) {
         setSeen(true);
+        if (decodeScreenFrame(event.frame)?.kind === "screen") {
+          screens.current += 1;
+          tellSizeAgain();
+        }
         runIn(
           { fresh, page, ready, waiting },
           `window.kriyon.frame("${toBase64(event.frame)}")`
@@ -176,12 +193,12 @@ export function TerminalView({
     // The session is open already (its screen's): this turns its screen on
     // while shown, off when hidden or gone.
     const { hideScreen, showScreen } = usePhone.getState();
-    showScreen(hostId, sessionId).catch((error: unknown) =>
+    showScreen(hostId, sessionId, "terminal").catch((error: unknown) =>
       setNote(wordsOf(error))
     );
     return () => {
       tailAsked.current = false;
-      hideScreen(hostId, sessionId).catch(() => undefined);
+      hideScreen(hostId, sessionId, "terminal").catch(() => undefined);
       // Its earlier output goes with it: kept only while shown.
       usePhone.getState().closeEarlier();
     };
@@ -260,7 +277,7 @@ export function TerminalView({
       fresh.current = false;
       usePhone
         .getState()
-        .showScreen(hostId, sessionId)
+        .showScreen(hostId, sessionId, "terminal")
         .catch((error: unknown) => setNote(wordsOf(error)));
       page.current?.injectJavaScript(`${themeScript};true;`);
       return;
@@ -340,6 +357,8 @@ export function TerminalView({
         <Page
           accessibilityLabel="Terminal screen"
           hideKeyboardAccessoryView
+          // Made again under a new key: see onRenderProcessGone.
+          key={pageMade}
           onContentProcessDidTerminate={() => {
             // iOS ended the page's process: load it again.
             ready.current = false;
@@ -360,7 +379,13 @@ export function TerminalView({
               setSize({ cols: message.cols, rows: message.rows });
             }
           }}
-          originWhitelist={["about:blank"]}
+          onRenderProcessGone={() => {
+            // Android ended the page's process. Its web view can't be used
+            // again (reload does nothing): make a new one, which says
+            // "ready" and gets the screen afresh.
+            ready.current = false;
+            makePageAgain();
+          }}
           ref={page}
           source={PAGE_SOURCE}
           style={{ backgroundColor: t.bg }}

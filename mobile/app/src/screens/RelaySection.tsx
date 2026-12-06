@@ -5,7 +5,7 @@
  * computer.
  */
 import { useEffect } from "react";
-import { Linking, Switch, Text, View } from "react-native";
+import { Switch, Text, View } from "react-native";
 import {
   sameNameNote,
   subscriptionWords,
@@ -30,7 +30,7 @@ export function RelaySection() {
   if (!view?.available) {
     return null;
   }
-  const { cancelSignIn, setOn, signOut } = useRelay.getState();
+  const { cancelSignIn, openSignInPage, setOn, signOut } = useRelay.getState();
   const problems = [error, view.problem].filter(
     (line, index, all): line is string =>
       line !== null && all.indexOf(line) === index
@@ -140,10 +140,7 @@ export function RelaySection() {
                     kind="ghost"
                     label="Open the page again"
                     onPress={() => {
-                      const page = view.signIn?.verificationUriComplete;
-                      if (page) {
-                        Linking.openURL(page).catch(() => undefined);
-                      }
+                      openSignInPage().catch(() => undefined);
                     }}
                   />
                   <Button

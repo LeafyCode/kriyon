@@ -17,9 +17,39 @@ export interface PageHandle {
  * function component without one, but it takes a ref, which is how
  * injectJavaScript is reached.
  */
-export const Page = WebView as unknown as ComponentType<
+const WebPage = WebView as unknown as ComponentType<
   WebViewProps & RefAttributes<PageHandle>
 >;
+
+/** The page's own address: it is loaded from a string. */
+const PAGE_URL = "about:blank";
+
+/**
+ * Every address goes to the page's own check below. An origin the web view
+ * is told to refuse, it hands to the phone to open instead.
+ */
+const ANY_ORIGIN = ["*"];
+
+/**
+ * The terminal page's web view. It loads nothing but the page itself and
+ * opens no window: whatever the output says, a tap never leaves the page.
+ */
+export function Page(
+  props: Omit<
+    WebViewProps,
+    "onShouldStartLoadWithRequest" | "originWhitelist"
+  > &
+    RefAttributes<PageHandle>
+) {
+  return (
+    <WebPage
+      {...props}
+      onShouldStartLoadWithRequest={({ url }) => url === PAGE_URL}
+      originWhitelist={ANY_ORIGIN}
+      setSupportMultipleWindows={false}
+    />
+  );
+}
 
 /** One source for every render, so the page is never loaded again by it. */
 export const PAGE_SOURCE = { html: TERMINAL_PAGE };

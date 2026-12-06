@@ -15,13 +15,11 @@ import {
   type TextStyle,
   View,
 } from "react-native";
-import type { SessionSummary } from "../../../../src/remote/hostSummary.ts";
 import type {
   ReadableSummary,
   ShownEntry,
   ShownKind,
 } from "../../../../src/remote/readableSummary.ts";
-import { askLine } from "../../../../src/remote/remoteScreen.ts";
 import {
   Button,
   Icon,
@@ -30,11 +28,12 @@ import {
   useReduceMotion,
   Waiting,
 } from "../kit.tsx";
+import { type Answered, questionShowing } from "../state/answer.ts";
 import { marksOf } from "../state/marks.ts";
 import { readableKey, usePhone } from "../state/phone.ts";
 import { wordsOf } from "../state/words.ts";
 import { fonts, type Tokens } from "../theme.ts";
-import { type Answered, Answers } from "./Answers.tsx";
+import { Answers } from "./Answers.tsx";
 
 /** How near the bottom still counts as following the newest entry. */
 const FOLLOW_SLACK = 48;
@@ -328,7 +327,7 @@ function AnswerSheet({
         <Answers
           hostId={answering.hostId}
           onAnswered={answering.onAnswered}
-          question={{ options: entry.options }}
+          question={{ options: entry.options, text: entry.question }}
           screenOn={false}
           sessionId={answering.sessionId}
           stacked
@@ -466,36 +465,6 @@ function Compose({
 }
 
 /**
- * The question showing now, on a phone that may answer it: the last entry
- * read when it is Claude's question (`read`), else one with nothing to read
- * (a folder-trust or permission prompt), made from what the computer says
- * of it (`unread`). `key` tells one question from the next.
- */
-function questionShowing(
-  entries: ShownEntry[] | undefined,
-  session: SessionSummary | undefined
-): { key: string | null; read?: ShownEntry; unread?: ShownEntry } {
-  if (!(session?.dialogOpen && session.mayType)) {
-    return { key: null };
-  }
-  const last = entries?.at(-1);
-  if (last?.kind === "asking") {
-    return { key: `${last.seq}:${last.question}`, read: last };
-  }
-  const question = askLine(session.question?.text);
-  return {
-    key: `-1:${question}`,
-    unread: {
-      header: "",
-      kind: "asking",
-      options: session.question?.options ?? [],
-      question,
-      seq: -1,
-    },
-  };
-}
-
-/**
  * The row above the older entries: a page on its way, a button for the
  * next (also asked for by scrolling near the top), or the session's start
  * once older entries were read to it. Nothing for a session that fits.
@@ -569,7 +538,14 @@ export function ReadableView({
   const answering: Answering = {
     hostId,
     toTerminal: onTerminal,
-    onAnswered: (how) => setAnswered({ ...how, question: showingKey ?? "" }),
+    // An answer not sent because the question changed speaks of the one
+    // showing instead.
+    onAnswered: (how) =>
+      setAnswered({
+        ...how,
+        question:
+          (how.changedTo === undefined ? showingKey : how.changedTo) ?? "",
+      }),
     sessionId,
   };
   const showing = read ?? unread;

@@ -18,17 +18,15 @@ import {
   applyScreenFrame,
   decodeScreenFrame,
 } from "../../../../src/remote/remoteScreen.ts";
-import { terminalTheme } from "../../../../src/theme/terminalTheme.ts";
-import { steel } from "../../../../src/theme/themes/steel.ts";
+import { aboveText, copyEarlier, copyFrame } from "./above.ts";
 import {
-  aboveRange,
   boxWidth,
   fitFont,
   fitSize,
   roomRows,
-  TERMINAL_FONT,
   TERMINAL_FONT_PX,
 } from "./layout.ts";
+import { terminalOptions } from "./options.ts";
 import type { PageMessage } from "./protocol.ts";
 
 declare global {
@@ -78,18 +76,7 @@ function makeTerminal(options: {
   cursor: boolean;
   scrollback: number;
 }): Terminal {
-  const made = new Terminal({
-    // The proposed API, for the Unicode 11 widths below.
-    allowProposedApi: true,
-    convertEol: false,
-    // Only the screen shows where the computer's cursor is.
-    cursorInactiveStyle: options.cursor ? "outline" : "none",
-    disableStdin: true,
-    fontFamily: TERMINAL_FONT,
-    fontSize: TERMINAL_FONT_PX,
-    scrollback: options.scrollback,
-    theme: terminalTheme(steel),
-  });
+  const made = new Terminal(terminalOptions(options));
   // Character widths as the computer's terminal measures them (Unicode 11),
   // so wide symbols and emoji land in the same columns.
   made.loadAddon(new Unicode11Addon());
@@ -104,8 +91,8 @@ const ABOVE_LINES = 500;
  * The rows free above the computer's screen, while the phone only watches
  * and the screen is shorter than the view: the newest earlier output, so
  * the view is one full terminal. Read from `copy`, a terminal never shown
- * that takes the earlier output and then the same output as the screen:
- * the lines that scrolled past its screen are the ones above.
+ * that takes the earlier output and the same frames as the screen: the
+ * lines that scrolled past its screen are the ones above (above.ts).
  */
 const above = makeTerminal({ cursor: false, scrollback: 0 });
 const copy = makeTerminal({ cursor: false, scrollback: ABOVE_LINES });
@@ -159,18 +146,8 @@ function drawAbove(): void {
       above.resize(term.cols, shown);
     }
     above.options.fontSize = term.options.fontSize;
-    const range = aboveRange(copy.buffer.active.baseY, shown);
-    const lines = range
-      ? serializer.serialize({
-          excludeAltBuffer: true,
-          excludeModes: true,
-          range,
-        })
-      : "";
-    const count = range ? range.end - range.start + 1 : 0;
-    // Bottom-aligned: the newest line sits just above the screen.
     above.reset();
-    above.write(`${"\r\n".repeat(Math.max(0, shown - count))}${lines}`);
+    above.write(aboveText(copy, serializer, shown));
   });
 }
 /** Whether the font shrinks to fit the computer's columns. */
@@ -258,23 +235,19 @@ window.kriyon = {
       },
       frame
     );
-    // The copy takes the same output, so what scrolls past the screen
-    // scrolls past it too; a whole screen only sets its size (its lines
-    // are on the screen already, and its earlier lines stay).
-    if (frame.kind === "output") {
-      copy.write(frame.bytes, drawAbove);
-    } else if (frame.kind === "screen") {
-      copy.resize(frame.cols, frame.rows);
-      drawAbove();
-    }
+    // The copy takes the same frames, so what scrolls past the screen
+    // scrolls past it too.
+    copyFrame(copy, frame, drawAbove);
     if (note) {
       post({ note, type: "note" });
     }
   },
   earlier: (base64) => {
-    copy.reset();
-    copy.resize(term.cols, term.rows);
-    copy.write(fromBase64(base64), drawAbove);
+    copyEarlier(
+      copy,
+      { bytes: fromBase64(base64), cols: term.cols, rows: term.rows },
+      drawAbove
+    );
   },
   fit: (on) => {
     fitting = on;
