@@ -212,6 +212,11 @@ pub fn rebuild_due(
 pub fn url_allowed(url: &str, debug: bool) -> bool {
     let host_of = |rest: &str| -> Option<String> {
         let authority = rest.split(['/', '?', '#']).next()?;
+        // No user name before the host (`localhost@elsewhere` is elsewhere),
+        // and nothing a parser might read as one.
+        if authority.contains(['@', '\\']) || authority.contains(char::is_whitespace) {
+            return None;
+        }
         let host = if let Some(bracketed) = authority.strip_prefix('[') {
             bracketed.split(']').next()?
         } else {
@@ -266,6 +271,21 @@ mod tests {
             "api.example.test",
             "https://",
             "http://localhost.example.test",
+        ] {
+            assert!(!url_allowed(bad, true), "{bad}");
+        }
+    }
+
+    #[test]
+    fn an_address_that_hides_its_host_behind_a_name_and_password_is_never_spoken_to() {
+        // What comes before `@` is a user name: the host is what follows.
+        for bad in [
+            "http://localhost:1@evil.example.test/",
+            "http://localhost@evil.example.test",
+            "http://127.0.0.1:80@evil.example.test/key",
+            "https://user:secret@api.example.test",
+            "http://localhost\\@evil.example.test",
+            "http://local host",
         ] {
             assert!(!url_allowed(bad, true), "{bad}");
         }

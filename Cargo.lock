@@ -3475,7 +3475,6 @@ dependencies = [
  "kriyon-remote-link",
  "libc",
  "reqwest",
- "rustls",
  "serde",
  "serde_json",
  "tokio",

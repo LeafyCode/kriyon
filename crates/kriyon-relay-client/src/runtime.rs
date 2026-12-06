@@ -51,8 +51,22 @@ const MIN_POLL_S: u64 = 5;
 
 /// How often to poll a sign-in the API asked to be polled every `asked`
 /// seconds.
+/// (At most every [`POLL_AT_MOST_S`]: what the API asks for is only a hint.)
 fn poll_every_s(asked: u64, min: u64) -> u64 {
-    asked.max(min)
+    asked.clamp(min, POLL_AT_MOST_S.max(min))
+}
+
+/// The longest between two polls of a sign-in (seconds), whatever the API
+/// asked for or added with `slow_down`.
+const POLL_AT_MOST_S: u64 = 60;
+
+/// The longest a sign-in is waited for (seconds). Its codes last minutes;
+/// a number the API made up can't be added to the clock.
+const SIGN_IN_AT_MOST_S: u64 = 30 * 60;
+
+/// How long a sign-in the API gave `expires_in_s` seconds is waited for.
+fn sign_in_valid_for(expires_in_s: u64) -> std::time::Duration {
+    std::time::Duration::from_secs(expires_in_s.min(SIGN_IN_AT_MOST_S))
 }
 
 impl RelaySetup {
@@ -328,10 +342,9 @@ impl RelayRuntime {
     /// Fetch this device's pass, registering it first when `register` or
     /// when the API doesn't know it, and keep it.
     async fn fetch_pass(&self, device: &ThisDevice, register: bool) -> Result<(), ApiError> {
-        let api = self
-            .signed_in_api()
-            .await
-            .map_err(|_| ApiError::Refused(ApiRefusal::SignedOut))?;
+        let signed_out = || ApiError::Refused(ApiRefusal::SignedOut);
+        let token = self.saved().await.token.ok_or_else(signed_out)?;
+        let api = self.api(Some(&token)).map_err(|_| signed_out())?;
         let register_now = || api.register(&device.key_hex, &device.name, device.platform);
         let fetched = async {
             if register {
@@ -348,7 +361,20 @@ impl RelayRuntime {
         .await;
         match fetched {
             Ok(reply) => {
-                self.with_saved(|saved| saved.pass = Some(reply)).await;
+                // Kept only for the sign-in it was fetched with: the person
+                // may have signed out while it was on its way.
+                let kept = self
+                    .with_saved(|saved| {
+                        let same = saved.token.as_deref() == Some(token.as_str());
+                        if same {
+                            saved.pass = Some(reply);
+                        }
+                        same
+                    })
+                    .await;
+                if !kept {
+                    return Err(signed_out());
+                }
                 self.set_problem(None).await;
                 Ok(())
             }
@@ -461,8 +487,7 @@ impl RelayRuntime {
             return false;
         };
         let code = flow.device_code.as_str();
-        let deadline =
-            std::time::Instant::now() + std::time::Duration::from_secs(flow.expires_in_s);
+        let deadline = std::time::Instant::now() + sign_in_valid_for(flow.expires_in_s);
         let mut interval = poll_every_s(flow.interval_s, self.min_poll_s);
         loop {
             if std::time::Instant::now() >= deadline {
@@ -486,14 +511,15 @@ impl RelayRuntime {
                     // fetch the pass and turn it on. Without a subscription it
                     // stays off and the problem says why; signed in either way.
                     if self.fetch_pass(device, true).await.is_ok() {
-                        self.with_saved(|saved| saved.on = true).await;
+                        self.with_saved(|saved| saved.on = saved.token.is_some())
+                            .await;
                     }
                     return true;
                 }
                 Ok(SignInPoll::Pending) | Err(ApiError::Unreachable(_)) => continue,
                 Ok(SignInPoll::SlowDown) => {
                     // RFC 8628 §3.5: five seconds more from now on.
-                    interval += 5;
+                    interval = poll_every_s(interval.saturating_add(5), self.min_poll_s);
                     continue;
                 }
                 Ok(SignInPoll::Denied) => RelayProblem::SignInDenied,
@@ -560,7 +586,8 @@ impl RelayRuntime {
         self.fetch_pass(device, true)
             .await
             .map_err(|e| error_text(&e))?;
-        self.with_saved(|saved| saved.on = true).await;
+        self.with_saved(|saved| saved.on = saved.token.is_some())
+            .await;
         Ok(self.access().await.map(|(access, _)| access))
     }
 
@@ -832,11 +859,31 @@ mod tests {
     }
 
     #[test]
+    fn a_sign_in_is_waited_for_half_an_hour_at_most_whatever_the_api_says() {
+        use std::time::Duration;
+        assert_eq!(sign_in_valid_for(600), Duration::from_secs(600));
+        assert_eq!(sign_in_valid_for(0), Duration::ZERO);
+        // Years from now can't be added to the clock: the wait would panic.
+        assert_eq!(
+            sign_in_valid_for(u64::MAX),
+            Duration::from_secs(SIGN_IN_AT_MOST_S)
+        );
+        assert!(std::time::Instant::now()
+            .checked_add(sign_in_valid_for(u64::MAX))
+            .is_some());
+    }
+
+    #[test]
     fn a_sign_in_never_polls_faster_than_every_five_seconds() {
         assert_eq!(poll_every_s(0, MIN_POLL_S), 5);
         assert_eq!(poll_every_s(1, MIN_POLL_S), 5);
         assert_eq!(poll_every_s(5, MIN_POLL_S), 5);
         assert_eq!(poll_every_s(9, MIN_POLL_S), 9);
+        assert_eq!(
+            poll_every_s(u64::MAX, MIN_POLL_S),
+            POLL_AT_MOST_S,
+            "an API that asks for years between polls is asked each minute"
+        );
         let relay = RelayRuntime::new(None, Box::new(Memory::default()));
         assert_eq!(
             relay.min_poll_s, MIN_POLL_S,
@@ -886,6 +933,45 @@ mod tests {
             assert!(!relay.view().await.signed_in);
         });
         assert_eq!(vault.changes(), 0, "nothing written to the keychain");
+    }
+
+    #[test]
+    fn a_pass_that_comes_after_signing_out_is_not_kept() {
+        use std::sync::mpsc;
+        let (arrived, pass_asked) = mpsc::channel::<()>();
+        let (release, held) = mpsc::channel::<()>();
+        let held = StdMutex::new(held);
+        let (base, _) = fake_api(move |line, _| match line {
+            "POST /api/v1/kriyon-relay/devices" => (200, DEVICE_REPLY.into()),
+            "POST /api/v1/kriyon-relay/passes" => {
+                // The pass is on its way when the person signs out.
+                let _ = arrived.send(());
+                let _ = held.lock().expect("held").recv();
+                (200, pass_reply("2026-11-15T00:00:00.000Z"))
+            }
+            _ => (404, "{}".into()),
+        });
+        let vault = Memory::default();
+        let relay = Arc::new(signed_in(&base, &vault, false));
+        run(async {
+            let turning_on = Arc::clone(&relay);
+            let turned_on =
+                tokio::spawn(async move { turning_on.set_on(true, &device()).await.is_ok() });
+            tokio::task::spawn_blocking(move || pass_asked.recv())
+                .await
+                .expect("joins")
+                .expect("the pass was asked for");
+            relay.sign_out().await.expect("signed out");
+            release.send(()).expect("released");
+            let _ = turned_on.await.expect("joins");
+            assert!(!relay.view().await.signed_in);
+            assert_eq!(relay.access().await, None, "no relay to use");
+        });
+        assert_eq!(
+            vault.read().expect("reads"),
+            None,
+            "signed out: nothing of the account stays in the keychain"
+        );
     }
 
     #[test]

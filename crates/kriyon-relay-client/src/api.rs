@@ -126,18 +126,29 @@ struct TokenReply {
     error: Option<String>,
 }
 
-/// The API's HTTP client: checked against the system's roots, or (`embedded`)
-/// only the Mozilla roots iroh also trusts for the relay, for a platform
-/// whose own verifier can't be used (Android).
+/// The HTTP client every call out of the app is made with (the relay API,
+/// the push sender): 20 seconds a call, checked against the system's roots.
+/// On Android the platform verifier fails without a JNI handle ("Expect
+/// rustls-platform-verifier to be initialized"), so the Mozilla roots iroh
+/// also trusts for the relay are used there.
 ///
 /// # Errors
 /// When the client can't be made.
-fn http_client(embedded: bool) -> Result<reqwest::Client, String> {
+pub fn http_client() -> Result<reqwest::Client, String> {
+    client_with_roots(cfg!(target_os = "android"))
+}
+
+/// [`http_client`], with the built-in roots alone when `embedded`.
+fn client_with_roots(embedded: bool) -> Result<reqwest::Client, String> {
     // reqwest's rustls has no crypto provider of its own; ring is the one
     // already in the app (iroh's). Installed once; a second install is
     // refused, which is fine.
     let _ = rustls::crypto::ring::default_provider().install_default();
-    let builder = reqwest::Client::builder().timeout(std::time::Duration::from_secs(20));
+    // No redirects: the addresses are the ones the build was given, and a
+    // reply that points elsewhere is an answer, not somewhere to go.
+    let builder = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(20))
+        .redirect(reqwest::redirect::Policy::none());
     let builder = if embedded {
         let roots = webpki_root_certs::TLS_SERVER_ROOT_CERTS
             .iter()
@@ -185,10 +196,7 @@ impl RelayApi {
         if !is_private_line(base) {
             return Err(format!("the relay API must use https, not {base:?}"));
         }
-        // On Android the platform verifier fails without a JNI handle
-        // ("Expect rustls-platform-verifier to be initialized"), so the
-        // built-in roots are used there; elsewhere the system's.
-        let http = http_client(cfg!(target_os = "android"))?;
+        let http = http_client()?;
         Ok(Self {
             base: base.trim_end_matches('/').to_string(),
             client_id,
@@ -518,7 +526,7 @@ mod tests {
             webpki_root_certs::TLS_SERVER_ROOT_CERTS.len() > 100,
             "the whole Mozilla set"
         );
-        super::http_client(true).expect("a client with them alone");
+        super::client_with_roots(true).expect("a client with them alone");
     }
 
     #[test]

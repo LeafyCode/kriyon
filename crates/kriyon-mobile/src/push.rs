@@ -44,19 +44,14 @@ pub fn seal_for(
     Ok((key.key_id, sealed))
 }
 
-/// One HTTP client for the push sender, made on first use.
+/// One HTTP client for the push sender, made on first use: the relay API's
+/// (`kriyon_relay_client::api::http_client`), so Android checks the sender
+/// against roots it can read there.
 fn client() -> Result<&'static reqwest::Client, String> {
     static CLIENT: std::sync::OnceLock<Result<reqwest::Client, String>> =
         std::sync::OnceLock::new();
     CLIENT
-        .get_or_init(|| {
-            // reqwest's rustls has no crypto provider of its own: ring, iroh's.
-            let _ = rustls::crypto::ring::default_provider().install_default();
-            reqwest::Client::builder()
-                .timeout(std::time::Duration::from_secs(20))
-                .build()
-                .map_err(|e| e.to_string())
-        })
+        .get_or_init(kriyon_relay_client::api::http_client)
         .as_ref()
         .map_err(Clone::clone)
 }
