@@ -149,19 +149,33 @@ fn big() -> bool {
 
 /// A long session's earlier turns, before the made-up conversation.
 fn earlier_turns() -> Vec<Keyed> {
+    const ASKS: [&str; 6] = [
+        "Look at the next failing test and fix it.",
+        "Why does the login form send twice?",
+        "Add a test for the 429 message.",
+        "Can the retry give up sooner?",
+        "Run the whole suite and tell me what fails.",
+        "Tidy the rate limiter, it's hard to read.",
+    ];
+    const ANSWERS: [&str; 6] = [
+        "The fixture was out of date. I updated it and the suite passes now.",
+        "The button sent on both press and submit. It sends once now, with a test.",
+        "Added it: the form shows the server's message and keeps the fields.",
+        "It gives up after one try now, so a bad password isn't sent twice.",
+        "Two tests fail, both in the limiter. Looking at the first one.",
+        "Split it into a counter and a clock, each with its own tests.",
+    ];
+    let mut dice = Dice(0x5851_f42d_4c95_7f2d);
     (0..500)
         .map(|n| Keyed {
             key: format!("early-{n}"),
             kind: if n % 2 == 0 {
                 EntryKind::You {
-                    text: format!("Earlier ask {n}: look at the next failing test and fix it."),
+                    text: dice.pick(&ASKS).into(),
                 }
             } else {
                 EntryKind::Claude {
-                    text: format!(
-                        "Earlier answer {n}: the test failed because the fixture was out of \
-                         date. I updated it, ran the suite again and it passes now."
-                    ),
+                    text: dice.pick(&ANSWERS).into(),
                     done: true,
                 }
             },
@@ -214,11 +228,11 @@ const TESTS: [&str; 8] = [
 ];
 const SAYINGS: [&str; 6] = [
     "The form sent before the token was ready. It waits for it now.",
-    "That test was flaky because it read the real clock; it uses the fake one now.",
+    "That test read the real clock, so it was flaky; it uses a fake one now.",
     "The limiter counted per session, not per address. Fixed, with a test.",
     "Running the suite again to check nothing else broke.",
     "All green. Looking at the next failing test.",
-    "The retry now gives up after one try, so a bad password isn't sent twice.",
+    "The retry gives up after one try, so a bad password isn't sent twice.",
 ];
 
 /// One step of a Claude Code session, as its terminal shows it: a tool
@@ -239,8 +253,12 @@ fn claude_step(dice: &mut Dice) -> String {
         1 => {
             let added = 1 + dice.roll() % 12;
             let removed = dice.roll() % 6;
+            let plural =
+                |n: u64, one: &str, many: &str| format!("{n} {}", if n == 1 { one } else { many });
+            let added = plural(added, "addition", "additions");
+            let removed = plural(removed, "removal", "removals");
             format!(
-                "{DOT} \x1b[1mUpdate\x1b[0m({file})\r\n  {DIM}⎿  Updated {file} with {added} additions and {removed} removals{OFF}\r\n\r\n"
+                "{DOT} \x1b[1mUpdate\x1b[0m({file})\r\n  {DIM}⎿  Updated {file} with {added} and {removed}{OFF}\r\n\r\n"
             )
         }
         2 => {
