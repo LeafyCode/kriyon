@@ -124,6 +124,9 @@ export function TerminalView({
   // (ADR-0063). Told again for each new size, and after typing was off.
   const [size, setSize] = useState<{ cols: number; rows: number } | null>(null);
   const told = useRef<string | null>(null);
+  // The newest earlier output was asked for the rows above the screen:
+  // once while shown, and again for a new page.
+  const tailAsked = useRef(false);
   const cols = size?.cols;
   const rows = size?.rows;
   useEffect(() => {
@@ -169,6 +172,7 @@ export function TerminalView({
       setNote(wordsOf(error))
     );
     return () => {
+      tailAsked.current = false;
       hideScreen(hostId, sessionId).catch(() => undefined);
       // Its earlier output goes with it: kept only while shown.
       usePhone.getState().closeEarlier();
@@ -215,11 +219,33 @@ export function TerminalView({
     );
   };
 
+  /** Rows are free above the screen: fill them with earlier output. */
+  const fillRoom = (rows: number) => {
+    if (rows <= 0 || tailAsked.current) {
+      return;
+    }
+    tailAsked.current = true;
+    usePhone
+      .getState()
+      .earlierTail(hostId, sessionId)
+      .then((bytes) => {
+        if (bytes) {
+          runIn(
+            { fresh, page, ready, waiting },
+            `window.kriyon.earlier("${bytes}")`
+          );
+        }
+      });
+  };
+
   /** The page loaded (again): send what waited, or the session afresh. */
   const pageReady = () => {
     loads.current += 1;
     ready.current = true;
     const queued = waiting.current.splice(0);
+    if (loads.current > 1) {
+      tailAsked.current = false;
+    }
     if (loads.current > 1 || fresh.current) {
       // A new page, or frames dropped: ask for the whole screen again, on
       // the same open session.
@@ -320,6 +346,8 @@ export function TerminalView({
               pageReady();
             } else if (message?.type === "note") {
               setNote(noteLine(message.note));
+            } else if (message?.type === "room") {
+              fillRoom(message.rows);
             } else if (message?.type === "size") {
               setSize({ cols: message.cols, rows: message.rows });
             }

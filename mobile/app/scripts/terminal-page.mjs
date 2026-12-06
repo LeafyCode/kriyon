@@ -37,10 +37,12 @@ const html = `<!doctype html>
 <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1">
 <style>${css}
 @font-face{font-family:"${SYMBOLS_FONT}";src:url(data:font/woff;base64,${symbols}) format("woff");unicode-range:${SYMBOLS_RANGE};}
-html, body, #terminal { height: 100%; margin: 0; background: ${steel.colors.chromeWindow}; }
-body{overflow-x:auto;overflow-y:hidden;}
+html, body { height: 100%; margin: 0; background: ${steel.colors.chromeWindow}; }
+body{overflow-x:auto;overflow-y:hidden;display:flex;flex-direction:column;}
+#above{flex:none;display:none;pointer-events:none;background:${steel.colors.chromeWindow};}
+#terminal{flex:1;min-height:0;margin:0;background:${steel.colors.chromeWindow};}
 </style></head>
-<body><div id="terminal"></div><script>${script}</script></body></html>`;
+<body><div id="above" aria-hidden="true"></div><div id="terminal"></div><script>${script}</script></body></html>`;
 
 writeFileSync(
   join(app, "src/terminal/page.generated.ts"),

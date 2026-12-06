@@ -75,3 +75,39 @@ export function fitFont(
   const size = Math.floor((viewWidth / (cols * cellPerPx)) * 10) / 10;
   return Math.min(TERMINAL_FONT_PX, Math.max(LEAST_FONT_PX, size));
 }
+
+/**
+ * The whole rows free above a computer's screen in the phone's view: its
+ * screen, fit to the phone's width, is often shorter than the view while the
+ * phone only watches (it shows the computer's size, ADR-0063). The newest
+ * earlier output fills them. `screenHeight` is the screen's height in px,
+ * `rows` its rows; 0 when not measured or no shorter than the view.
+ */
+export function roomRows(
+  viewHeight: number,
+  screenHeight: number,
+  rows: number
+): number {
+  if (screenHeight <= 0 || rows <= 0) {
+    return 0;
+  }
+  return Math.max(
+    0,
+    Math.floor((viewHeight - screenHeight) / (screenHeight / rows))
+  );
+}
+
+/**
+ * Which earlier lines fill `room` free rows: the newest of the `scrolled`
+ * lines that scrolled past the screen (xterm's buffer lines 0 to
+ * `scrolled - 1`, its `baseY`), as an inclusive range; `null` for none.
+ */
+export function aboveRange(
+  scrolled: number,
+  room: number
+): { end: number; start: number } | null {
+  if (scrolled <= 0 || room <= 0) {
+    return null;
+  }
+  return { end: scrolled - 1, start: Math.max(0, scrolled - room) };
+}

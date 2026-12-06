@@ -632,3 +632,31 @@ test("no earlier output, or none that came, says so", async () => {
     await screen.findByText("That computer didn't send its earlier output.")
   ).toBeOnTheScreen();
 });
+
+/** The page says how many rows are free above the computer's screen. */
+async function pageRoom(rows: number) {
+  await act(() =>
+    pageProps.onMessage({
+      nativeEvent: { data: JSON.stringify({ rows, type: "room" }) },
+    })
+  );
+}
+
+test("rows free above the screen fill with the newest earlier output, asked once", async () => {
+  // Seen on a real phone: a watched 80 × 24 screen took half the view.
+  usePhone.setState({ states: { [MAC]: state({ role: "viewer" }, "host") } });
+  native.earlierOutput.mockResolvedValue('{"cols":80,"bytes":"b2sNCg=="}');
+  await render(<TerminalView hostId={MAC} sessionId="s1" />);
+  await pageReady();
+  await pageRoom(0);
+  expect(native.earlierOutput).not.toHaveBeenCalled();
+  await pageRoom(30);
+  await pageRoom(31);
+  expect(native.earlierOutput).toHaveBeenCalledTimes(1);
+  expect(native.earlierOutput).toHaveBeenCalledWith(MAC, "s1", false);
+  expect(
+    injected.some((code) => code.includes('window.kriyon.earlier("b2sNCg==")'))
+  ).toBe(true);
+  // Not the Earlier output panel: nothing covers the screen.
+  expect(usePhone.getState().earlier).toBeNull();
+});

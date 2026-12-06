@@ -1,8 +1,10 @@
 import { expect, test } from "@jest/globals";
 import {
+  aboveRange,
   boxWidth,
   fitFont,
   fitSize,
+  roomRows,
   SYMBOLS_FONT,
   SYMBOLS_RANGE,
   TERMINAL_FONT,
@@ -68,4 +70,34 @@ test("fit to width shrinks the font until the computer's columns fit, never belo
 
 test("the page says when it has drawn earlier output", () => {
   expect(readPageMessage('{"type":"drawn"}')).toEqual({ type: "drawn" });
+});
+
+test("a computer's screen shorter than the view leaves whole rows free above it", () => {
+  // Seen on a real phone: an 80 × 24 screen fit to width took half the
+  // view, the rest empty. 24 rows of 10 px in a 600 px view: 36 free.
+  expect(roomRows(600, 240, 24)).toBe(36);
+  expect(roomRows(605, 240, 24)).toBe(36);
+  // As tall as the view, or taller (the phone's own size): none.
+  expect(roomRows(600, 600, 60)).toBe(0);
+  expect(roomRows(600, 700, 70)).toBe(0);
+  // Not measured yet: none.
+  expect(roomRows(600, 0, 24)).toBe(0);
+});
+
+test("the free rows show the newest earlier lines, those just above the screen", () => {
+  // 100 lines scrolled past (0 to 99), room for 36: lines 64 to 99.
+  expect(aboveRange(100, 36)).toEqual({ end: 99, start: 64 });
+  // Fewer than the room: all of them.
+  expect(aboveRange(10, 36)).toEqual({ end: 9, start: 0 });
+  // Nothing scrolled past, or no room: nothing to show.
+  expect(aboveRange(0, 36)).toBeNull();
+  expect(aboveRange(100, 0)).toBeNull();
+});
+
+test("the page says how many rows are free above the screen", () => {
+  expect(readPageMessage('{"type":"room","rows":36}')).toEqual({
+    rows: 36,
+    type: "room",
+  });
+  expect(readPageMessage('{"type":"room","rows":"36"}')).toBeNull();
 });
