@@ -18,7 +18,13 @@ import {
 } from "../../../../src/remote/remoteScreen.ts";
 import { terminalTheme } from "../../../../src/theme/terminalTheme.ts";
 import { KriyonNative } from "../../modules/kriyon-native/index.ts";
-import { Button, IconButton, KEY_TEXT_MAX, useLook } from "../kit.tsx";
+import {
+  Button,
+  IconButton,
+  KEY_TEXT_MAX,
+  useLook,
+  WaitingCover,
+} from "../kit.tsx";
 import { KEYS, typedLine } from "../state/keys.ts";
 import { toBase64, usePhone } from "../state/phone.ts";
 import { wordsOf } from "../state/words.ts";
@@ -92,6 +98,8 @@ export function TerminalView({
   const fresh = useRef(false);
   const loads = useRef(0);
   const [note, setNote] = useState<string | null>(null);
+  // Whether a screen has come yet: until then, it says it is getting one.
+  const [seen, setSeen] = useState(false);
   const host = usePhone((state) => state.states[hostId]);
   const session = host?.sessions.find((one) => one.id === sessionId);
   const mayType = Boolean(session?.mayType);
@@ -140,6 +148,7 @@ export function TerminalView({
   useEffect(() => {
     const frames = KriyonNative.addListener("onScreenFrame", (event) => {
       if (event.hostId === hostId && event.sessionId === sessionId) {
+        setSeen(true);
         runIn(
           { fresh, page, ready, waiting },
           `window.kriyon.frame("${toBase64(event.frame)}")`
@@ -323,6 +332,7 @@ export function TerminalView({
           // text zoom (the phone's text size) would overlap its rows.
           textZoom={100}
         />
+        <WaitingCover done={seen} label="Getting the screen" />
       </View>
       {note ? (
         <Text

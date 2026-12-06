@@ -21,7 +21,14 @@ import type {
   ShownEntry,
   ShownKind,
 } from "../../../../src/remote/readableSummary.ts";
-import { Button, Icon, IconButton, useLook, useReduceMotion } from "../kit.tsx";
+import {
+  Button,
+  Icon,
+  IconButton,
+  useLook,
+  useReduceMotion,
+  Waiting,
+} from "../kit.tsx";
 import { marksOf } from "../state/marks.ts";
 import { readableKey, usePhone } from "../state/phone.ts";
 import { wordsOf } from "../state/words.ts";
@@ -602,7 +609,11 @@ export function ReadableView({
           />
         ))}
         {note ? <Text style={text.caption}>{note}</Text> : null}
-        {summary || note ? null : <Text style={text.caption}>Reading…</Text>}
+        {summary || note ? null : (
+          <View style={{ paddingTop: 96 }}>
+            <Waiting label="Reading the conversation" />
+          </View>
+        )}
         {summary && summary.entries.length === 0 ? (
           <View style={{ alignItems: "center", gap: 6, paddingTop: 48 }}>
             <Text style={text.title}>Nothing said yet</Text>

@@ -7,8 +7,8 @@
 import { useEffect, useLayoutEffect, useState } from "react";
 import { Pressable, Text, View } from "react-native";
 import type { SessionSummary } from "../../../../src/remote/hostSummary.ts";
-import { Icon, Pill, Segmented, TopBar, useLook } from "../kit.tsx";
-import { kindOf, type Tone } from "../state/home.ts";
+import { Button, Icon, Pill, Segmented, TopBar, useLook } from "../kit.tsx";
+import { kindOf, type Tone, unreachableLine } from "../state/home.ts";
 import { readableKey, usePhone } from "../state/phone.ts";
 import { wordsOf } from "../state/words.ts";
 import { fonts } from "../theme.ts";
@@ -73,6 +73,39 @@ function FitSwitch() {
         Fit width
       </Text>
     </Pressable>
+  );
+}
+
+/**
+ * While its computer can't be reached: says so plainly, with a way to dial
+ * it now. Nothing while connected.
+ */
+function Unreachable({ hostId }: { hostId: string }) {
+  const { t, text } = useLook();
+  const line = usePhone((state) => unreachableLine(state.states[hostId]));
+  if (!line) {
+    return null;
+  }
+  return (
+    <View
+      style={{
+        alignItems: "center",
+        backgroundColor: t.rail,
+        borderBottomColor: t.overlay,
+        borderBottomWidth: 1,
+        flexDirection: "row",
+        gap: 10,
+        paddingHorizontal: 16,
+        paddingVertical: 6,
+      }}
+    >
+      <Text style={[text.caption, { color: t.amberInk, flex: 1 }]}>{line}</Text>
+      <Button
+        kind="ghost"
+        label="Reconnect now"
+        onPress={() => usePhone.getState().refresh()}
+      />
+    </View>
   );
 }
 
@@ -177,6 +210,7 @@ export function SessionScreen({
           />
         </View>
       </View>
+      <Unreachable hostId={hostId} />
       {/* Both views stay made once shown, the hidden one out of sight:
           made again, each would wait on the computer from the start. */}
       <View style={{ display: readable ? "flex" : "none", flex: 1 }}>

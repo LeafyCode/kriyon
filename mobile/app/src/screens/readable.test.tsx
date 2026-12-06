@@ -38,6 +38,7 @@ jest.mock("../../modules/kriyon-native/index.ts", () => ({
     loadOlder: jest.fn(() => Promise.resolve(true)),
     setView: jest.fn(() => Promise.resolve()),
     takeControl: jest.fn(() => Promise.resolve()),
+    wake: jest.fn(),
   },
 }));
 
@@ -218,6 +219,32 @@ test("switching views back and forth makes the terminal's page once, and keeps t
   await choose("Readable");
   expect(viewsAsked().at(-1)).toEqual([true, false, true]);
   expect(screen.getByText("Fix the login bug")).toBeOnTheScreen();
+});
+
+test("until its entries come, the readable view says it is reading them", async () => {
+  await render(<SessionScreen hostId={MAC} sessionId="s1" />);
+  expect(
+    screen.getByRole("progressbar", { name: "Reading the conversation" })
+  ).toBeOnTheScreen();
+  await act(() => send(CONVERSATION));
+  expect(screen.queryByRole("progressbar")).toBeNull();
+});
+
+test("a computer that went away says so plainly, and can be dialled again now", async () => {
+  usePhone.setState({
+    states: { [MAC]: { ...host(true), lastSeenMs: Date.now(), link: "lost" } },
+  });
+  await render(<SessionScreen hostId={MAC} sessionId="s1" />);
+  expect(
+    screen.getByText(
+      "Can't reach Mac right now. It may be asleep or offline; Kriyon keeps trying."
+    )
+  ).toBeOnTheScreen();
+  await fireEvent.press(screen.getByRole("button", { name: "Reconnect now" }));
+  expect(native.wake).toHaveBeenCalledTimes(1);
+  // Connected again: the line goes.
+  await act(() => usePhone.setState({ states: { [MAC]: host(true) } }));
+  expect(screen.queryByRole("button", { name: "Reconnect now" })).toBeNull();
 });
 
 test("the entries show in order, a Viewer's too", async () => {

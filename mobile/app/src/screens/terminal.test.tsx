@@ -58,6 +58,7 @@ jest.mock("../../modules/kriyon-native/index.ts", () => ({
 
 const native = jest.mocked(KriyonNative);
 const MAC = "ab".repeat(32);
+const EARLIER_WAITING = /earlier output/;
 
 /**
  * A summary as Rust would send it: `typing` is who typed last, a hint;
@@ -151,6 +152,24 @@ test("the session's screen comes on in Rust, and its frames reach the page once 
     "off",
     false
   );
+});
+
+test("until its first screen comes, the terminal says it is getting it", async () => {
+  usePhone.setState({ states: { [MAC]: state({}, "host") } });
+  await render(<TerminalView hostId={MAC} sessionId="s1" />);
+  expect(
+    screen.getByRole("progressbar", { name: "Getting the screen" })
+  ).toBeOnTheScreen();
+  await act(() => {
+    for (const listener of frameListeners) {
+      listener({
+        frame: new Uint8Array([1, 0, 80, 0, 24, 0]),
+        hostId: MAC,
+        sessionId: "s1",
+      });
+    }
+  });
+  expect(screen.queryByRole("progressbar")).toBeNull();
 });
 
 test("a Controller types at once: there is no control to take or give back", async () => {
@@ -553,7 +572,9 @@ test("earlier output shows a waiting state until its page has drawn it, the whol
   await act(() =>
     pageProps.onMessage({ nativeEvent: { data: '{"type":"drawn"}' } })
   );
-  expect(screen.queryByRole("progressbar")).toBeNull();
+  expect(
+    screen.queryByRole("progressbar", { name: EARLIER_WAITING })
+  ).toBeNull();
   // All of it: the newest part stays up, under a waiting word, until the
   // whole of it is drawn.
   let answer: (json: string) => void = () => undefined;
@@ -574,7 +595,9 @@ test("earlier output shows a waiting state until its page has drawn it, the whol
   await act(() =>
     pageProps.onMessage({ nativeEvent: { data: '{"type":"drawn"}' } })
   );
-  expect(screen.queryByRole("progressbar")).toBeNull();
+  expect(
+    screen.queryByRole("progressbar", { name: EARLIER_WAITING })
+  ).toBeNull();
 });
 
 test("the earlier output's page never sets the session's size", async () => {

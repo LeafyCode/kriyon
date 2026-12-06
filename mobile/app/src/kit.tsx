@@ -282,6 +282,41 @@ export function Waiting({ label }: { label: string }) {
   );
 }
 
+/**
+ * Waiting over what is still being drawn beneath it, in the screen's own
+ * background, so the half-drawn never shows; nothing once `done`.
+ */
+export function WaitingCover({
+  done = false,
+  label,
+  top = 0,
+}: {
+  done?: boolean;
+  label: string;
+  /** Room left above it uncovered (a header with a Close button, say). */
+  top?: number;
+}) {
+  const { t } = useLook();
+  if (done) {
+    return null;
+  }
+  return (
+    <View
+      style={{
+        backgroundColor: t.bg,
+        bottom: 0,
+        justifyContent: "center",
+        left: 0,
+        position: "absolute",
+        right: 0,
+        top,
+      }}
+    >
+      <Waiting label={label} />
+    </View>
+  );
+}
+
 /** How a button shows it can't be pressed, or is being pressed. */
 function pressedOpacity(disabled: boolean, pressed: boolean): number {
   if (disabled) {

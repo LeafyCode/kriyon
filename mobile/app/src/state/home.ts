@@ -228,3 +228,22 @@ export function shortKey(deviceId: string | null): string {
   }
   return (deviceId.slice(0, 12).match(/.{1,4}/g) ?? []).join("·");
 }
+
+/**
+ * What a session's screen says while its computer can't be reached (its
+ * link lost, or connecting again after it was heard from), with a way to
+ * dial it now; `null` while connected, or on a first connect.
+ */
+export function unreachableLine(
+  summary: HostSummary | undefined
+): string | null {
+  if (!summary) {
+    return null;
+  }
+  const lost =
+    summary.link === "lost" ||
+    (summary.link === "connecting" && Boolean(summary.lastSeenMs));
+  return lost
+    ? `Can't reach ${summary.hostName || "that computer"} right now. It may be asleep or offline; Kriyon keeps trying.`
+    : null;
+}

@@ -8,7 +8,7 @@
 import { useRef, useState } from "react";
 import { StyleSheet, Text, View } from "react-native";
 import { terminalTheme } from "../../../../src/theme/terminalTheme.ts";
-import { Button, useLook, Waiting } from "../kit.tsx";
+import { Button, useLook, WaitingCover } from "../kit.tsx";
 import { olderWords, usePhone } from "../state/phone.ts";
 import { PAGE_SOURCE, Page, type PageHandle } from "../terminal/Page.tsx";
 import { readPageMessage } from "../terminal/protocol.ts";
@@ -122,14 +122,7 @@ export function EarlierOutput({
       )}
       {waiting && !words ? (
         // Over the page while it draws: the page shows only once whole.
-        <View
-          style={[
-            StyleSheet.absoluteFill,
-            { backgroundColor: t.bg, justifyContent: "center", top: 52 },
-          ]}
-        >
-          <Waiting label={waiting} />
-        </View>
+        <WaitingCover label={waiting} top={52} />
       ) : null}
     </View>
   );
