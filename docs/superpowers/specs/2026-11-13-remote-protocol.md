@@ -771,6 +771,18 @@ its delay above TCP) shows one round trip. A start window twice as large
 again (256 KB) gained about 20 ms through the relay, so it was not kept. A
 phone that stays connected to the relay meets this only on the first page
 after it dials.
+
+**The relay's TCP start**, 6 Dec 2026, staging only. The relay host let a
+TCP connection restart slow after any pause longer than its retransmit
+timeout (`tcp_slow_start_after_idle`) and started each one at 10 segments
+(about 14 KB). With slow start after idle off and a start window of 32
+segments, two runs of 10 rounds gave a first readable page of 308 / 489 ms
+and 360 / 806 ms, against an older page of 246 / 327 ms and 275 / 471 ms:
+about 1.3 round trips, from about 1.6. The network was busy in the second
+run (all earlier output took 2.5 s in the first, 5.1 s in the second), so
+the target of 300 ms is met on a quiet network and missed on a busy one.
+The relay's tuning is part of its own provisioning; production is a
+separate decision.
 Not measured yet: an alert's arrival (Apple's and Google's push services)
 and the phone's own screens drawing; these need a real phone.
 
