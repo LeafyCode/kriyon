@@ -24,6 +24,7 @@
 //! prints them) put it on our relay with a registered device key.
 
 use std::collections::HashMap;
+use std::fmt::Write as _;
 use std::io::BufRead as _;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -168,68 +169,133 @@ fn earlier_turns() -> Vec<Keyed> {
         .collect()
 }
 
-/// The session's earlier output: a few hundred lines, or with [`big`]
-/// about 4 MB of them, as much as a real session's daemon keeps. Words,
-/// paths, numbers and colours vary from line to line, so it packs about as
-/// well as real terminal output does, not as well as one line repeated.
-fn earlier_output() -> Vec<u8> {
-    const WORDS: [&str; 24] = [
-        "compiling",
-        "checking",
-        "test",
-        "passed",
-        "failed",
-        "warning",
-        "src",
-        "lib",
-        "module",
-        "build",
-        "finished",
-        "running",
-        "error",
-        "ok",
-        "fn",
-        "struct",
-        "impl",
-        "crate",
-        "release",
-        "debug",
-        "target",
-        "cargo",
-        "linking",
-        "done",
-    ];
-    const COLOURS: [&str; 4] = ["\x1b[32m", "\x1b[33m", "\x1b[31m", "\x1b[2m"];
-    let size = if big() { 4 << 20 } else { 16 << 10 };
-    let mut seed: u64 = 0x9e37_79b9_7f4a_7c15;
-    let mut next = move || {
-        seed = seed
+/// A small seeded random source, so the sample output is the same each run.
+struct Dice(u64);
+
+impl Dice {
+    fn roll(&mut self) -> u64 {
+        self.0 = self
+            .0
             .wrapping_mul(6_364_136_223_846_793_005)
             .wrapping_add(1_442_695_040_888_963_407);
-        seed >> 33
-    };
-    let mut out = Vec::with_capacity(size + 256);
-    let mut line = 0_u64;
-    while out.len() < size {
-        line += 1;
-        let colour = COLOURS[usize::try_from(next() % 4).unwrap_or(0)];
-        out.extend_from_slice(format!("{colour}{line:>6}\x1b[0m ").as_bytes());
-        for _ in 0..(4 + next() % 9) {
-            let word = WORDS[usize::try_from(next() % 24).unwrap_or(0)];
-            out.extend_from_slice(format!("{word} ").as_bytes());
-            if next() % 5 == 0 {
-                out.extend_from_slice(
-                    format!(
-                        "src/m{}/f{}.rs:{} ",
-                        next() % 90,
-                        next() % 400,
-                        next() % 3000
-                    )
-                    .as_bytes(),
-                );
-            }
+        self.0 >> 33
+    }
+
+    /// One of `items`.
+    fn pick<'a>(&mut self, items: &[&'a str]) -> &'a str {
+        let at = usize::try_from(self.roll()).unwrap_or(0) % items.len();
+        items[at]
+    }
+}
+
+const FILES: [&str; 12] = [
+    "src/auth/login.ts",
+    "src/auth/token.ts",
+    "src/auth/session.ts",
+    "src/api/client.ts",
+    "src/api/retry.ts",
+    "src/routes/login.tsx",
+    "src/routes/signup.tsx",
+    "src/components/Form.tsx",
+    "src/lib/rateLimit.ts",
+    "src/lib/clock.ts",
+    "server/handlers/login.rs",
+    "server/middleware/limit.rs",
+];
+const TESTS: [&str; 8] = [
+    "waits for the token before sending",
+    "retries once on a 401",
+    "keeps the form's fields after a failed send",
+    "limits five tries a minute per address",
+    "clears the session on sign out",
+    "refreshes a token that is about to expire",
+    "shows the server's message on a 429",
+    "never logs the password",
+];
+const SAYINGS: [&str; 6] = [
+    "The form sent before the token was ready. It waits for it now.",
+    "That test was flaky because it read the real clock; it uses the fake one now.",
+    "The limiter counted per session, not per address. Fixed, with a test.",
+    "Running the suite again to check nothing else broke.",
+    "All green. Looking at the next failing test.",
+    "The retry now gives up after one try, so a bad password isn't sent twice.",
+];
+
+/// One step of a Claude Code session, as its terminal shows it: a tool
+/// call and its result, a test run, or a short reply. Colours as Claude
+/// Code's: a dot before each step, dim results under a corner.
+fn claude_step(dice: &mut Dice) -> String {
+    const DOT: &str = "\x1b[38;5;250m⏺\x1b[0m";
+    const DIM: &str = "\x1b[2m";
+    const OFF: &str = "\x1b[0m";
+    const GREEN: &str = "\x1b[32m";
+    const RED: &str = "\x1b[31m";
+    let file = dice.pick(&FILES);
+    match dice.roll() % 5 {
+        0 => format!(
+            "{DOT} \x1b[1mRead\x1b[0m({file})\r\n  {DIM}⎿  Read {} lines{OFF}\r\n\r\n",
+            40 + dice.roll() % 400
+        ),
+        1 => {
+            let added = 1 + dice.roll() % 12;
+            let removed = dice.roll() % 6;
+            format!(
+                "{DOT} \x1b[1mUpdate\x1b[0m({file})\r\n  {DIM}⎿  Updated {file} with {added} additions and {removed} removals{OFF}\r\n\r\n"
+            )
         }
-        out.extend_from_slice(format!("({} ms)\r\n", next() % 10_000).as_bytes());
+        2 => {
+            let mut out = format!(
+                "{DOT} \x1b[1mBash\x1b[0m(pnpm test {})\r\n",
+                file.rsplit('/')
+                    .next()
+                    .unwrap_or(file)
+                    .split('.')
+                    .next()
+                    .unwrap_or("")
+            );
+            let total = 3 + dice.roll() % 5;
+            let mut failed = 0;
+            for _ in 0..total {
+                let name = dice.pick(&TESTS);
+                let ms = 2 + dice.roll() % 300;
+                if dice.roll().is_multiple_of(7) {
+                    failed += 1;
+                    let _ = write!(out, "  {DIM}⎿{OFF}  {RED}✗{OFF} {name} ({ms} ms)\r\n");
+                } else {
+                    let _ = write!(out, "  {DIM}⎿{OFF}  {GREEN}✓{OFF} {name} ({ms} ms)\r\n");
+                }
+            }
+            let passed = total - failed;
+            let _ = write!(
+                out,
+                "     {DIM}Tests: {failed} failed, {passed} passed, {total} total · {}.{} s{OFF}\r\n\r\n",
+                dice.roll() % 4,
+                dice.roll() % 10
+            );
+            out
+        }
+        3 => {
+            let found = 1 + dice.roll() % 9;
+            let files = if found == 1 { "file" } else { "files" };
+            format!(
+                "{DOT} \x1b[1mSearch\x1b[0m(pattern: \"{}\", path: \"src\")\r\n  {DIM}⎿  Found {found} {files}{OFF}\r\n\r\n",
+                dice.pick(&["token", "retry", "rateLimit", "session", "401"])
+            )
+        }
+        _ => format!("{DOT} {}\r\n\r\n", dice.pick(&SAYINGS)),
+    }
+}
+
+/// The session's earlier output: a few hundred lines, or with [`big`]
+/// about 4 MB of them, as much as a real session's daemon keeps. It reads
+/// like a Claude Code session, with files, tests and numbers varying from
+/// step to step, so it packs about as well as real terminal output does.
+fn earlier_output() -> Vec<u8> {
+    let size = if big() { 4 << 20 } else { 16 << 10 };
+    let mut dice = Dice(0x9e37_79b9_7f4a_7c15);
+    let mut out = Vec::with_capacity(size + 1024);
+    while out.len() < size {
+        out.extend_from_slice(claude_step(&mut dice).as_bytes());
     }
     out
 }
@@ -817,16 +883,15 @@ async fn run(invite_file: Option<String>) {
     }
 }
 
-/// The session talks every two seconds, and devices hear the host's
+/// The session takes a step every two seconds, and devices hear the host's
 /// heartbeat as the app's main loop sends it.
 fn talk_and_beat(app: &Arc<DevApp>, serve: &Serve) {
-    // The session talks every two seconds.
+    // The session takes a step every two seconds, as Claude Code shows it.
     let talker = Arc::clone(app);
     tauri::async_runtime::spawn(async move {
-        let mut line = 0_u64;
+        let mut dice = Dice(0x2545_f491_4f6c_dd1d);
         loop {
-            line += 1;
-            talker.output(&format!("dev session line {line}\r\n"));
+            talker.output(&claude_step(&mut dice));
             tokio::time::sleep(Duration::from_secs(2)).await;
         }
     });
