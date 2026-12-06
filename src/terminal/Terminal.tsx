@@ -213,6 +213,20 @@ function scrollWithoutMouseTracking(
 }
 
 /**
+ * While a device's size stands, the terminal may be taller than its pane (a
+ * phone usually is): its bottom, where Claude's input box is, stays in
+ * sight and its top goes out of view instead.
+ */
+function keepBottomInSight(pane: HTMLElement, on: boolean): void {
+  Object.assign(pane.style, {
+    display: on ? "flex" : "",
+    flexDirection: on ? "column" : "",
+    justifyContent: on ? "flex-end" : "",
+    overflow: on ? "hidden" : "",
+  });
+}
+
+/**
  * Whether activating a scoped terminal may steal keyboard focus: only when
  * focus already sits inside the enclosing `[data-terminal-focus-scope]` (the
  * user clicked a tab or pane in that workspace). A sidebar project-switch —
@@ -530,10 +544,14 @@ export function Terminal({
       if (screen.sessionId !== sessionId) {
         return;
       }
+      const wasDeviceSize = deviceSize;
       ({ deviceSize } = screen);
+      keepBottomInSight(container, deviceSize);
       if (deviceSize) {
         term.resize(screen.cols, screen.rows);
-      } else {
+      } else if (wasDeviceSize) {
+        // Only when a device's size ends: fitting tells Rust the window's
+        // size, which tells it back, so fitting on every telling loops.
         syncSize();
       }
     })

@@ -391,12 +391,18 @@ impl Writers {
     ) -> Result<(), String> {
         let gate = self.gate(id);
         let mut gate = gate.lock();
+        let before = gate.screen();
         let Some((cols, rows)) = gate.host_resize(size) else {
             return Ok(());
         };
         engine.resize(cols, rows).map_err(|e| e.to_string())?;
         drop(gate);
-        self.told_resized(id);
+        // Told only when the size changed: the desktop's view re-fits on
+        // each telling and tells this size again, so a telling for no
+        // change would loop.
+        if before != (cols, rows) {
+            self.told_resized(id);
+        }
         Ok(())
     }
 
@@ -723,6 +729,14 @@ mod tests {
             .host_resize(&id, &engine, (100, 30))
             .expect("resized");
         assert_eq!(*heard.lock(), 1, "the window's size");
+        // The same size again changes nothing, so nothing is told: the
+        // desktop's view answers each telling by re-fitting, and a telling
+        // for no change looped (seen on the Windows test PC, flashing the
+        // phone with a fresh screen each time).
+        writers
+            .host_resize(&id, &engine, (100, 30))
+            .expect("same size");
+        assert_eq!(*heard.lock(), 1, "no change, nothing told");
         phone_types(&writers, &id, &engine);
         writers
             .host_resize(&id, &engine, (120, 40))

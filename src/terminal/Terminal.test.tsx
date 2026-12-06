@@ -519,7 +519,9 @@ test("plain enter is left to xterm (submits)", async () => {
 // size, and the desktop's own view, still at its window's width, wrapped
 // every line into a mess.
 test("while a device's size stands, the view takes it; then fits its window again", async () => {
-  render(<Terminal active cwd="/work" sessionId="sess-uuid" />);
+  const { container } = render(
+    <Terminal active cwd="/work" sessionId="sess-uuid" />
+  );
   await waitFor(() => {
     expect(screenHolder.current).toBeDefined();
     expect(sizeSyncHolder.current).toBeDefined();
@@ -527,6 +529,16 @@ test("while a device's size stands, the view takes it; then fits its window agai
   const term = termHolder.current as unknown as {
     resize: ReturnType<typeof vi.fn>;
   };
+  // The window's own size told back fits nothing again: fitting tells
+  // Rust the size, which tells it back, a loop.
+  fitHolder.current?.mockClear();
+  screenHolder.current?.({
+    cols: 100,
+    deviceSize: false,
+    rows: 30,
+    sessionId: "sess-uuid",
+  });
+  expect(fitHolder.current).not.toHaveBeenCalled();
   // Another session's size is not this one's.
   screenHolder.current?.({
     cols: 40,
@@ -543,6 +555,10 @@ test("while a device's size stands, the view takes it; then fits its window agai
     sessionId: "sess-uuid",
   });
   expect(term.resize).toHaveBeenCalledWith(60, 20);
+  // A device taller than this pane: its bottom (Claude's input box) stays
+  // in sight; the top goes out of view instead.
+  const pane = container.firstElementChild as HTMLElement;
+  expect(pane.style.justifyContent).toBe("flex-end");
 
   // The window resizes meanwhile: its size is told (kept for later), but
   // the view stays at the device's.
@@ -560,6 +576,7 @@ test("while a device's size stands, the view takes it; then fits its window agai
     sessionId: "sess-uuid",
   });
   expect(fitHolder.current).toHaveBeenCalled();
+  expect(pane.style.justifyContent).toBe("");
 });
 
 test("does not fit or push a PTY size while the pane is hidden", async () => {
