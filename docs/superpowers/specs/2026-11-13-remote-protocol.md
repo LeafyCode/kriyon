@@ -291,8 +291,10 @@ never waits on a network write. A full session queue means [Skip ahead]
   `Snapshot`; it never guesses.
 - Opening a session with its screen costs the host a snapshot too, so the
   host paces a device's opens of one session: four in a row are taken up at
-  once, the rest one a second. An open that comes too soon is held, never
-  refused.
+  once, the rest one a second. An open that comes too soon is held. A
+  session has one stream a device, so the newest open is the one that
+  counts: it takes the turn of one still held, and that one is answered
+  `Refused { NotAllowed }` and opens nothing.
 - When a device's session queue fills, the host drops it and sends a fresh
   `Snapshot` with `skipped: true`; the device shows "Skipped ahead". It never
   blocks the session or another device.
@@ -321,8 +323,9 @@ pushed, and shown apart from the live terminal ("Show earlier output").
   queue is empty (up to 30 s, then the rest is dropped), so a big history
   never overflows the queue and screen updates go on between parts.
 - The host takes up one device's asks on a stream one a second: an ask that
-  comes sooner is held, never dropped. A device's newer ask takes the place
-  of its older one on the host too, and parts still to be sent for the
+  comes sooner is held, and what the device sends next (what it types) is
+  read meanwhile. A device's newer ask takes the place of its older one on
+  the host too, held or already asked, and parts still to be sent for the
   older one are not sent.
 - The device waits up to 30 s for the whole answer; a newer ask takes the
   place of one still waiting. A phone shows it in its own terminal page,

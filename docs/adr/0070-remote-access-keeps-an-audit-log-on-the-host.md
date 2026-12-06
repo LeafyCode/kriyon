@@ -37,8 +37,8 @@ happens on that path should leave a record the person can read.
   `remote_audit::RemoteAudit` appends the line to the file and prints it on stderr. There is no
   logging framework and no second format.
 - **It can't be flooded.** Refused messages are recorded up to the answer limit (20 in 10
-  seconds a device), refused dials up to 20 a minute for the whole host, and each limit says
-  once that it was reached. The file is capped at about 1 MB; a full one is kept as
+  seconds a device), refused dials up to 20 a minute for the whole host, a device's links up to
+  30 a minute, and each limit says once that it was reached. The file is capped at about 1 MB; a full one is kept as
   `remote-audit.log.1` and a new one starts.
 - **It never leaves the host** and nothing reads it but the person. A log that can't be written
   never fails what it records: the reason goes to stderr.

@@ -66,11 +66,16 @@ pub fn record(app: &tauri::AppHandle, event: &AuditEvent) {
 }
 
 /// Append `line` and a line break to the file at `path`, first setting the
-/// file aside as `<path>.1` if it has reached `max_bytes`.
+/// file aside as `<path>.1` if it has reached `max_bytes`. A file that can't
+/// be set aside (the one before is open in another program, say) takes the
+/// record all the same, and is set aside when it can be: a record matters
+/// more than the cap.
 fn append_capped(path: &Path, line: &str, max_bytes: u64) -> std::io::Result<()> {
     let full = std::fs::metadata(path).is_ok_and(|meta| meta.len() >= max_bytes);
     if full {
-        std::fs::rename(path, set_aside(path))?;
+        if let Err(why) = std::fs::rename(path, set_aside(path)) {
+            eprintln!("kriyon: the remote audit log couldn't be set aside: {why}");
+        }
     }
     kriyon_core::private_fs::append_private(path, format!("{line}\n").as_bytes())
 }
@@ -116,6 +121,20 @@ mod tests {
             .permissions()
             .mode();
         assert_eq!(mode & 0o777, 0o600);
+    }
+
+    #[test]
+    fn a_full_log_that_cant_be_set_aside_still_takes_the_record() {
+        let dir = tempfile::tempdir().expect("a folder");
+        let path = dir.path().join(FILE_NAME);
+        append_capped(&path, "first", 4).expect("writes");
+        // Something is in the way of the set-aside file (on Windows: it is
+        // open in another program).
+        let in_the_way = set_aside(&path);
+        std::fs::create_dir(&in_the_way).expect("a folder in the way");
+        std::fs::write(in_the_way.join("held"), b"x").expect("not empty");
+        append_capped(&path, "second", 4).expect("still writes");
+        assert_eq!(read(&path), "first\nsecond\n");
     }
 
     #[test]

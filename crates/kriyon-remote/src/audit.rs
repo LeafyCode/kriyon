@@ -47,8 +47,13 @@ pub enum DialRefusal {
 /// One thing the host records.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum AuditEvent {
-    /// The person turned [Remote access] on or off.
+    /// [Remote access] came on or went off: the person's switch, or the
+    /// endpoint rebuilt ([`Self::EndpointRebuilt`] says so first).
     RemoteAccess { on: bool },
+    /// The host's endpoint is rebuilt (a new relay pass, a new port):
+    /// remote access goes off and comes back on, and its links reconnect.
+    /// Nobody turned anything off.
+    EndpointRebuilt,
     /// The person started a [Pairing] for `role`: a QR code is up.
     PairingStarted { role: Role },
     /// The person stopped the pairing in progress.
@@ -81,6 +86,9 @@ pub enum AuditEvent {
     DeviceConnected { device: EndpointId, role: Role },
     /// A paired device's [Remote link] closed.
     DeviceDisconnected { device: EndpointId },
+    /// A paired device links so often that its links go unrecorded for a
+    /// while.
+    LinkedTooOften { device: EndpointId },
     /// The person renamed a paired device.
     DeviceRenamed { device: EndpointId, name: String },
     /// The person changed a paired device's role.
@@ -203,6 +211,7 @@ impl AuditEvent {
         match self {
             Self::RemoteAccess { on: true } => record("remote_access_on").end(),
             Self::RemoteAccess { on: false } => record("remote_access_off").end(),
+            Self::EndpointRebuilt => record("endpoint_rebuilt").end(),
             Self::PairingStarted { role } => record("pairing_started")
                 .text("role", role_word(*role))
                 .end(),
@@ -257,6 +266,7 @@ impl AuditEvent {
                 .text("stream", stream)
                 .end(),
             Self::RefusedTooOften { device } => record("refused_too_often").device(device).end(),
+            Self::LinkedTooOften { device } => record("linked_too_often").device(device).end(),
             Self::SessionStarted { device, session } => record("session_started")
                 .device(device)
                 .text("session", session)
@@ -358,6 +368,7 @@ mod tests {
         let events = [
             AuditEvent::RemoteAccess { on: true },
             AuditEvent::RemoteAccess { on: false },
+            AuditEvent::EndpointRebuilt,
             AuditEvent::PairingStarted { role: Role::Viewer },
             AuditEvent::PairingStopped,
             AuditEvent::PairingAsked {
@@ -400,6 +411,7 @@ mod tests {
                 stream: "session",
             },
             AuditEvent::RefusedTooOften { device: PHONE },
+            AuditEvent::LinkedTooOften { device: PHONE },
             AuditEvent::SessionStarted {
                 device: PHONE,
                 session: "s-1".into(),

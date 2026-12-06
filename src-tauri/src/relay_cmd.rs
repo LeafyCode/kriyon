@@ -93,6 +93,8 @@ impl Rebind for AppEndpoint {
     /// keeper runs this in turn with the person's own switch.
     async fn rebind(&self, _relay: Option<(RelayAccess, u64)>) -> Result<(), String> {
         let app = &self.0;
+        // Said first, so the off and on that follow read as what they are.
+        crate::remote_audit::record(app, &AuditEvent::EndpointRebuilt);
         app.state::<kriyon_remote_link::host_runtime::RemoteRuntime>()
             .turn_off()
             .await;

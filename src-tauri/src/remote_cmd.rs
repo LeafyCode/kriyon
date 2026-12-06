@@ -134,6 +134,24 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_start_that_fails_at_launch_is_tried_a_few_more_times_each_wait_longer() {
+        let minute = std::time::Duration::from_secs(60);
+        let waits: Vec<_> = (1..=RESTORE_TRIES).map(restore_wait).collect();
+        assert_eq!(
+            waits,
+            [
+                Some(minute),
+                Some(minute * 2),
+                Some(minute * 4),
+                Some(minute * 8),
+                Some(minute * 16),
+                // The sixth start failed too: no more are tried.
+                None,
+            ]
+        );
+    }
+
+    #[test]
     fn a_pairings_fields_reach_the_window_in_camel_case() {
         fn json(value: &impl serde::Serialize) -> serde_json::Value {
             serde_json::to_value(value).expect("serializes")
@@ -412,7 +430,12 @@ pub(crate) async fn turn_on(app: &tauri::AppHandle) -> Result<(), String> {
     };
     app.state::<kriyon_remote_link::host_runtime::RemoteRuntime>()
         .turn_on(setup)
-        .await
+        .await?;
+    // A new endpoint is up: a rebuild that failed before is not owed, and
+    // would only drop the links this one is about to get.
+    app.state::<kriyon_relay_client::keeper::PassKeeper>()
+        .brought_back();
+    Ok(())
 }
 
 /// Listen on the port the person chose, if they did: before anything binds.
@@ -446,12 +469,26 @@ pub(crate) fn wanted_on(app: &tauri::AppHandle) -> bool {
         .is_some_and(|value| value == "true")
 }
 
-/// How long after a failed start at launch remote access is tried again.
+/// How long after the first failed start at launch remote access is tried
+/// again; each wait after is twice the one before.
 const RESTORE_AGAIN_AFTER: std::time::Duration = std::time::Duration::from_secs(60);
 
+/// How many starts are tried at launch in all: about half an hour of
+/// waits, enough for a network or a keychain that comes late. Then it is
+/// left to the person: each try reads the device key, and a key the person
+/// refused to unlock must not ask again for ever.
+const RESTORE_TRIES: u32 = 6;
+
+/// How long to wait after `failed` starts before the next, or `None` once
+/// no more are tried.
+fn restore_wait(failed: u32) -> Option<std::time::Duration> {
+    (failed < RESTORE_TRIES).then(|| RESTORE_AGAIN_AFTER * 2_u32.pow(failed.saturating_sub(1)))
+}
+
 /// Bring remote access back up at launch if the person left it on. A start
-/// that fails (the key locked away, no network yet) is tried again each
-/// minute until it is up or the person turns it off.
+/// that fails (the key locked away, no network yet) is tried again a few
+/// times, each wait longer ([`restore_wait`]), until it is up or the person
+/// turns it off.
 pub fn restore(app: &tauri::AppHandle) {
     use tauri::Manager as _;
     if !wanted_on(app) {
@@ -459,6 +496,7 @@ pub fn restore(app: &tauri::AppHandle) {
     }
     let app = app.clone();
     tauri::async_runtime::spawn(async move {
+        let mut failed = 0;
         loop {
             let keeper = app.state::<kriyon_relay_client::keeper::PassKeeper>();
             // In turn with the person's switch and the relay's rebuilds.
@@ -470,11 +508,16 @@ pub fn restore(app: &tauri::AppHandle) {
                 turn_on(&app).await
             }))
             .await;
-            match up {
-                Ok(()) => return,
-                Err(why) => eprintln!("kriyon: remote access didn't come back up: {why}"),
+            if let Err(why) = up {
+                eprintln!("kriyon: remote access didn't come back up: {why}");
+                failed += 1;
+            } else {
+                return;
             }
-            tokio::time::sleep(RESTORE_AGAIN_AFTER).await;
+            let Some(wait) = restore_wait(failed) else {
+                return;
+            };
+            tokio::time::sleep(wait).await;
         }
     });
 }

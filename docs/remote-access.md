@@ -188,6 +188,8 @@ in, or what a paired device did.
 - Each line is one record: the time (UTC), what happened, and the device (the first 8
   characters of its id, and its name). Never a pairing code, a password, what was typed or
   shown, a folder path or a network address.
+- `endpoint_rebuilt` followed by `remote_access_off` and `remote_access_on` is Kriyon taking a
+  new relay pass or port. Nobody turned Remote access off; devices reconnect by themselves.
 - It stays on your computer. Nothing sends it anywhere.
 - At about 1 MB it starts a new file and keeps the one before as `remote-audit.log.1`.
 

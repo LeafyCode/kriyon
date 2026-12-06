@@ -51,9 +51,10 @@ access. That has to stay true.
   "Not mine" to turn it down.
 - **An ask can't push another pairing aside or keep asking.** An ask takes the place of a QR
   code nobody scanned yet, as a new QR code would, but never of a pairing another device
-  holds: the person may be typing that device's code. The host takes up at most five asks a
-  minute, counted before it asks the relay account; the rest are refused and recorded.
-  (Added 2026-12-06.)
+  holds and is still connected: the person may be typing that device's code. (A device that
+  hung up has no code left to type.) The host takes up at most five asks a minute from one
+  device and thirty from all, counted before it asks the relay account; the rest are refused
+  and recorded. One device asking too often uses up only its own. (Added 2026-12-06.)
 - **A Shared sign-in's yes is for the code the person saw.** The answer names the code. If a
   newer ask took its place, nothing is approved and the newer one waits for its own answer.
   An ask goes when its device disconnects or is made a Viewer. (Added 2026-12-06.)

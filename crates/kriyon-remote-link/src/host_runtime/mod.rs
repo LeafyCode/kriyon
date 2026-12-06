@@ -8,7 +8,7 @@ use std::sync::Arc;
 
 use crate::host::{Accepted, AccountDevices, AuditSink, Host, PairAttempt, RemoteLink};
 use kriyon_remote::audit::AuditEvent;
-use kriyon_remote::link_policy::CodeCheck;
+use kriyon_remote::link_policy::{CodeCheck, Counted, RateLimit};
 use kriyon_remote::message::{EndpointId, Role};
 use kriyon_remote::pairing::PairingInvite;
 use tokio::sync::Mutex;
@@ -349,6 +349,13 @@ impl RemoteRuntime {
 /// Take what the host admits: pairing devices get their request read and,
 /// once one took the pairing, the person is asked for its code; paired
 /// devices' connections are served by `serve`.
+/// A device's links recorded per [`LINK_RECORDS_WINDOW`] ([Remote audit
+/// log]): past that the log says so once and its links go unrecorded for a
+/// while, so a paired device that reconnects nonstop can't push everything
+/// else out of the log. Far more than a phone on a poor network makes.
+const LINK_RECORDS_PER_MINUTE: u32 = 30;
+const LINK_RECORDS_WINDOW: std::time::Duration = std::time::Duration::from_secs(60);
+
 async fn accept_loop(
     host: Arc<Host>,
     pairing: Arc<Mutex<Pairing>>,
@@ -358,14 +365,24 @@ async fn accept_loop(
     on_device_gone: Arc<dyn Fn(EndpointId) + Send + Sync>,
     audit: AuditSink,
 ) {
+    let mut link_records = RateLimit::new(LINK_RECORDS_PER_MINUTE, LINK_RECORDS_WINDOW);
     while let Some(accepted) = host.accept().await {
         match accepted {
             Accepted::Remote(link) => {
                 let link = Arc::new(link);
-                audit(AuditEvent::DeviceConnected {
-                    device: link.device(),
-                    role: link.role(),
-                });
+                let counted = link_records.count(&link.device(), std::time::Instant::now());
+                let recorded = counted != Counted::Over;
+                if recorded {
+                    audit(AuditEvent::DeviceConnected {
+                        device: link.device(),
+                        role: link.role(),
+                    });
+                }
+                if counted == Counted::Last {
+                    audit(AuditEvent::LinkedTooOften {
+                        device: link.device(),
+                    });
+                }
                 links.lock().await.push(Arc::clone(&link));
                 if let Some(serve) = &serve {
                     // Where this host is now, as of this link (ADR-0065).
@@ -385,7 +402,9 @@ async fn accept_loop(
                         links.retain(|held| !Arc::ptr_eq(held, &link));
                         links.iter().any(|held| held.device() == device)
                     };
-                    audit(AuditEvent::DeviceDisconnected { device });
+                    if recorded {
+                        audit(AuditEvent::DeviceDisconnected { device });
+                    }
                     // Back on a newer link (another network) before this one
                     // was seen dead: it is still here, and keeps what it holds.
                     if !still_linked {
@@ -834,6 +853,81 @@ mod tests {
     }
 
     #[test]
+    fn a_pairing_whose_device_went_away_gives_way_to_an_account_pairing() {
+        run(async {
+            let rt = Arc::new(RemoteRuntime::default());
+            let store = Arc::new(Store::default());
+            let names = Arc::new(StdMutex::new(Vec::new()));
+            rt.turn_on(setup(&store, &names).await).await.expect("on");
+            let addr = host_addr_of(&rt).await;
+            let first = phone(2).await;
+            let other = phone(4).await;
+            rt.allow_account_pairing(Some(Arc::new(Account(vec![first.id(), other.id()]))))
+                .await;
+            let asked = first
+                .pair_by_account(addr.clone(), "First phone")
+                .await
+                .expect("asked");
+            until_asked_for_codes(&names, 1).await;
+            // The first device's app is closed before its code is typed.
+            drop(asked);
+            let mut taken = false;
+            for _ in 0..4 {
+                tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+                if other
+                    .pair_by_account(addr.clone(), "Other phone")
+                    .await
+                    .is_ok()
+                {
+                    taken = true;
+                    break;
+                }
+            }
+            assert!(
+                taken,
+                "the other device isn't kept waiting for a pairing no one holds"
+            );
+        });
+    }
+
+    #[test]
+    fn a_stranger_who_keeps_asking_doesnt_keep_the_accounts_own_device_from_pairing() {
+        run(async {
+            let rt = Arc::new(RemoteRuntime::default());
+            let store = Arc::new(Store::default());
+            let names = Arc::new(StdMutex::new(Vec::new()));
+            let records = Records::default();
+            rt.turn_on(setup_recording(&store, &names, &records).await)
+                .await
+                .expect("on");
+            let addr = host_addr_of(&rt).await;
+            let phone = phone(2).await;
+            let stranger = self::phone(3).await;
+            rt.allow_account_pairing(Some(Arc::new(Account(vec![phone.id()]))))
+                .await;
+            for _ in 0..=crate::host::ACCOUNT_ASKS_PER_MINUTE {
+                assert!(stranger
+                    .pair_by_account(addr.clone(), "Stranger")
+                    .await
+                    .is_err());
+            }
+            // Its own asks are what the stranger used up, no one else's.
+            until_recorded(
+                &records,
+                &AuditEvent::DialRefused {
+                    device: stranger.id(),
+                    why: DialRefusal::AskedTooOften,
+                },
+            )
+            .await;
+            phone
+                .pair_by_account(addr, "Test phone")
+                .await
+                .expect("the account's own device is taken up");
+        });
+    }
+
+    #[test]
     fn a_device_the_relay_account_doesnt_list_is_refused_and_nothing_is_asked() {
         run(async {
             let rt = Arc::new(RemoteRuntime::default());
@@ -871,6 +965,41 @@ mod tests {
                 },
             )
             .await;
+        });
+    }
+
+    #[test]
+    fn a_device_that_keeps_reconnecting_cant_fill_the_log_with_its_links() {
+        run(async {
+            let rt = RemoteRuntime::default();
+            let store = Arc::new(Store::default());
+            let names = Arc::new(StdMutex::new(Vec::new()));
+            let records = Records::default();
+            let phone = phone(2).await;
+            store
+                .0
+                .lock()
+                .expect("lock")
+                .insert(phone.id(), ("Test phone".into(), Role::Viewer));
+            rt.turn_on(setup_recording(&store, &names, &records).await)
+                .await
+                .expect("on");
+            let addr = host_addr_of(&rt).await;
+            for _ in 0..LINK_RECORDS_PER_MINUTE + 5 {
+                phone.connect(addr.clone()).await.expect("links").close();
+            }
+            until_recorded(&records, &AuditEvent::LinkedTooOften { device: phone.id() }).await;
+            tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+            let links = recorded(&records)
+                .iter()
+                .filter(|event| matches!(event, AuditEvent::DeviceConnected { .. }))
+                .count();
+            assert_eq!(links, LINK_RECORDS_PER_MINUTE as usize);
+            let closed = recorded(&records)
+                .iter()
+                .filter(|event| matches!(event, AuditEvent::DeviceDisconnected { .. }))
+                .count();
+            assert!(closed <= links, "only recorded links are recorded closing");
         });
     }
 

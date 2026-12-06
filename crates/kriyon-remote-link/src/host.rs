@@ -59,10 +59,41 @@ const ADMITTED_QUEUE: usize = 16;
 /// keeps dialing can't push everything else out of the log.
 const DIAL_RECORDS_PER_WINDOW: u32 = 20;
 
-/// [Account pairing]s taken up per [`UNPAIRED_WINDOW`], for the whole host:
+/// [Account pairing]s taken up from one device per [`UNPAIRED_WINDOW`]:
 /// each asks the relay account and brings Kriyon forward for a code, so a
-/// device on the account that keeps asking can't keep doing either.
+/// device on the account that keeps asking can't keep doing either. Counted
+/// by device, so one that asks too often uses up only its own.
 pub const ACCOUNT_ASKS_PER_MINUTE: u32 = 5;
+
+/// [Account pairing]s taken up from all devices together per
+/// [`UNPAIRED_WINDOW`]: what the relay account is asked at most, however
+/// many keys a stranger asks under.
+pub const ACCOUNT_ASKS_IN_ALL_PER_MINUTE: u32 = 30;
+
+/// The two counts an [Account pairing] is held to.
+struct AccountAsks {
+    by_device: RateLimit<EndpointId>,
+    in_all: RateLimit<()>,
+}
+
+impl AccountAsks {
+    fn new() -> Self {
+        Self {
+            by_device: RateLimit::new(ACCOUNT_ASKS_PER_MINUTE, UNPAIRED_WINDOW),
+            in_all: RateLimit::new(ACCOUNT_ASKS_IN_ALL_PER_MINUTE, UNPAIRED_WINDOW),
+        }
+    }
+
+    /// Count one ask from `device`; false when it or the host has had its
+    /// share. A device over its own limit uses up none of the host's.
+    fn take(&mut self, device: &EndpointId, now: Instant) -> bool {
+        if self.by_device.over(device, now) || self.in_all.count(&(), now) == Counted::Over {
+            return false;
+        }
+        self.by_device.record(*device, now);
+        true
+    }
+}
 
 /// Where a host's records go: the app's [Remote audit log].
 pub type AuditSink = Arc<dyn Fn(AuditEvent) + Send + Sync>;
@@ -106,6 +137,9 @@ struct Shared {
     id: EndpointId,
     paired: Arc<dyn PairedDevices>,
     pairing: Mutex<Option<PendingPairing>>,
+    /// The connection of the device that took the pending pairing: once it
+    /// is gone, an [Account pairing] need not wait for that pairing to end.
+    taker: Mutex<Option<WeakConnectionHandle>>,
     /// The relay account a device may ask to pair through; none: only QR.
     account: Mutex<Option<Arc<dyn AccountDevices>>>,
     unpaired: Mutex<RateLimit<IpAddr>>,
@@ -120,7 +154,7 @@ struct Shared {
     audit: Mutex<Option<AuditSink>>,
     dial_records: Mutex<RateLimit<()>>,
     /// [Account pairing]s asked lately ([`ACCOUNT_ASKS_PER_MINUTE`]).
-    account_asks: Mutex<RateLimit<()>>,
+    account_asks: Mutex<AccountAsks>,
 }
 
 /// A connection the accept loop let through.
@@ -165,6 +199,7 @@ impl Host {
             accepting: std::sync::atomic::AtomicBool::new(true),
             paired,
             pairing: Mutex::new(None),
+            taker: Mutex::new(None),
             account: Mutex::new(None),
             unpaired: Mutex::new(RateLimit::new(unpaired_per_minute, UNPAIRED_WINDOW)),
             live: Mutex::new(Vec::new()),
@@ -172,7 +207,7 @@ impl Host {
             pair_links: Arc::new(tokio::sync::Semaphore::new(MAX_PAIR_LINKS)),
             audit: Mutex::new(None),
             dial_records: Mutex::new(RateLimit::new(DIAL_RECORDS_PER_WINDOW, UNPAIRED_WINDOW)),
-            account_asks: Mutex::new(RateLimit::new(ACCOUNT_ASKS_PER_MINUTE, UNPAIRED_WINDOW)),
+            account_asks: Mutex::new(AccountAsks::new()),
         });
         let (sender, receiver) = mpsc::channel(ADMITTED_QUEUE);
         let driver = tokio::spawn(accept_loop(Arc::clone(&shared), sender));
@@ -438,6 +473,16 @@ fn admit(shared: &Arc<Shared>, connection: Connection, source: Option<IpAddr>) -
 }
 
 impl Shared {
+    /// Whether the device that took the pending pairing has hung up (its
+    /// app closed, say): no code of its is left to type.
+    fn taker_gone(&self) -> bool {
+        lock(&self.taker).as_ref().is_some_and(|taker| {
+            taker
+                .upgrade()
+                .is_none_or(|connection| connection.close_reason().is_some())
+        })
+    }
+
     fn stop_pairing(&self) {
         *lock(&self.pairing) = None;
         self.offer();
@@ -645,6 +690,7 @@ impl PairLink {
         self.connection
             .export_keying_material(&mut exported, label, &context)
             .map_err(|e| LinkError::Connect(format!("{e:?}")))?;
+        *lock(&self.shared.taker) = Some(self.connection.weak_handle());
         Ok(PairAttempt {
             role,
             by_account,
@@ -661,10 +707,10 @@ impl PairLink {
 
     /// [Account pairing] (ADR-0067): a device with no QR code asks. Only
     /// while the host lets its relay account ask, at most
-    /// [`ACCOUNT_ASKS_PER_MINUTE`], and only from a device the account lists
+    /// [`ACCOUNT_ASKS_PER_MINUTE`] from one device, and only from a device the account lists
     /// now; then a pairing made for this device alone takes the place of a
     /// pending one, as a new QR code would, unless another device holds it
-    /// (`PendingPairing::gives_way_to`). Returns its secret (the host's own,
+    /// (`PendingPairing::gives_way_to`) and is still connected. Returns its secret (the host's own,
     /// never sent), role and time left. Refusals count toward the source's
     /// limit; the device hears `NotPaired` for each, the log why.
     async fn check_account(
@@ -680,7 +726,7 @@ impl PairLink {
             return refused(DialRefusal::NotOnAccount);
         };
         // Counted before the account is asked: each ask is a call to it.
-        if lock(&self.shared.account_asks).count(&(), Instant::now()) == Counted::Over {
+        if !lock(&self.shared.account_asks).take(&self.device, Instant::now()) {
             return refused(DialRefusal::AskedTooOften);
         }
         if !account.lists(self.device).await {
@@ -698,6 +744,7 @@ impl PairLink {
             if pairing
                 .as_ref()
                 .is_some_and(|held| !held.gives_way_to(&self.device, now))
+                && !self.shared.taker_gone()
             {
                 drop(pairing);
                 return refused(DialRefusal::PairingBusy);

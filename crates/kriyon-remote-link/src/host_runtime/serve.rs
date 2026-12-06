@@ -281,9 +281,50 @@ struct Served {
     history_wanted: Mutex<HashMap<EndpointId, u32>>,
     /// The id the next history ask goes with.
     next_history: std::sync::atomic::AtomicU32,
-    /// Each device's pace for opening this session with its screen
-    /// ([`OPEN_BURST`]); kept across its streams, which is the point.
-    open_pace: Mutex<HashMap<EndpointId, Pace>>,
+    /// Each device's opens of this session ([`Opens`]); kept across its
+    /// streams, which is the point.
+    opens: Mutex<HashMap<EndpointId, Opens>>,
+}
+
+/// One device's opens of one session. With its screen, an open costs a whole
+/// snapshot, so they are paced ([`OPEN_BURST`]); and a session has one stream
+/// a device, so the newest open is the one that counts: it takes the turn of
+/// one still waiting, which then opens nothing.
+struct Opens {
+    pace: Pace,
+    /// How many opens came: the last is the newest.
+    came: u64,
+    /// The turn an open is waiting for.
+    turn: Option<Instant>,
+}
+
+impl Opens {
+    fn new() -> Self {
+        Self {
+            pace: Pace::new(kriyon_remote::screen::RESYNC_EVERY, OPEN_BURST),
+            came: 0,
+            turn: None,
+        }
+    }
+
+    /// One more open came at `now`: which it is, and how long it waits.
+    fn came(&mut self, screen: bool, now: Instant) -> (u64, Duration) {
+        self.came += 1;
+        if !screen {
+            return (self.came, Duration::ZERO);
+        }
+        let turn = match self.turn {
+            Some(turn) if turn > now => turn,
+            _ => now + self.pace.hold(now),
+        };
+        self.turn = (turn > now).then_some(turn);
+        (self.came, turn.saturating_duration_since(now))
+    }
+
+    /// Whether open `mine` is still the newest, once its turn has come.
+    fn newest(&self, mine: u64) -> bool {
+        self.came == mine
+    }
 }
 
 /// What a session's daemon is asked for, for its devices.
@@ -388,6 +429,26 @@ impl Served {
         drop(readers);
         self.ask_all(asks);
         self.wake(&[device]);
+    }
+
+    /// Wait for `device`'s turn to open this session (a snapshot for each
+    /// open with its screen: paced, as `Resync`s are). `false` when the
+    /// device opened it again meanwhile: this open is not the one any more.
+    async fn open_turn(&self, device: EndpointId, screen: bool) -> bool {
+        let (mine, hold) = self
+            .opens
+            .lock()
+            .entry(device)
+            .or_insert_with(Opens::new)
+            .came(screen, Instant::now());
+        if hold.is_zero() {
+            return true;
+        }
+        tokio::time::sleep(hold).await;
+        self.opens
+            .lock()
+            .get(&device)
+            .is_some_and(|opens| opens.newest(mine))
     }
 
     /// `device` asks for the [Output history] with `request` (its `newest`
@@ -533,6 +594,63 @@ fn reading(served: &std::sync::Weak<Served>, host: &Arc<dyn ServeHost>, id: &str
         served.send_entries();
         drop(served);
         std::thread::sleep(ENTRIES_EVERY);
+    }
+}
+
+/// One device's asks for earlier output on one session stream, taken up one
+/// per [`HISTORY_EVERY`](kriyon_remote::history::HISTORY_EVERY): each costs
+/// the daemon's whole history. An ask that has to wait does so off the
+/// stream, so what the device sends next (what it types) is read meanwhile,
+/// and a newer ask takes its place: a device waits for one answer at a time.
+struct HistoryAsks {
+    served: Arc<Served>,
+    device: EndpointId,
+    pace: Pace,
+    /// The ask waiting its turn, and when that is.
+    waiting: Option<(Instant, tokio::task::JoinHandle<()>)>,
+}
+
+impl HistoryAsks {
+    fn new(served: Arc<Served>, device: EndpointId) -> Self {
+        Self {
+            served,
+            device,
+            pace: Pace::new(kriyon_remote::history::HISTORY_EVERY, 1),
+            waiting: None,
+        }
+    }
+
+    /// Take up the device's ask `request`: now if its turn has come, else
+    /// in the turn of the ask it replaces, or the next one.
+    fn take_up(&mut self, request: u32, newest: bool) {
+        let now = Instant::now();
+        let turn = match self.waiting.take() {
+            Some((turn, replaced)) if !replaced.is_finished() => {
+                replaced.abort();
+                turn
+            }
+            _ => now + self.pace.hold(now),
+        };
+        if turn <= now {
+            self.served.request_history(self.device, request, newest);
+            return;
+        }
+        let served = Arc::clone(&self.served);
+        let device = self.device;
+        let waits = tokio::spawn(async move {
+            tokio::time::sleep(turn.saturating_duration_since(Instant::now())).await;
+            served.request_history(device, request, newest);
+        });
+        self.waiting = Some((turn, waits));
+    }
+}
+
+impl Drop for HistoryAsks {
+    /// The stream is over: an ask still waiting is for no one.
+    fn drop(&mut self) {
+        if let Some((_, waits)) = self.waiting.take() {
+            waits.abort();
+        }
     }
 }
 
@@ -818,7 +936,7 @@ impl Serve {
             history: Mutex::new(None),
             history_wanted: Mutex::default(),
             next_history: std::sync::atomic::AtomicU32::new(1),
-            open_pace: Mutex::default(),
+            opens: Mutex::default(),
         });
         // A few waiting at most: one that finds it full is dropped, and its
         // device asks again (its screen re-asks on a timer).
@@ -1627,15 +1745,16 @@ impl Serve {
                 return None;
             }
         };
-        if screen {
-            // A snapshot for each open: paced, as its `Resync`s are.
-            let hold = served
-                .open_pace
-                .lock()
-                .entry(device)
-                .or_insert_with(|| Pace::new(kriyon_remote::screen::RESYNC_EVERY, OPEN_BURST))
-                .hold(Instant::now());
-            tokio::time::sleep(hold).await;
+        if !served.open_turn(device, screen).await {
+            // The device opened the session again while this open waited
+            // (on a new link, say): that stream is its one.
+            let _ = writer
+                .send(&ToDevice::Refused {
+                    reason: RefuseReason::NotAllowed,
+                })
+                .await;
+            writer.finish();
+            return None;
         }
         // Once per device: two streams would share, and split, one queue. A
         // device opening it again (its app restarted, or the host missed a
@@ -1727,18 +1846,8 @@ impl Serve {
             Arc::clone(&wake),
             answered,
         ));
-        let mut history_pace = Pace::new(kriyon_remote::history::HISTORY_EVERY, 1);
+        let mut history_asks = HistoryAsks::new(Arc::clone(&served), device);
         while let Ok(Some(message)) = reader.next().await {
-            // Asks for earlier output are taken up one a second (each costs
-            // the daemon's whole history): the stream waits, nothing is lost.
-            if matches!(
-                message,
-                Decoded::Message(
-                    FromDevice::RequestHistory { .. } | FromDevice::RequestNewestHistory { .. }
-                )
-            ) {
-                tokio::time::sleep(history_pace.hold(Instant::now())).await;
-            }
             // What it says it drew, held to what it was sent.
             let message = held_to_sent(message, served.fanout.lock().sent_seq(&device));
             let facts = self.facts(device, role, Some(&id), false).await;
@@ -1746,6 +1855,14 @@ impl Serve {
             let answers_write = is_write(&message);
             let answer = match (checked, message) {
                 (Err(reason), message) => Some(refused(&message, reason)),
+                (Ok(()), Decoded::Message(FromDevice::RequestHistory { request })) => {
+                    history_asks.take_up(request, false);
+                    None
+                }
+                (Ok(()), Decoded::Message(FromDevice::RequestNewestHistory { request })) => {
+                    history_asks.take_up(request, true);
+                    None
+                }
                 (Ok(()), Decoded::Message(message)) => {
                     if self.stream_request(&served, &id, device, &message) {
                         None
@@ -1895,12 +2012,6 @@ impl Serve {
                 below,
                 cursor,
             } => served.send_older(device, *request, *below, cursor),
-            FromDevice::RequestHistory { request } => {
-                served.request_history(device, *request, false);
-            }
-            FromDevice::RequestNewestHistory { request } => {
-                served.request_history(device, *request, true);
-            }
             FromDevice::StopEntries => {
                 // Its entries thread ends once nobody reads; its reader is
                 // kept for when it reads again on this stream.
@@ -2685,6 +2796,41 @@ mod tests {
     }
 
     #[test]
+    fn a_reopen_that_waited_its_turn_leaves_a_newer_stream_alone() {
+        run(async {
+            let world = world().await;
+            let (_phone, link, _cw, _cr) = device(&world, 3, Role::Viewer).await;
+            let mut stream = open(&link).await;
+            for _ in 1..OPEN_BURST {
+                stream = open(&link).await;
+            }
+            // One more waits its turn; the device opens the session again
+            // meanwhile (its app came back, say), for its entries only.
+            let waiting = open(&link).await;
+            drop(stream);
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            let (mut sw, mut sr) = open_with(&link, false).await;
+            tokio::time::sleep(kriyon_remote::screen::RESYNC_EVERY + Duration::from_millis(300))
+                .await;
+            // The newer stream is still the device's: it is answered there.
+            sw.send(&FromDevice::RequestHistory { request: 7 })
+                .await
+                .expect("asked");
+            let history = history_asked(&world, 1).await[0];
+            let _ = world
+                .serve
+                .on_event("s", DaemonEvent::HistoryEnd { id: history });
+            let answered =
+                tokio::time::timeout(Duration::from_secs(5), next_history(&mut sr)).await;
+            assert!(
+                matches!(answered, Ok(ToDevice::History { request: 7, .. })),
+                "the stream that waited took its place: {answered:?}"
+            );
+            drop(waiting);
+        });
+    }
+
+    #[test]
     fn a_device_that_keeps_asking_for_earlier_output_is_taken_up_once_a_second() {
         run(async {
             let world = world().await;
@@ -2699,7 +2845,8 @@ mod tests {
             let _ = world
                 .serve
                 .on_event("s", DaemonEvent::HistoryEnd { id: history });
-            // The first is answered; the rest wait their turn, one a second.
+            // The first is answered; the rest wait their turn off the stream,
+            // each taking the place of the one before.
             assert!(matches!(
                 next_history(&mut sr).await,
                 ToDevice::History { request: 1, .. }
@@ -2710,15 +2857,56 @@ mod tests {
                 1,
                 "the daemon isn't asked again for a flood"
             );
-            // And none is lost: the next is taken up in its turn.
+            // The newest is not lost: it is taken up in its turn.
             let second = history_asked(&world, 2).await[1];
             let _ = world
                 .serve
                 .on_event("s", DaemonEvent::HistoryEnd { id: second });
             assert!(matches!(
                 next_history(&mut sr).await,
-                ToDevice::History { request: 2, .. }
+                ToDevice::History { request: 30, .. }
             ));
+        });
+    }
+
+    #[test]
+    fn what_a_device_types_isnt_held_behind_its_asks_for_earlier_output() {
+        run(async {
+            let world = world().await;
+            let (_phone, link, _cw, _cr) = device(&world, 3, Role::Viewer).await;
+            let (mut sw, mut sr) = open(&link).await;
+            let id = asked(&world).await;
+            answer(&world, id, b"x");
+            assert!(matches!(next(&mut sr).await, ToDevice::Snapshot { .. }));
+            for request in 1..=3 {
+                sw.send(&FromDevice::RequestHistory { request })
+                    .await
+                    .expect("asked");
+            }
+            sw.send(&FromDevice::Input {
+                run: 1,
+                epoch: Epoch {
+                    host_boot_id: 5,
+                    counter: 0,
+                },
+                seen_seq: 0,
+                bytes: b"x".to_vec(),
+                write_id: 1,
+            })
+            .await
+            .expect("input");
+            // The asks wait their turn off the stream: the next message is
+            // read at once.
+            let answered =
+                tokio::time::timeout(kriyon_remote::history::HISTORY_EVERY / 2, next(&mut sr))
+                    .await;
+            assert_eq!(
+                answered,
+                Ok(ToDevice::WriteRefused {
+                    write_id: 1,
+                    reason: RefuseReason::NotAllowed
+                })
+            );
         });
     }
 

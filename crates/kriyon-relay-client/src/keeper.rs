@@ -213,6 +213,13 @@ impl PassKeeper {
         rebuilt
     }
 
+    /// The app bound a new endpoint itself, with the relay wanted (the
+    /// person turned remote access on): a rebuild that failed before is no
+    /// longer owed, and the next check leaves the new endpoint's links be.
+    pub fn brought_back(&self) {
+        self.owed.store(false, Ordering::Release);
+    }
+
     /// Run `change`, the person's own change to what the endpoint is for
     /// (remote access on or off), in turn with the rebuilds: neither ever
     /// sees the other half done, so a rebuild can't bring back what the
@@ -676,6 +683,26 @@ mod tests {
             assert_eq!(endpoint.rebuilds(), 1, "brought back at the next check");
             keeper.check(NOV_15 - 1, &endpoint).await;
             assert_eq!(endpoint.rebuilds(), 1, "and only once");
+        });
+    }
+
+    #[test]
+    fn an_endpoint_the_app_brought_back_itself_is_not_rebuilt_again() {
+        let (api, _) = passes();
+        run(async {
+            let keeper = PassKeeper::default();
+            let endpoint = Endpoint::bound(&api).await;
+            endpoint.fail.store(true, Ordering::Relaxed);
+            keeper.check(NOV_15 - 1, &endpoint).await;
+            endpoint.fail.store(false, Ordering::Relaxed);
+            // The person turned remote access on again: the app bound a new
+            // endpoint with the pass wanted, and its links are live.
+            let wanted = endpoint.wanted.lock().expect("wanted").clone();
+            *endpoint.bound.lock().expect("bound") = wanted;
+            endpoint.bound_at_all.store(true, Ordering::Relaxed);
+            keeper.brought_back();
+            keeper.check(NOV_15 - 1, &endpoint).await;
+            assert_eq!(endpoint.rebuilds(), 0, "nothing is owed any more");
         });
     }
 
