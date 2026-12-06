@@ -91,3 +91,30 @@ export function nextLock(
       return state;
   }
 }
+
+/**
+ * What a failed unlock means, in words a person reads, from the phone's
+ * error code (expo-local-authentication's). `null` for one that was only
+ * cancelled, by the person or the phone: the Unlock button stays, with no
+ * alarm. A code this list doesn't know still gets plain words.
+ */
+export function unlockWords(code: string): string | null {
+  switch (code) {
+    case "user_cancel":
+    case "app_cancel":
+    case "system_cancel":
+    case "user_fallback":
+      return null;
+    case "lockout":
+      return "Too many tries. Unlock the phone itself with its passcode, then try again.";
+    case "authentication_failed":
+      return "That didn't match. Try again.";
+    case "timeout":
+      return "The phone stopped waiting. Try again.";
+    case "not_enrolled":
+    case "passcode_not_set":
+      return "This phone has no screen lock set up. Set one up in the phone's settings, then try again.";
+    default:
+      return "The phone couldn't check that it's you just now. Try again.";
+  }
+}

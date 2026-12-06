@@ -25,7 +25,7 @@ const auth = {
   getEnrolledLevelAsync: jest.mocked(getEnrolledLevelAsync),
 };
 const NO_PASSCODE = /has no passcode/;
-const LOCKOUT = /lockout/;
+const LOCKOUT = /Too many tries/;
 
 beforeEach(() => {
   jest.clearAllMocks();

@@ -22,6 +22,7 @@ import {
   lockIsOn,
   nextLock,
   readAppLock,
+  unlockWords,
 } from "./lock.ts";
 import { type PushStatus, registerPush } from "./push.ts";
 import { wordsOf } from "./words.ts";
@@ -777,6 +778,12 @@ export const usePhone = create<PhoneStore>((set, get) => ({
     set((state) => ({ lock: nextLock(state.lock, event, lockRule()) })),
   lockProblem: null,
   unlock: async () => {
+    // One ask at a time: a second (the button, while the ask made on
+    // opening still shows) would cancel the first with "app_cancel".
+    if (unlocking) {
+      return;
+    }
+    unlocking = true;
     set({ lockProblem: null });
     try {
       const level = await getEnrolledLevelAsync();
@@ -792,11 +799,13 @@ export const usePhone = create<PhoneStore>((set, get) => ({
       });
       if (result.success) {
         get().lockEvent({ kind: "unlocked" });
-      } else if (result.error !== "user_cancel") {
-        set({ lockProblem: result.error });
+      } else {
+        set({ lockProblem: unlockWords(result.error) });
       }
-    } catch (error) {
-      set({ lockProblem: wordsOf(error) });
+    } catch {
+      set({ lockProblem: unlockWords("unknown") });
+    } finally {
+      unlocking = false;
     }
   },
   continueUnlocked: () => {
@@ -804,6 +813,9 @@ export const usePhone = create<PhoneStore>((set, get) => ({
     get().lockEvent({ kind: "unlocked" });
   },
 }));
+
+/** Whether the phone is asking to unlock now. */
+let unlocking = false;
 
 /** Change the picker on `hostId`, if it still shows there. */
 function changeFolders(hostId: string, change: Partial<FolderBrowse>): void {

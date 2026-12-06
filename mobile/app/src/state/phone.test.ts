@@ -611,6 +611,49 @@ test("unlocking asks the phone, and opens only when it says yes", async () => {
   );
 });
 
+test("a second unlock while the phone is still asking doesn't cancel the first", async () => {
+  usePhone.setState({
+    appLock: { afterS: 300, on: true },
+    lock: { awayAtMs: null, locked: true },
+  });
+  auth.getEnrolledLevelAsync.mockResolvedValue(3);
+  let answer: (result: { success: true }) => void = () => undefined;
+  auth.authenticateAsync.mockReturnValueOnce(
+    new Promise((resolve) => {
+      answer = resolve;
+    })
+  );
+  const first = usePhone.getState().unlock();
+  await usePhone.getState().unlock();
+  answer({ success: true });
+  await first;
+  expect(auth.authenticateAsync).toHaveBeenCalledTimes(1);
+  expect(usePhone.getState().lock.locked).toBe(false);
+  expect(usePhone.getState().lockProblem).toBeNull();
+});
+
+test("a failed unlock says what to do in plain words", async () => {
+  usePhone.setState({
+    appLock: { afterS: 300, on: true },
+    lock: { awayAtMs: null, locked: true },
+  });
+  auth.getEnrolledLevelAsync.mockResolvedValue(3);
+  auth.authenticateAsync.mockResolvedValueOnce({
+    error: "app_cancel",
+    success: false,
+  });
+  await usePhone.getState().unlock();
+  expect(usePhone.getState().lockProblem).toBeNull();
+  auth.authenticateAsync.mockResolvedValueOnce({
+    error: "lockout",
+    success: false,
+  });
+  await usePhone.getState().unlock();
+  expect(usePhone.getState().lockProblem).toBe(
+    "Too many tries. Unlock the phone itself with its passcode, then try again."
+  );
+});
+
 test("a phone with no passcode says so, and lets the person continue", async () => {
   usePhone.setState({
     appLock: { afterS: 300, on: true },

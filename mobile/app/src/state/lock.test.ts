@@ -7,6 +7,7 @@ import {
   lockIsOn,
   nextLock,
   readAppLock,
+  unlockWords,
 } from "./lock.ts";
 
 test("the lock is on for a Controller unless the person turned it off, off for a Viewer unless turned on", () => {
@@ -97,4 +98,43 @@ test("away twice counts from the first, and a lock waiting to be undone stays", 
     { atMs: 300_000, kind: "back" },
   ]);
   expect(state.locked).toBe(true);
+});
+
+/** Words that begin with a capital and end with a full stop. */
+const SENTENCE = /^[A-Z].*\.$/;
+
+test("an unlock that was only cancelled says nothing: the Unlock button stays", () => {
+  for (const code of [
+    "user_cancel",
+    "app_cancel",
+    "system_cancel",
+    "user_fallback",
+  ]) {
+    expect(unlockWords(code)).toBeNull();
+  }
+});
+
+test("every other unlock failure says in plain words what to do, never a code", () => {
+  const codes = [
+    "not_enrolled",
+    "not_available",
+    "lockout",
+    "no_space",
+    "timeout",
+    "unable_to_process",
+    "unknown",
+    "invalid_context",
+    "passcode_not_set",
+    "authentication_failed",
+    "some_code_from_a_newer_library",
+  ];
+  for (const code of codes) {
+    const words = unlockWords(code);
+    expect(words).toMatch(SENTENCE);
+    expect(words).not.toContain("_");
+    expect(words).not.toContain(code);
+  }
+  expect(unlockWords("lockout")).toBe(
+    "Too many tries. Unlock the phone itself with its passcode, then try again."
+  );
 });

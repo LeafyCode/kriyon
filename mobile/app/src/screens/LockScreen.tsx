@@ -12,10 +12,7 @@ import { usePhone } from "../state/phone.ts";
 
 /** Why the phone didn't unlock, in words; `null` with nothing to say. */
 function problemWords(problem: string | null): string | null {
-  if (!problem || problem === "noPasscode") {
-    return null;
-  }
-  return `The phone couldn't check it (${problem}). Try again.`;
+  return problem === "noPasscode" ? null : problem;
 }
 
 /** A plain cover with the app's name: the lock's, and the app switcher's. */

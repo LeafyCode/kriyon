@@ -217,9 +217,11 @@ pub enum MobileError {
 impl std::fmt::Display for MobileError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::Store { reason } | Self::Invalid { reason } | Self::Link { reason } => {
-                f.write_str(reason)
-            }
+            // The store's own reason (the keystore's, say) is for logs only.
+            Self::Store { .. } => f.write_str(
+                "Kriyon couldn't read or save its data on this phone. Restart Kriyon and try again.",
+            ),
+            Self::Invalid { reason } | Self::Link { reason } => f.write_str(reason),
             Self::Refused { words, .. } => f.write_str(words),
             Self::NotConnected => f.write_str(
                 "This device isn't connected to that computer now. Kriyon keeps trying.",
@@ -265,6 +267,9 @@ impl From<DeviceError> for MobileError {
         }
     }
 }
+
+/// What the phone says when something inside Kriyon itself stopped.
+const STOPPED: &str = "Something inside Kriyon stopped. Restart Kriyon and try again.";
 
 fn store_error(error: &StoreError) -> MobileError {
     MobileError::Store {
@@ -562,8 +567,8 @@ impl Shared {
         self.handle
             .spawn(work)
             .await
-            .map_err(|e| MobileError::Link {
-                reason: e.to_string(),
+            .map_err(|_| MobileError::Link {
+                reason: STOPPED.into(),
             })
     }
 
@@ -639,7 +644,7 @@ fn host_entry(host: &PairedHost) -> Result<HostEntry, MobileError> {
 
 pub(crate) fn parse_host_id(text: &str) -> Result<EndpointId, MobileError> {
     parse_id_hex(text).ok_or_else(|| MobileError::Invalid {
-        reason: "a computer's id is 64 lowercase hex digits".into(),
+        reason: "That isn't a computer Kriyon knows. Pair it again.".into(),
     })
 }
 
@@ -720,7 +725,7 @@ impl Pairing {
             .await
             .take()
             .ok_or(MobileError::Invalid {
-                reason: "this pairing already ended".into(),
+                reason: "This pairing already ended. Start again from the computer.".into(),
             })?;
         let name = self
             .shared
@@ -731,7 +736,7 @@ impl Pairing {
             })?;
         if self.cancelled.load(std::sync::atomic::Ordering::SeqCst) {
             return Err(MobileError::Invalid {
-                reason: "the pairing was cancelled".into(),
+                reason: "The pairing was cancelled.".into(),
             });
         }
         let host = PairedHost {
@@ -855,8 +860,8 @@ impl MobileDevice {
             .worker_threads(2)
             .enable_all()
             .build()
-            .map_err(|e| MobileError::Link {
-                reason: e.to_string(),
+            .map_err(|_| MobileError::Link {
+                reason: STOPPED.into(),
             })?;
         let device = Arc::new(DeviceRuntime::default());
         let relay = RelaySetup::mobile(relay_api).map(|setup| {
@@ -1001,7 +1006,7 @@ impl MobileDevice {
     /// or refused the proof.
     pub async fn pair(&self, invite_text: String) -> Result<Arc<Pairing>, MobileError> {
         PairingInvite::from_qr_text(invite_text.trim()).map_err(|_| MobileError::Invalid {
-            reason: "that isn't a Kriyon pairing code".into(),
+            reason: "That isn't a Kriyon pairing code. Copy it again from the computer, or scan its QR code.".into(),
         })?;
         let device = Arc::clone(&self.shared.device);
         let name = self.name.clone();
@@ -1122,7 +1127,7 @@ impl MobileDevice {
     pub fn set_app_lock(&self, on: Option<bool>, after_s: u32) -> Result<(), MobileError> {
         if !APP_LOCK_AFTER_S.contains(&after_s) {
             return Err(MobileError::Invalid {
-                reason: format!("not a lock time: {after_s} s"),
+                reason: format!("{after_s} s isn't one of the lock times Kriyon offers. Pick one from the list."),
             });
         }
         let kept =
@@ -1158,7 +1163,7 @@ impl MobileDevice {
         let shaped = id.len() <= 40 && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-');
         if !shaped {
             return Err(MobileError::Invalid {
-                reason: format!("not a theme: {id:?}"),
+                reason: "That theme isn't one Kriyon has. Pick one from the list.".into(),
             });
         }
         if id.is_empty() {
@@ -1321,7 +1326,7 @@ impl MobileDevice {
             ("fresh", Some(listener)) => ScreenView::Fresh(screen_sink(listener)),
             _ => {
                 return Err(MobileError::Invalid {
-                    reason: format!("not a screen: {screen}"),
+                    reason: "That screen couldn't be read. Open the session again.".into(),
                 })
             }
         };
@@ -2393,8 +2398,12 @@ pub(crate) mod tests {
             MobileError::NoControl,
             MobileError::NoScreen,
             MobileError::Unsupported,
+            MobileError::Store {
+                reason: "keystore: KeyPermanentlyInvalidatedException".into(),
+            },
         ] {
             let words = error.to_string();
+            assert!(!words.contains("Exception"), "{words}");
             assert!(words.starts_with(char::is_uppercase), "{words}");
             assert!(words.ends_with('.'), "{words}");
         }
