@@ -251,8 +251,8 @@ pub async fn relay_sign_in(app: tauri::AppHandle) -> Result<SignInView, String> 
 /// address came from the API.
 fn open_sign_in_page(app: &tauri::AppHandle, view: &SignInView) -> Result<(), String> {
     let page = &view.verification_uri_complete;
-    if !page.starts_with("https://") {
-        return Err("the sign-in page isn't https: not opened".into());
+    if !kriyon_remote::relay::page_allowed(page) {
+        return Err("the sign-in page isn't a plain https page: not opened".into());
     }
     app.opener()
         .open_url(page, None::<&str>)

@@ -13,8 +13,10 @@ import {
 } from "../../modules/kriyon-native/index.ts";
 import { wordsOf } from "./words.ts";
 
-/** A whole https address. */
-const HTTPS = /^https:\/\/\S+$/i;
+/** A whole https address, its host in plain sight: no user name before it
+ * (`bisbig.test@elsewhere` is elsewhere), nothing a browser might read as
+ * one. */
+const HTTPS = /^https:\/\/[^\s/?#@\\]+(?:[/?#]\S*)?$/i;
 
 /**
  * Open `url` in the phone's browser, only if it is an https page: the phone

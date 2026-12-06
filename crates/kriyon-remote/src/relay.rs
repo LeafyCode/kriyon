@@ -203,6 +203,33 @@ pub fn rebuild_due(
     newer_waiting && (quiet || running_low)
 }
 
+/// The host of an address, given what follows its `scheme://`; `None` when
+/// there is none in plain sight: a user name before it (`localhost@elsewhere`
+/// is elsewhere), or anything a parser might read as one.
+fn host_of(rest: &str) -> Option<String> {
+    let authority = rest.split(['/', '?', '#']).next()?;
+    if authority.contains(['@', '\\']) || authority.contains(char::is_whitespace) {
+        return None;
+    }
+    let host = if let Some(bracketed) = authority.strip_prefix('[') {
+        bracketed.split(']').next()?
+    } else {
+        authority.split(':').next()?
+    };
+    (!host.is_empty()).then(|| host.to_ascii_lowercase())
+}
+
+/// Whether a page the API named (the sign-in page) may be opened in the
+/// person's browser: an `https` page whose host is in plain sight. What the
+/// browser shows in its address bar is then what the app was given.
+#[must_use]
+pub fn page_allowed(url: &str) -> bool {
+    !url.contains(char::is_whitespace)
+        && url
+            .strip_prefix("https://")
+            .is_some_and(|rest| host_of(rest).is_some())
+}
+
 /// Whether an address the app speaks to (the relay's API, the relay in a
 /// pass, the push sender) may be used: `https` always; plain `http` only to
 /// this machine (`localhost`, a loopback address: a local test server), or,
@@ -210,20 +237,6 @@ pub fn rebuild_due(
 /// else could be read or changed on the way.
 #[must_use]
 pub fn url_allowed(url: &str, debug: bool) -> bool {
-    let host_of = |rest: &str| -> Option<String> {
-        let authority = rest.split(['/', '?', '#']).next()?;
-        // No user name before the host (`localhost@elsewhere` is elsewhere),
-        // and nothing a parser might read as one.
-        if authority.contains(['@', '\\']) || authority.contains(char::is_whitespace) {
-            return None;
-        }
-        let host = if let Some(bracketed) = authority.strip_prefix('[') {
-            bracketed.split(']').next()?
-        } else {
-            authority.split(':').next()?
-        };
-        (!host.is_empty()).then(|| host.to_ascii_lowercase())
-    };
     if let Some(rest) = url.strip_prefix("https://") {
         return host_of(rest).is_some();
     }
@@ -288,6 +301,31 @@ mod tests {
             "http://local host",
         ] {
             assert!(!url_allowed(bad, true), "{bad}");
+        }
+    }
+
+    #[test]
+    fn only_an_https_page_with_its_host_in_plain_sight_is_opened() {
+        for good in [
+            "https://web.example.test/device?user_code=ABCD-EFGH",
+            "https://web.example.test:8443/device",
+            "https://web.example.test/next?to=a@b",
+        ] {
+            assert!(page_allowed(good), "{good}");
+        }
+        for bad in [
+            "http://web.example.test/device",
+            "http://localhost/device",
+            "https://web.example.test@elsewhere.example.test/device",
+            "https://web.example.test:443@elsewhere.example.test",
+            "https://web.example.test\\@elsewhere.example.test",
+            "https:///device",
+            "https://web.example.test/a b",
+            "file:///etc/hosts",
+            "javascript:alert(1)",
+            "",
+        ] {
+            assert!(!page_allowed(bad), "{bad}");
         }
     }
 

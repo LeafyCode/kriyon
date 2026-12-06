@@ -55,6 +55,11 @@ test("only an https page is handed to the phone to open", async () => {
     " https://x",
     "https://x y",
     "https:x",
+    // What comes before `@` is a user name: the page is what follows.
+    "https://bisbig.test@elsewhere.test/device",
+    "https://bisbig.test:443@elsewhere.test",
+    "https://bisbig.test\\@elsewhere.test",
+    "https:///device",
     "not an address",
     "",
   ];
