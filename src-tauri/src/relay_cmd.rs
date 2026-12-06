@@ -6,6 +6,7 @@
 use std::sync::Arc;
 
 use kriyon_relay_client::keeper::{now_s, InUse, PassKeeper, Rebind, CHECK_EVERY};
+use kriyon_remote::audit::{AuditEvent, SignInEnd};
 use kriyon_remote_link::RelayAccess;
 use serde::Serialize;
 use tauri::{Emitter as _, Manager as _};
@@ -62,13 +63,22 @@ impl Rebind for AppEndpoint {
     }
 
     /// Nothing would notice the endpoint going: no remote device has a
-    /// session open, and this computer has no other computer open.
+    /// session open, no pairing waits for its code, and this computer has
+    /// no other computer open.
     async fn quiet(&self) -> bool {
+        use kriyon_remote_link::host_runtime::PairingStatus;
         let app = &self.0;
         let watched = app
             .try_state::<kriyon_remote_link::host_runtime::Serve>()
             .is_some_and(|serve| !serve.onlooked_sessions().is_empty());
+        let pairing = !matches!(
+            app.state::<kriyon_remote_link::host_runtime::RemoteRuntime>()
+                .pairing_status()
+                .await,
+            PairingStatus::Idle
+        );
         !watched
+            && !pairing
             && !app
                 .state::<kriyon_remote_link::device_runtime::DeviceRuntime>()
                 .in_use()
@@ -77,16 +87,26 @@ impl Rebind for AppEndpoint {
 
     /// Close the endpoint and bring it back with the relay it wants (as
     /// [`Rebind::want`] gave it to the [`RemoteEndpoint`], which binds with
-    /// it). Remote access comes back up if it was on; the device side binds
-    /// again when it next dials.
+    /// it). Remote access comes back up if the person has it on (their
+    /// setting, not what is up now: a rebuild that failed left it down), and
+    /// this computer's links to others come back on the new endpoint. The
+    /// keeper runs this in turn with the person's own switch.
     async fn rebind(&self, _relay: Option<(RelayAccess, u64)>) -> Result<(), String> {
         let app = &self.0;
-        let remote = app.state::<kriyon_remote_link::host_runtime::RemoteRuntime>();
-        let was_on = remote.is_on().await;
-        remote.turn_off().await;
+        app.state::<kriyon_remote_link::host_runtime::RemoteRuntime>()
+            .turn_off()
+            .await;
         app.state::<RemoteEndpoint>().close_if(true).await;
-        if was_on {
+        if crate::remote_cmd::wanted_on(app) {
             crate::remote_cmd::turn_on(app).await?;
+        } else if app
+            .state::<kriyon_remote_link::device_runtime::DeviceRuntime>()
+            .in_use()
+            .await
+        {
+            // Hosting is off, but the links to other computers went with
+            // the endpoint: binding again attaches them to the new one.
+            crate::remote_cmd::bound(app).await?;
         }
         Ok(())
     }
@@ -197,17 +217,24 @@ pub async fn relay_view(relay: tauri::State<'_, RelayRuntime>) -> Result<RelayVi
 pub async fn relay_sign_in(app: tauri::AppHandle) -> Result<SignInView, String> {
     let device = this_device(&app)?;
     let view = app.state::<RelayRuntime>().start_sign_in().await?;
+    crate::remote_audit::record(&app, &AuditEvent::RelaySignInStarted);
     if let Err(e) = open_sign_in_page(&app, &view) {
         eprintln!("kriyon: {e}");
     }
     let waiter = app.clone();
     let code = view.device_code().to_string();
     tauri::async_runtime::spawn(async move {
-        if waiter
+        let approved = waiter
             .state::<RelayRuntime>()
             .wait_for_sign_in(&device, &code)
-            .await
-        {
+            .await;
+        let end = if approved {
+            SignInEnd::Approved
+        } else {
+            SignInEnd::Failed
+        };
+        crate::remote_audit::record(&waiter, &AuditEvent::RelaySignIn { end });
+        if approved {
             // The person approved in the browser: back to Kriyon, where
             // the relay now shows as set up.
             crate::window_cmd::reveal_main_and_hide_tray(&waiter);
@@ -260,6 +287,7 @@ pub async fn relay_cancel_sign_in(relay: tauri::State<'_, RelayRuntime>) -> Resu
 pub async fn relay_sign_out(app: tauri::AppHandle) -> Result<RelayView, String> {
     let relay = app.state::<RelayRuntime>();
     relay.sign_out().await?;
+    crate::remote_audit::record(&app, &AuditEvent::RelaySignedOut);
     apply_now(&app).await;
     Ok(relay.view().await)
 }
@@ -294,10 +322,13 @@ pub async fn relay_account(relay: tauri::State<'_, RelayRuntime>) -> Result<Rela
 /// Not signed in, the id isn't one, or the API refused.
 #[tauri::command]
 pub async fn relay_remove_device(
+    app: tauri::AppHandle,
     relay: tauri::State<'_, RelayRuntime>,
     device_id: String,
 ) -> Result<(), String> {
-    relay.remove_device(&device_id).await
+    relay.remove_device(&device_id).await?;
+    crate::remote_audit::record(&app, &AuditEvent::RelayDeviceRemoved);
+    Ok(())
 }
 
 /// This computer's device key, as the relay account's device list shows
@@ -382,20 +413,41 @@ pub async fn relay_sign_in_ask_waiting(
     Ok(share.waiting().await)
 }
 
-/// The person's answer to the waiting [Shared sign-in]: yes approves the
-/// device's code with this computer's account. Returns how it ended, in
+/// The person's answer to the [Shared sign-in] they were shown, named by
+/// the code it showed: yes approves that code with this computer's account,
+/// if the device is still a paired Controller. Returns how it ended, in
 /// plain words.
 ///
 /// # Errors
-/// Nothing was waiting.
+/// The code isn't one, or that ask is no longer the one waiting.
 #[tauri::command]
-pub async fn relay_answer_sign_in_ask(app: tauri::AppHandle, yes: bool) -> Result<String, String> {
-    use kriyon_remote::message::SignInAnswer;
+pub async fn relay_answer_sign_in_ask(
+    app: tauri::AppHandle,
+    user_code: String,
+    yes: bool,
+) -> Result<String, String> {
+    use kriyon_remote::message::{Role, SignInAnswer};
+    if !kriyon_remote::authorize::sign_in_code_ok(&user_code) {
+        return Err("That isn't a sign-in code".to_string());
+    }
+    let store = app.clone();
     let answer = app
         .state::<SharedSignIn>()
-        .answer(&app.state::<RelayRuntime>(), yes)
+        .answer(
+            &app.state::<RelayRuntime>(),
+            &user_code,
+            yes,
+            move |device| {
+                let role = store
+                    .state::<crate::StoreState>()
+                    .0
+                    .lock()
+                    .paired_device_role(device);
+                matches!(role, Ok(Some(Role::Controller)))
+            },
+        )
         .await
-        .ok_or("Nothing is waiting to be signed in")?;
+        .ok_or("That sign-in is no longer waiting. Ask again from the device")?;
     changed(&app);
     Ok(match answer {
         SignInAnswer::Approved => "Signed in",

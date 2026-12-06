@@ -856,6 +856,11 @@ async fn run(invite_file: Option<String>) {
                 println!("dev host: {name} wants to pair: type the code it shows, then Enter");
             }),
             on_device_gone: Arc::new(move |device| releaser.release(&device)),
+            audit: Arc::new(|event| {
+                let at_secs = u64::try_from(kriyon_remote_link::host_runtime::now_ms() / 1000)
+                    .unwrap_or_default();
+                println!("dev host: audit: {}", event.line(at_secs));
+            }),
         })
         .await
         .expect("remote access comes up");

@@ -190,6 +190,13 @@ impl HistoryParts {
     }
 }
 
+/// How often the host takes up one device's ask for a session's earlier
+/// output: each ask makes the daemon send its whole history and the host
+/// pack it, so a device that asks nonstop must not make it do that nonstop.
+/// An ask that comes too soon is held, never dropped
+/// ([`crate::link_policy::Pace`]): the device waits for its answer.
+pub const HISTORY_EVERY: std::time::Duration = std::time::Duration::from_secs(1);
+
 #[cfg(test)]
 mod tests {
     use super::*;

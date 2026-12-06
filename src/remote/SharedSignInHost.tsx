@@ -23,8 +23,17 @@ const codeStyle: CSSProperties = {
   letterSpacing: "0.15em",
 };
 
+/**
+ * How long "Sign in" waits after a newer ask took the place of the one
+ * showing: a click already on its way was meant for the code before.
+ */
+const READ_AGAIN_MS = 1000;
+
 export function SharedSignInHost() {
   const [ask, setAsk] = useState<RelaySignInAsk | null>(null);
+  // The code a newer ask replaced on screen, until the person had time to
+  // read the new one.
+  const [replaced, setReplaced] = useState<string | null>(null);
   useEffect(() => {
     relaySignInAskWaiting()
       .then((waiting) => {
@@ -33,17 +42,31 @@ export function SharedSignInHost() {
         }
       })
       .catch(() => undefined);
-    const unlisten = onRelaySignInAsk(setAsk);
+    const unlisten = onRelaySignInAsk((next) => {
+      setAsk((showing) => {
+        if (showing && showing.userCode !== next.userCode) {
+          setReplaced(showing.userCode);
+        }
+        return next;
+      });
+    });
     return () => {
       unlisten.then((stop) => stop()).catch(() => undefined);
     };
   }, []);
+  useEffect(() => {
+    if (replaced === null) {
+      return;
+    }
+    const timer = setTimeout(() => setReplaced(null), READ_AGAIN_MS);
+    return () => clearTimeout(timer);
+  }, [replaced]);
   if (!ask) {
     return null;
   }
   const answer = (yes: boolean) => {
     setAsk(null);
-    relayAnswerSignInAsk(yes)
+    relayAnswerSignInAsk(ask.userCode, yes)
       .then((words) => showToast(words))
       .catch((error: unknown) => showToast(failureMessage(error), "error"));
   };
@@ -61,6 +84,7 @@ export function SharedSignInHost() {
           </button>
           <button
             className="kr-hover-accent"
+            disabled={replaced !== null}
             onClick={() => answer(true)}
             style={button("primary")}
             type="button"

@@ -57,8 +57,8 @@ pub struct FakeHost {
     pub projects: Mutex<Vec<ProjectInfo>>,
     /// The host account's [Plan limits].
     pub usage: Mutex<kriyon_remote::message::PlanUsage>,
-    /// What the serving layer logged, in order.
-    pub logged: Mutex<Vec<String>>,
+    /// What the serving layer recorded, in order ([Remote audit log]).
+    pub recorded: Mutex<Vec<kriyon_remote::audit::AuditEvent>>,
     /// Session "s"'s readable-view entries as built now, and how often they
     /// were built.
     pub entries: Mutex<Result<Vec<kriyon_core::readable::Keyed>, EntriesUnavailable>>,
@@ -115,7 +115,7 @@ impl Default for FakeHost {
             start_delay: Mutex::new(Duration::ZERO),
             folder_delay: Mutex::new(Duration::ZERO),
             calls: std::sync::atomic::AtomicUsize::new(0),
-            logged: Mutex::default(),
+            recorded: Mutex::default(),
             entries: Mutex::new(Ok(Vec::new())),
             builds: std::sync::atomic::AtomicUsize::new(0),
             usage: Mutex::default(),
@@ -149,8 +149,8 @@ impl FakeHost {
 }
 
 impl ServeHost for FakeHost {
-    fn log(&self, line: &str) {
-        self.logged.lock().push(line.to_string());
+    fn audit(&self, event: kriyon_remote::audit::AuditEvent) {
+        self.recorded.lock().push(event);
     }
 
     fn host_name(&self) -> String {

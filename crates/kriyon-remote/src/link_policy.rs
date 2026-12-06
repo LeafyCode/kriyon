@@ -185,6 +185,36 @@ impl<K: Hash + Eq> RateLimit<K> {
             now.saturating_duration_since(*start) < self.window && *count >= self.per_window
         })
     }
+
+    /// Count one more event for `key` at `now`, unless it is over the limit
+    /// already: for what is answered or recorded only up to the limit, with
+    /// one word said when the limit is reached.
+    pub fn count(&mut self, key: &K, now: Instant) -> Counted
+    where
+        K: Clone,
+    {
+        if self.over(key, now) {
+            return Counted::Over;
+        }
+        self.record(key.clone(), now);
+        if self.over(key, now) {
+            Counted::Last
+        } else {
+            Counted::Within
+        }
+    }
+}
+
+/// What [`RateLimit::count`] made of one more event.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Counted {
+    /// Counted, within the limit.
+    Within,
+    /// Counted, and the last the window allows: say once that more follow
+    /// uncounted.
+    Last,
+    /// Over the limit: not counted.
+    Over,
 }
 
 /// Refusals answered to one device per [`REFUSAL_WINDOW`] (spec §8): past
@@ -210,6 +240,39 @@ pub enum CodeCheck {
     Wrong { tries_left: u32 },
     /// Wrong too often, or the pairing is over: start again with a new QR.
     Burned,
+}
+
+/// A pace for something a device may ask as often as it likes but that costs
+/// the host each time (a session's earlier output, its screen on opening
+/// it): the first `burst` are taken up at once, the rest one every `every`.
+/// One that comes too soon is held, never dropped or refused, so a device
+/// that keeps the pace never notices and one that doesn't only waits.
+#[derive(Clone, Debug)]
+pub struct Pace {
+    every: Duration,
+    burst: u32,
+    /// When the next one would be on pace.
+    next: Option<Instant>,
+}
+
+impl Pace {
+    /// One every `every`, after the first `burst` (at least one).
+    #[must_use]
+    pub fn new(every: Duration, burst: u32) -> Self {
+        Self {
+            every,
+            burst: burst.max(1),
+            next: None,
+        }
+    }
+
+    /// How long to hold one that arrived at `now` before taking it up.
+    pub fn hold(&mut self, now: Instant) -> Duration {
+        let at = self.next.map_or(now, |next| next.max(now));
+        self.next = Some(at + self.every);
+        at.saturating_duration_since(now)
+            .saturating_sub(self.every * (self.burst - 1))
+    }
 }
 
 /// The one pending [Pairing]: its secret, the role the person chose, and who
@@ -278,6 +341,15 @@ impl PendingPairing {
     #[must_use]
     pub fn open(&self, now: Instant) -> bool {
         now < self.expires_at && self.tries_left > 0
+    }
+
+    /// Whether an [Account pairing] asked by `device` at `now` may take
+    /// this pairing's place, as a new QR code would. Not while another
+    /// device holds it: the person may be typing that device's code, and
+    /// would be left with a code that pairs nothing.
+    #[must_use]
+    pub fn gives_way_to(&self, device: &EndpointId, now: Instant) -> bool {
+        !self.open(now) || self.taken_by.is_none_or(|taker| taker == *device)
     }
 
     /// A device sent its proof. The first right one takes the pairing; a
@@ -364,6 +436,55 @@ pub fn close_words(code: Option<CloseCode>) -> &'static str {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn what_is_paced_is_taken_up_one_at_a_time_and_never_dropped() {
+        let every = secs(1);
+        let t = Instant::now();
+        let mut pace = Pace::new(every, 1);
+        assert_eq!(pace.hold(t), Duration::ZERO, "the first: at once");
+        assert_eq!(pace.hold(t), every, "the next waits its turn");
+        assert_eq!(pace.hold(t), every * 2, "each a second after");
+        // Long after: at once again.
+        let later = t + every * 10;
+        assert_eq!(pace.hold(later), Duration::ZERO);
+        assert_eq!(pace.hold(later + every / 4), every / 4 * 3);
+    }
+
+    #[test]
+    fn a_pace_with_a_burst_takes_up_the_first_few_at_once() {
+        let every = secs(1);
+        let t = Instant::now();
+        let mut pace = Pace::new(every, 3);
+        for _ in 0..3 {
+            assert_eq!(pace.hold(t), Duration::ZERO, "within the burst");
+        }
+        assert_eq!(pace.hold(t), every, "past it: one a second");
+        assert_eq!(pace.hold(t), every * 2);
+        // The burst comes back as time passes without asks.
+        let later = t + every * 20;
+        for _ in 0..3 {
+            assert_eq!(pace.hold(later), Duration::ZERO);
+        }
+        assert_eq!(pace.hold(later), every);
+    }
+
+    #[test]
+    fn an_account_pairing_never_takes_the_place_of_one_another_device_holds() {
+        let now = Instant::now();
+        // A QR code nobody scanned yet gives way, as it would to a new QR.
+        let untaken = PendingPairing::new([7; 32], Role::Viewer, now);
+        assert!(untaken.gives_way_to(&[3; 32], now));
+        // One a device took doesn't: the person may be typing its code.
+        let held = PendingPairing::taken([7; 32], Role::Controller, [2; 32], now);
+        assert!(!held.gives_way_to(&[3; 32], now));
+        assert!(
+            held.gives_way_to(&[2; 32], now),
+            "its own device asks again"
+        );
+        // Once it is over, anyone's does.
+        assert!(held.gives_way_to(&[3; 32], now + PAIRING_VALID_FOR));
+    }
 
     #[test]
     fn an_account_pairing_is_taken_by_its_device_and_checked_like_any() {
@@ -476,6 +597,19 @@ mod tests {
         );
         backoff.reset();
         assert_eq!(backoff.next_delay(), secs(1));
+    }
+
+    #[test]
+    fn events_are_counted_up_to_the_limit_and_the_last_one_says_so() {
+        let t = Instant::now();
+        let mut limit = RateLimit::new(3, secs(60));
+        assert_eq!(limit.count(&"phone", t), Counted::Within);
+        assert_eq!(limit.count(&"phone", t), Counted::Within);
+        assert_eq!(limit.count(&"phone", t), Counted::Last);
+        assert_eq!(limit.count(&"phone", t + secs(59)), Counted::Over);
+        assert_eq!(limit.count(&"laptop", t), Counted::Within, "its own count");
+        // The window over: counted again, from one.
+        assert_eq!(limit.count(&"phone", t + secs(60)), Counted::Within);
     }
 
     #[test]

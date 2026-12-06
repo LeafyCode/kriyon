@@ -21,6 +21,7 @@ use std::time::{Duration, Instant};
 use crate::framed::{MessageReader, MessageWriter};
 use crate::host::RemoteLink;
 use kriyon_core::cli_dialog::DialogState;
+use kriyon_remote::audit::{AuditEvent, SignInEnd};
 use kriyon_remote::authorize::{
     authorize, Dialog, HostFacts, PendingWrite, ProjectFolder, SessionView, Stream,
 };
@@ -30,7 +31,7 @@ use kriyon_remote::control::{Change, Control};
 use kriyon_remote::entries::{EntryBook, EntryReader};
 use kriyon_remote::fanout::{pack_snapshot, Pop, RequesterId, SessionFanout, SnapshotToPack};
 use kriyon_remote::history::MAX_HISTORY;
-use kriyon_remote::link_policy::CloseCode;
+use kriyon_remote::link_policy::{CloseCode, Counted, Pace};
 use kriyon_remote::message::{
     EndpointId, EntriesUnavailable, FromDevice, PlanUsage, ProjectInfo, RefuseReason, Role,
     SessionInfo, SignInAnswer, ToDevice,
@@ -94,12 +95,6 @@ fn refused(message: &Decoded<FromDevice>, reason: RefuseReason) -> ToDevice {
     }
 }
 
-/// The first 8 hex digits of a device's id: enough to tell devices apart in
-/// a log, and no more of it.
-fn short_id(device: &EndpointId) -> String {
-    kriyon_remote::message::hex(&device[..4])
-}
-
 /// How often the main loop's tick looks at the project list.
 const PROJECTS_EVERY: std::time::Duration = std::time::Duration::from_secs(10);
 
@@ -152,10 +147,12 @@ pub trait ServeHost: Send + Sync + 'static {
     fn entries(&self, _id: &str, _stamp: Option<u64>) -> EntriesBuilt {
         EntriesBuilt::Unavailable(EntriesUnavailable::CompanionOff)
     }
-    /// A line for the host's log (stderr unless told otherwise). Never given
-    /// a message's payload.
-    fn log(&self, line: &str) {
-        eprintln!("{line}");
+    /// Record `event` in the host's [Remote audit log] (stderr unless told
+    /// otherwise): refusals, remote starts, added projects, shared sign-ins.
+    /// Never given a message's payload.
+    fn audit(&self, event: AuditEvent) {
+        let at_secs = u64::try_from(super::now_ms() / 1000).unwrap_or_default();
+        eprintln!("kriyon: remote audit: {}", event.line(at_secs));
     }
     /// The projects a session can be started in, for devices' pickers.
     fn projects(&self) -> Vec<ProjectInfo>;
@@ -279,8 +276,14 @@ struct Served {
     /// The [Output history] asked of the daemon and not yet answered, and
     /// the devices waiting for it (spec §6).
     history: Mutex<Option<HistoryAsk>>,
+    /// The earlier output each device waits for now, by its ask's number:
+    /// one being sent for an older ask stops.
+    history_wanted: Mutex<HashMap<EndpointId, u32>>,
     /// The id the next history ask goes with.
     next_history: std::sync::atomic::AtomicU32,
+    /// Each device's pace for opening this session with its screen
+    /// ([`OPEN_BURST`]); kept across its streams, which is the point.
+    open_pace: Mutex<HashMap<EndpointId, Pace>>,
 }
 
 /// What a session's daemon is asked for, for its devices.
@@ -301,6 +304,13 @@ struct HistoryAsk {
     waiters: Vec<(EndpointId, u32, bool)>,
     bytes: Vec<u8>,
 }
+
+/// How many times in a row a device may open one session with its screen
+/// before its opens are paced to one every `RESYNC_EVERY`: each makes the
+/// daemon draw the whole screen and the host pack it, as a `Resync` does.
+/// Enough for a person going in and out of a session; a device that
+/// reopens nonstop only waits.
+const OPEN_BURST: u32 = 4;
 
 /// How long a history ask is waited for before another is made: a daemon
 /// built before histories never answers (ADR-0060).
@@ -385,16 +395,22 @@ impl Served {
     /// already, or a new ask is made (one asked too long ago is given up on,
     /// its waiters kept for the new one).
     fn request_history(&self, device: EndpointId, request: u32, newest: bool) {
+        self.history_wanted.lock().insert(device, request);
         let ask = {
             let mut history = self.history.lock();
+            // A device waits for one answer at a time: its newer ask takes
+            // the place of its older one, so the waiters never outgrow the
+            // devices.
             match history.as_mut() {
                 Some(asked) if asked.asked.elapsed() < HISTORY_WAIT => {
+                    asked.waiters.retain(|(waiting, ..)| *waiting != device);
                     asked.waiters.push((device, request, newest));
                     None
                 }
                 _ => {
                     let id = self.next_history.fetch_add(1, Ordering::Relaxed);
                     let mut waiters = history.take().map_or_else(Vec::new, |gone| gone.waiters);
+                    waiters.retain(|(waiting, ..)| *waiting != device);
                     waiters.push((device, request, newest));
                     *history = Some(HistoryAsk {
                         id,
@@ -552,6 +568,10 @@ fn send_history(served: &std::sync::Weak<Served>, done: HistoryAsk) {
                 let Some(served) = served.upgrade() else {
                     return;
                 };
+                // Asked again since: this answer is nothing to it now.
+                if served.history_wanted.lock().get(&device) != Some(&request) {
+                    break false;
+                }
                 let mut fanout = served.fanout.lock();
                 if !fanout.is_open(&device) {
                     break false;
@@ -796,7 +816,9 @@ impl Serve {
             parked: Mutex::default(),
             reading: std::sync::atomic::AtomicBool::new(false),
             history: Mutex::new(None),
+            history_wanted: Mutex::default(),
             next_history: std::sync::atomic::AtomicU32::new(1),
+            open_pace: Mutex::default(),
         });
         // A few waiting at most: one that finds it full is dropped, and its
         // device asks again (its screen re-asks on a timer).
@@ -1078,26 +1100,23 @@ impl Serve {
         &self,
         device: &EndpointId,
         reason: RefuseReason,
-        stream: &str,
+        stream: &'static str,
         answers_write: bool,
     ) -> bool {
         let always = answers_write || reason == RefuseReason::NotPaired;
-        let now = Instant::now();
-        let mut limit = self.0.refusals.lock();
-        if limit.over(device, now) {
+        let counted = self.0.refusals.lock().count(device, Instant::now());
+        if counted == Counted::Over {
             return always;
         }
-        limit.record(*device, now);
-        let now_over = limit.over(device, now);
-        drop(limit);
-        let who = short_id(device);
-        self.0.host.log(&format!(
-            "kriyon: remote: refused {reason:?} on the {stream} stream, device {who}"
-        ));
-        if now_over {
-            self.0.host.log(&format!(
-                "kriyon: remote: device {who} is refused too often; more refusals go unanswered for a while"
-            ));
+        self.0.host.audit(AuditEvent::Refused {
+            device: *device,
+            reason,
+            stream,
+        });
+        if counted == Counted::Last {
+            self.0
+                .host
+                .audit(AuditEvent::RefusedTooOften { device: *device });
         }
         true
     }
@@ -1409,13 +1428,23 @@ impl Serve {
     /// stream goes on meanwhile.
     async fn ask_sign_in(&self, device: EndpointId, user_code: String, out: Arc<ControlOut>) {
         let (reply, answered) = tokio::sync::oneshot::channel();
+        self.0.host.audit(AuditEvent::SharedSignInAsked { device });
         self.blocking(move |host| host.relay_sign_in_ask(&device, user_code, reply))
             .await;
+        let host = Arc::clone(&self.0.host);
         tokio::spawn(async move {
             let answer = match tokio::time::timeout(SIGN_IN_ASK_WAIT, answered).await {
                 Ok(Ok(answer)) => answer,
                 _ => SignInAnswer::Declined,
             };
+            let end = match answer {
+                SignInAnswer::Approved => SignInEnd::Approved,
+                SignInAnswer::Declined => SignInEnd::Declined,
+                SignInAnswer::HostSignedOut | SignInAnswer::Failed | SignInAnswer::Unknown => {
+                    SignInEnd::Failed
+                }
+            };
+            host.audit(AuditEvent::SharedSignIn { device, end });
             out.send(&ToDevice::RelaySignInAnswer { answer });
         });
     }
@@ -1472,6 +1501,8 @@ impl Serve {
         let mut facts = self.facts(device, role, None, false).await;
         facts.folder = folder;
         if let Err(reason) = authorize(&device, Stream::Control, &message, &facts) {
+            // Recorded up to the limit; always answered, as its request waits.
+            self.refusal(&device, reason, "control", true);
             out.send(&refused(reason));
             return;
         }
@@ -1487,6 +1518,12 @@ impl Serve {
                 },
             )
             .await;
+        if let Ok(session) = &started {
+            self.0.host.audit(AuditEvent::SessionStarted {
+                device,
+                session: session.clone(),
+            });
+        }
         out.send(&match started {
             Ok(session_id) => ToDevice::StartResult {
                 request_id,
@@ -1510,6 +1547,8 @@ impl Serve {
         let refused = |reason| ToDevice::FolderRefused { request, reason };
         let facts = self.facts(device, role, None, false).await;
         if let Err(reason) = authorize(&device, Stream::Control, &message, &facts) {
+            // Recorded up to the limit; always answered, as its request waits.
+            self.refusal(&device, reason, "control", true);
             out.send(&refused(reason));
             return;
         }
@@ -1532,6 +1571,7 @@ impl Serve {
                     path, new_folder, ..
                 } => {
                     let project_id = host.add_project(&path, new_folder.as_deref())?;
+                    host.audit(AuditEvent::ProjectAdded { device });
                     // Told first, so the device can start a session in it
                     // as soon as it hears the answer.
                     serve.projects_changed();
@@ -1587,6 +1627,16 @@ impl Serve {
                 return None;
             }
         };
+        if screen {
+            // A snapshot for each open: paced, as its `Resync`s are.
+            let hold = served
+                .open_pace
+                .lock()
+                .entry(device)
+                .or_insert_with(|| Pace::new(kriyon_remote::screen::RESYNC_EVERY, OPEN_BURST))
+                .hold(Instant::now());
+            tokio::time::sleep(hold).await;
+        }
         // Once per device: two streams would share, and split, one queue. A
         // device opening it again (its app restarted, or the host missed a
         // stream's end) gets the new stream; the old one ends.
@@ -1677,7 +1727,18 @@ impl Serve {
             Arc::clone(&wake),
             answered,
         ));
+        let mut history_pace = Pace::new(kriyon_remote::history::HISTORY_EVERY, 1);
         while let Ok(Some(message)) = reader.next().await {
+            // Asks for earlier output are taken up one a second (each costs
+            // the daemon's whole history): the stream waits, nothing is lost.
+            if matches!(
+                message,
+                Decoded::Message(
+                    FromDevice::RequestHistory { .. } | FromDevice::RequestNewestHistory { .. }
+                )
+            ) {
+                tokio::time::sleep(history_pace.hold(Instant::now())).await;
+            }
             // What it says it drew, held to what it was sent.
             let message = held_to_sent(message, served.fanout.lock().sent_seq(&device));
             let facts = self.facts(device, role, Some(&id), false).await;
@@ -1938,6 +1999,7 @@ impl Serve {
             fanout.open_count()
         };
         served.wakers.lock().remove(device);
+        served.history_wanted.lock().remove(device);
         // Not if the session is served afresh and a device opened it there
         // (a stream of the old one ending late).
         if open == 0 && !self.is_onlooked(id) {
@@ -2165,6 +2227,9 @@ mod tests {
 
     #[test]
     fn a_slow_device_skips_ahead_while_a_fast_one_follows() {
+        /// Big chunks: small ones each wait out the coalescing window, and
+        /// the test ran for minutes.
+        const CHUNK: usize = 64 * 1024;
         run(async {
             let world = world().await;
             let (_a, fast_link, _acw, _acr) = device(&world, 3, Role::Viewer).await;
@@ -2180,9 +2245,9 @@ mod tests {
             // Incompressible output, far past the per-device queue, while the
             // slow device reads nothing and the fast one reads everything.
             let mut noise = 1_u64;
-            let total = 3 * SESSION_QUEUE_LIMIT / 4096;
+            let total = 3 * SESSION_QUEUE_LIMIT / CHUNK;
             for _ in 0..total {
-                let chunk: Vec<u8> = (0..4096)
+                let chunk: Vec<u8> = (0..CHUNK)
                     .map(|_| {
                         noise = noise
                             .wrapping_mul(6_364_136_223_846_793_005)
@@ -2592,6 +2657,107 @@ mod tests {
                 return message;
             }
         }
+    }
+
+    #[test]
+    fn a_device_that_keeps_reopening_a_session_gets_its_screen_at_a_pace() {
+        run(async {
+            let world = world().await;
+            let (_phone, link, _cw, _cr) = device(&world, 3, Role::Viewer).await;
+            // Each reopen makes the daemon draw the whole screen for it.
+            // (It lets each stream go as it opens the next: a link carries
+            // few at once.)
+            let mut stream = open(&link).await;
+            for _ in 0..(OPEN_BURST + 8) {
+                stream = open(&link).await;
+            }
+            tokio::time::sleep(Duration::from_millis(500)).await;
+            let asked_at_once = world.asks.lock().len();
+            assert!(
+                asked_at_once <= OPEN_BURST as usize,
+                "a few at once, the rest one a second: {asked_at_once} snapshots asked"
+            );
+            // None is refused or lost: the next comes in its turn.
+            tokio::time::sleep(Duration::from_millis(1200)).await;
+            assert!(world.asks.lock().len() > asked_at_once);
+            drop(stream);
+        });
+    }
+
+    #[test]
+    fn a_device_that_keeps_asking_for_earlier_output_is_taken_up_once_a_second() {
+        run(async {
+            let world = world().await;
+            let (_phone, link, _cw, _cr) = device(&world, 3, Role::Viewer).await;
+            let (mut sw, mut sr) = open(&link).await;
+            for request in 1..=30 {
+                sw.send(&FromDevice::RequestHistory { request })
+                    .await
+                    .expect("asked");
+            }
+            let history = history_asked(&world, 1).await[0];
+            let _ = world
+                .serve
+                .on_event("s", DaemonEvent::HistoryEnd { id: history });
+            // The first is answered; the rest wait their turn, one a second.
+            assert!(matches!(
+                next_history(&mut sr).await,
+                ToDevice::History { request: 1, .. }
+            ));
+            tokio::time::sleep(Duration::from_millis(300)).await;
+            assert_eq!(
+                world.history_asks.lock().len(),
+                1,
+                "the daemon isn't asked again for a flood"
+            );
+            // And none is lost: the next is taken up in its turn.
+            let second = history_asked(&world, 2).await[1];
+            let _ = world
+                .serve
+                .on_event("s", DaemonEvent::HistoryEnd { id: second });
+            assert!(matches!(
+                next_history(&mut sr).await,
+                ToDevice::History { request: 2, .. }
+            ));
+        });
+    }
+
+    #[test]
+    fn only_a_devices_latest_ask_for_earlier_output_is_answered() {
+        run(async {
+            let world = world().await;
+            let (_phone, link, _cw, _cr) = device(&world, 3, Role::Viewer).await;
+            let (mut sw, mut sr) = open(&link).await;
+            sw.send(&FromDevice::RequestHistory { request: 1 })
+                .await
+                .expect("asked");
+            let history = history_asked(&world, 1).await[0];
+            // The daemon is slow; the device asks again (it waits for one
+            // answer at a time, so its first ask is nothing to it now).
+            sw.send(&FromDevice::RequestNewestHistory { request: 2 })
+                .await
+                .expect("asked");
+            tokio::time::sleep(kriyon_remote::history::HISTORY_EVERY + Duration::from_millis(300))
+                .await;
+            assert_eq!(world.history_asks.lock().len(), 1, "still the one ask");
+            let _ = world.serve.on_event(
+                "s",
+                DaemonEvent::History {
+                    id: history,
+                    bytes: b"out",
+                },
+            );
+            let _ = world
+                .serve
+                .on_event("s", DaemonEvent::HistoryEnd { id: history });
+            assert!(
+                matches!(
+                    next_history(&mut sr).await,
+                    ToDevice::History { request: 2, .. }
+                ),
+                "the first ask's answer is never sent"
+            );
+        });
     }
 
     #[test]
@@ -3752,10 +3918,10 @@ mod tests {
     }
 
     #[test]
-    fn refusals_are_answered_at_a_limited_rate_and_logged_without_their_payload() {
+    fn refusals_are_answered_at_a_limited_rate_and_recorded_without_their_payload() {
         run(async {
             let world = world().await;
-            let (_phone, _link, mut cw, mut cr) = device(&world, 3, Role::Viewer).await;
+            let (phone, _link, mut cw, mut cr) = device(&world, 3, Role::Viewer).await;
             // Unknown messages, each carrying something that must not be logged.
             let secret = b"do-not-log-me";
             let mut frame = vec![0, 0, 0, u8::try_from(secret.len() + 1).expect("short"), 120];
@@ -3764,13 +3930,8 @@ mod tests {
                 cw.send_encoded(&frame).await.expect("sent");
             }
             let deadline = Instant::now() + Duration::from_secs(10);
-            while !world
-                .fake
-                .logged
-                .lock()
-                .iter()
-                .any(|line| line.contains("too often"))
-            {
+            let too_often = AuditEvent::RefusedTooOften { device: phone.id() };
+            while !world.fake.recorded.lock().contains(&too_often) {
                 assert!(Instant::now() < deadline, "never over the limit");
                 tokio::time::sleep(Duration::from_millis(10)).await;
             }
@@ -3790,10 +3951,21 @@ mod tests {
                 kriyon_remote::link_policy::REFUSALS_PER_WINDOW,
                 "the rest went unanswered"
             );
-            let logged = world.fake.logged.lock().join("\n");
-            assert!(logged.contains("UnknownMessage"), "{logged}");
-            assert!(!logged.contains("do-not-log-me"), "{logged}");
-            assert!(logged.contains("too often"), "{logged}");
+            let recorded = world.fake.recorded.lock().clone();
+            let refusal = AuditEvent::Refused {
+                device: phone.id(),
+                reason: RefuseReason::UnknownMessage,
+                stream: "control",
+            };
+            let limit = kriyon_remote::link_policy::REFUSALS_PER_WINDOW as usize;
+            assert_eq!(
+                recorded.iter().filter(|event| **event == refusal).count(),
+                limit,
+                "recorded up to the limit: {recorded:?}"
+            );
+            assert_eq!(recorded.len(), limit + 1, "and that it went over, once");
+            let lines: String = recorded.iter().map(|event| event.line(0)).collect();
+            assert!(!lines.contains("do-not-log-me"), "{lines}");
         });
     }
 

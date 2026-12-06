@@ -1594,6 +1594,7 @@ async fn run_link(
         c.control = None;
         // Asked on this link only: whoever waits hears it's gone.
         c.folders.clear();
+        c.sign_in = None;
         for (_, open) in c.sessions.drain() {
             open.reader.abort();
         }
@@ -2631,6 +2632,23 @@ mod tests {
                 Ok(SignInAnswer::Unknown),
                 "sign in in the browser instead"
             );
+        });
+    }
+
+    #[test]
+    fn a_shared_sign_in_asked_on_a_link_that_drops_reads_as_unknown() {
+        use kriyon_remote::message::SignInAnswer;
+        run(async {
+            // The host says something else, never its answer, and goes.
+            let (rt, host, _heard) = sign_in_host(ToDevice::SessionList { sessions: vec![] }).await;
+            // (The device sees a link is lost after 20 seconds of silence.)
+            let answer = tokio::time::timeout(
+                Duration::from_secs(60),
+                rt.ask_relay_sign_in(&host, "ABCD1234"),
+            )
+            .await
+            .expect("the ask ends with the link, not never");
+            assert_eq!(answer, Ok(SignInAnswer::Unknown));
         });
     }
 

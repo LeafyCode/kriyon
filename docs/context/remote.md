@@ -118,4 +118,10 @@ Part of the Kriyon glossary. The index and the naming rule are in [`CONTEXT.md`]
   sidebar without taking the window. _Avoid_: remote launch.
 - **Project list** — the [Host]'s projects a [Remote start] would accept, sent to every [Paired
   device] after it connects and whenever it changes.
+- **Remote audit log** (`kriyon_remote::audit::AuditEvent`) — the [Host]'s own record of what
+  happened to [Remote access]: the switch, each [Pairing] from start to end, links opening and
+  closing, role changes and removals, refused dials and refused messages, [Remote start]s, and
+  relay sign-ins and sign-outs. One line a record, in one owner-only file on the host that never
+  leaves it, and never a secret, typed text, screen bytes, a path or an address (ADR-0070).
+  _Avoid_: activity log (taken by the [Activity log] of a session's steps), history.
 

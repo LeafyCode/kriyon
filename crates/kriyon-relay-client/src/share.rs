@@ -75,12 +75,29 @@ impl SharedSignIn {
             .map(|pending| pending.view.clone())
     }
 
-    /// The person's answer to the ask waiting now: yes approves the code
-    /// with this computer's account. Returns how it ended (`None`: nothing
-    /// was waiting).
-    pub async fn answer(&self, relay: &RelayRuntime, yes: bool) -> Option<SignInAnswer> {
-        let pending = self.pending.lock().await.take()?;
-        let answer = if yes {
+    /// The person's answer to the ask they were shown, named by its
+    /// `user_code`: yes approves that code with this computer's account.
+    /// Only the ask still waiting is answered: a yes to a code that a newer
+    /// ask has replaced approves nothing and leaves the newer one waiting
+    /// (`None`, as when nothing waits). A yes is declined when the device
+    /// may no longer ask (`still_allowed`: a paired Controller) or has
+    /// stopped waiting. Returns how it ended.
+    pub async fn answer(
+        &self,
+        relay: &RelayRuntime,
+        user_code: &str,
+        yes: bool,
+        still_allowed: impl FnOnce(&EndpointId) -> bool,
+    ) -> Option<SignInAnswer> {
+        let pending = {
+            let mut pending = self.pending.lock().await;
+            if pending.as_ref()?.view.user_code != user_code {
+                return None;
+            }
+            pending.take()?
+        };
+        let approve = yes && !pending.reply.is_closed() && still_allowed(&pending.device);
+        let answer = if approve {
             relay.approve_for_device(&pending.view.user_code).await
         } else {
             SignInAnswer::Declined
@@ -89,7 +106,8 @@ impl SharedSignIn {
         Some(answer)
     }
 
-    /// `device` was removed or its link closed: its ask goes unanswered.
+    /// `device` was removed, made a Viewer or its link closed: its ask goes
+    /// unanswered.
     pub async fn forget(&self, device: &EndpointId) {
         let mut pending = self.pending.lock().await;
         if pending.as_ref().is_some_and(|p| p.device == *device) {
@@ -165,12 +183,16 @@ mod tests {
             assert_eq!(shown.user_code, "ABCD1234");
             assert_eq!(share.waiting().await, Some(shown));
             assert_eq!(
-                share.answer(&relay, true).await,
+                share.answer(&relay, "ABCD1234", true, |_| true).await,
                 Some(SignInAnswer::Approved)
             );
             assert_eq!(answered.await, Ok(SignInAnswer::Approved));
             assert_eq!(share.waiting().await, None);
-            assert_eq!(share.answer(&relay, true).await, None, "nothing waits");
+            assert_eq!(
+                share.answer(&relay, "ABCD1234", true, |_| true).await,
+                None,
+                "nothing waits"
+            );
         });
     }
 
@@ -189,10 +211,81 @@ mod tests {
                 .await;
             assert_eq!(first_answered.await, Ok(SignInAnswer::Declined));
             assert_eq!(
-                share.answer(&relay, false).await,
+                share.answer(&relay, "BBBB2222", false, |_| true).await,
                 Some(SignInAnswer::Declined)
             );
             assert_eq!(second_answered.await, Ok(SignInAnswer::Declined));
+        });
+    }
+
+    #[test]
+    fn a_yes_to_the_code_the_person_saw_never_approves_a_newer_ask() {
+        run(async {
+            let relay = relay(true);
+            let share = SharedSignIn::default();
+            let (first, _first_answered) = tokio::sync::oneshot::channel();
+            let (second, mut second_answered) = tokio::sync::oneshot::channel();
+            share
+                .ask(&relay, [1; 32], "Phone".into(), "AAAA1111".into(), first)
+                .await;
+            // Another device's ask takes its place while the person reads.
+            share
+                .ask(&relay, [2; 32], "Tablet".into(), "BBBB2222".into(), second)
+                .await;
+            assert_eq!(
+                share.answer(&relay, "AAAA1111", true, |_| true).await,
+                None,
+                "the code they saw is no longer the one waiting"
+            );
+            assert!(second_answered.try_recv().is_err(), "nothing approved");
+            assert_eq!(
+                share.waiting().await.map(|view| view.user_code),
+                Some("BBBB2222".into()),
+                "the newer ask still waits for its own answer"
+            );
+        });
+    }
+
+    #[test]
+    fn a_yes_for_a_device_no_longer_allowed_is_declined() {
+        run(async {
+            let relay = relay(true);
+            let share = SharedSignIn::default();
+            let (reply, answered) = tokio::sync::oneshot::channel();
+            share
+                .ask(&relay, [1; 32], "Phone".into(), "ABCD1234".into(), reply)
+                .await;
+            // Made a Viewer (or removed) while the ask waited.
+            let asked_about = std::sync::Mutex::new(None);
+            assert_eq!(
+                share
+                    .answer(&relay, "ABCD1234", true, |device| {
+                        *asked_about.lock().expect("lock") = Some(*device);
+                        false
+                    })
+                    .await,
+                Some(SignInAnswer::Declined)
+            );
+            assert_eq!(*asked_about.lock().expect("lock"), Some([1; 32]));
+            assert_eq!(answered.await, Ok(SignInAnswer::Declined));
+        });
+    }
+
+    #[test]
+    fn a_yes_after_the_device_stopped_waiting_approves_nothing() {
+        run(async {
+            let relay = relay(true);
+            let share = SharedSignIn::default();
+            let (reply, answered) = tokio::sync::oneshot::channel();
+            share
+                .ask(&relay, [1; 32], "Phone".into(), "ABCD1234".into(), reply)
+                .await;
+            // Its link closed, or its ten minutes ran out.
+            drop(answered);
+            assert_eq!(
+                share.answer(&relay, "ABCD1234", true, |_| true).await,
+                Some(SignInAnswer::Declined)
+            );
         });
     }
 

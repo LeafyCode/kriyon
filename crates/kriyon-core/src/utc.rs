@@ -1,4 +1,5 @@
-//! A UTC time as the Python hook stamped it: `datetime.isoformat()`.
+//! A UTC time as text, as the Python hook stamped it (`datetime.isoformat()`):
+//! the [Hook spool]'s lines and the [Remote audit log]'s.
 
 /// `secs` and `micros` since 1970 in UTC, as Python's `isoformat()`:
 /// `YYYY-MM-DDTHH:MM:SS[.ffffff]+00:00`, the fraction only when non-zero.

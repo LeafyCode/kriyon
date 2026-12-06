@@ -18,6 +18,12 @@ use crate::runtime::{RelayRuntime, ThisDevice};
 /// a loop.
 pub const FORCED_RENEW_GAP_S: u64 = 10 * 60;
 
+/// How long after a renewal failed (the API refused it, or couldn't be
+/// reached) the next is tried (seconds): a pass is due days before it runs
+/// out, so there is no hurry, and an account whose subscription lapsed
+/// would otherwise ask every minute for as long as the app runs.
+pub const RENEW_AGAIN_AFTER_S: u64 = 10 * 60;
+
 /// How often an app checks the pass: renews it when due, and puts a newer
 /// one to use when it is time.
 pub const CHECK_EVERY: std::time::Duration = std::time::Duration::from_secs(60);
@@ -76,8 +82,15 @@ pub struct PassKeeper {
     /// when [`FORCED_RENEW_GAP_S`] allows.
     force_wanted: AtomicBool,
     last_forced_s: std::sync::Mutex<Option<u64>>,
-    /// Held while the relay is put to use, so two rebuilds never overlap.
+    /// Held while the relay is put to use, so two rebuilds never overlap,
+    /// and while the person changes what the endpoint is for
+    /// ([`Self::in_turn`]).
     applying: tokio::sync::Mutex<()>,
+    /// A rebuild failed, and may have left no endpoint: the next check
+    /// brings it back, though nothing bound looks out of date.
+    owed: AtomicBool,
+    /// When a renewal last failed ([`RENEW_AGAIN_AFTER_S`]).
+    renew_failed_s: std::sync::Mutex<Option<u64>>,
 }
 
 impl PassKeeper {
@@ -114,9 +127,15 @@ impl PassKeeper {
             };
             // Signed in with a pass due first: this device (its key) is read
             // only then.
-            if rebind.relay().may_renew(now_s, force).await {
+            if rebind.relay().may_renew(now_s, force).await && (force || self.may_renew(now_s)) {
                 if let Some(this) = rebind.this_device() {
-                    if rebind.relay().renew(now_s, &this, force).await {
+                    let renewed = rebind.relay().renew(now_s, &this, force).await;
+                    *self
+                        .renew_failed_s
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner) =
+                        (!renewed).then_some(now_s);
+                    if renewed {
                         rebind.changed();
                     }
                 }
@@ -131,6 +150,17 @@ impl PassKeeper {
             }
         }
         self.busy.store(false, Ordering::Release);
+    }
+
+    /// Whether a renewal that is due may be tried at `now_s`: not within
+    /// [`RENEW_AGAIN_AFTER_S`] of one that failed. (A clock moved back is no
+    /// reason to wait.)
+    fn may_renew(&self, now_s: u64) -> bool {
+        let failed = self
+            .renew_failed_s
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        !failed.is_some_and(|at| now_s >= at && now_s - at < RENEW_AGAIN_AFTER_S)
     }
 
     /// Whether a forced renewal could run at `now_s`, without counting one.
@@ -158,17 +188,38 @@ impl PassKeeper {
         let _applying = self.applying.lock().await;
         let relay = rebind.relay().access().await;
         let in_use = rebind.want(relay.clone()).await;
-        if !in_use.stale {
+        let owed = self.owed.load(Ordering::Acquire);
+        if !in_use.stale && !owed {
             return Ok(false);
         }
-        if now || rebuild_due(now_s, in_use.expires_s, true, rebind.quiet().await) {
-            // Told either way: a failed rebuild may have left none.
-            let rebuilt = rebind.rebind(relay).await;
-            rebind.changed();
-            rebuilt?;
+        if now || owed || rebuild_due(now_s, in_use.expires_s, true, rebind.quiet().await) {
+            self.rebuild(rebind, relay).await?;
             return Ok(true);
         }
         Ok(false)
+    }
+
+    /// Rebuild the endpoint with `relay`, under [`Self::applying`]. One that
+    /// fails is owed: tried again at each check until it comes back.
+    async fn rebuild<R: Rebind>(
+        &self,
+        rebind: &R,
+        relay: Option<(RelayAccess, u64)>,
+    ) -> Result<(), String> {
+        let rebuilt = rebind.rebind(relay).await;
+        self.owed.store(rebuilt.is_err(), Ordering::Release);
+        // Told either way: a failed rebuild may have left none.
+        rebind.changed();
+        rebuilt
+    }
+
+    /// Run `change`, the person's own change to what the endpoint is for
+    /// (remote access on or off), in turn with the rebuilds: neither ever
+    /// sees the other half done, so a rebuild can't bring back what the
+    /// person is turning off, or close what they are turning on.
+    pub async fn in_turn<T>(&self, change: impl Future<Output = T>) -> T {
+        let _applying = self.applying.lock().await;
+        change.await
     }
 
     /// Rebuild the endpoint now for a reason of the app's own (a new port,
@@ -180,9 +231,7 @@ impl PassKeeper {
     pub async fn rebind_in_turn<R: Rebind>(&self, rebind: &R) -> Result<(), String> {
         let _applying = self.applying.lock().await;
         let relay = rebind.relay().access().await;
-        let rebuilt = rebind.rebind(relay).await;
-        rebind.changed();
-        rebuilt
+        self.rebuild(rebind, relay).await
     }
 
     /// The relay said `action` about the endpoint (the contract's table):
@@ -349,8 +398,11 @@ mod tests {
         }
         async fn rebind(&self, relay: Option<(RelayAccess, u64)>) -> Result<(), String> {
             if self.fail.load(Ordering::Relaxed) {
+                // The old endpoint was closed first: nothing is bound now.
+                self.bound_at_all.store(false, Ordering::Relaxed);
                 return Err("can't bind".into());
             }
+            self.bound_at_all.store(true, Ordering::Relaxed);
             *self.bound.lock().expect("bound") = relay;
             self.rebuilds.fetch_add(1, Ordering::Relaxed);
             Ok(())
@@ -450,6 +502,52 @@ mod tests {
             assert_eq!(endpoint.asked_who.load(Ordering::Relaxed), 0, "not due");
             keeper.check(NOV_15, &endpoint).await;
             assert_eq!(endpoint.asked_who.load(Ordering::Relaxed), 1, "due");
+        });
+    }
+
+    #[test]
+    fn a_renewal_that_failed_is_not_tried_again_every_minute() {
+        // The first pass comes; after that the subscription has lapsed.
+        let asked = Arc::new(AtomicUsize::new(0));
+        let counted = Arc::clone(&asked);
+        let (api, _seen) = fake_api(move |line, _| {
+            match line {
+            "POST /api/v1/kriyon-relay/devices" => (
+                200,
+                r#"{"data":{"deviceId":"d1","deviceKey":"k","name":"Mac","platform":"macos"},"meta":{}}"#
+                    .into(),
+            ),
+            "POST /api/v1/kriyon-relay/passes" => {
+                if counted.fetch_add(1, Ordering::Relaxed) == 0 {
+                    (
+                        200,
+                        format!(
+                            r#"{{"data":{{"pass":"{}","expiresAt":"2026-12-14T00:00:00.000Z","renewAfter":"2026-11-15T00:00:00.000Z","relayUrl":"https://relay.example.test/"}},"meta":{{}}}}"#,
+                            crate::api::test_api::TEST_PASS
+                        ),
+                    )
+                } else {
+                    (
+                        402,
+                        r#"{"error":{"code":"RELAY_NO_SUBSCRIPTION","message":"x","details":null}}"#
+                            .into(),
+                    )
+                }
+            }
+            _ => (404, "{}".into()),
+        }
+        });
+        run(async {
+            let keeper = PassKeeper::default();
+            let endpoint = Endpoint::unbound(&api).await;
+            assert_eq!(asked.load(Ordering::Relaxed), 1, "the first pass");
+            // Due, and refused: asked once, not at each minute's check.
+            for minute in 0..5 {
+                keeper.check(NOV_15 + minute * 60, &endpoint).await;
+            }
+            assert_eq!(asked.load(Ordering::Relaxed), 2);
+            keeper.check(NOV_15 + RENEW_AGAIN_AFTER_S, &endpoint).await;
+            assert_eq!(asked.load(Ordering::Relaxed), 3, "again after the wait");
         });
     }
 
@@ -559,6 +657,51 @@ mod tests {
             endpoint.fail.store(true, Ordering::Relaxed);
             assert!(keeper.apply(NOV_15 - 1, &endpoint, true).await.is_err());
             assert_eq!(endpoint.changes.load(Ordering::Relaxed), 1);
+        });
+    }
+
+    #[test]
+    fn a_rebuild_that_failed_is_tried_again_at_the_next_check() {
+        let (api, _) = passes();
+        run(async {
+            let keeper = PassKeeper::default();
+            let endpoint = Endpoint::bound(&api).await;
+            endpoint.fail.store(true, Ordering::Relaxed);
+            keeper.check(NOV_15 - 1, &endpoint).await;
+            assert_eq!(endpoint.rebuilds(), 0, "it couldn't come back");
+            // Nothing is bound now, so nothing looks out of date: the keeper
+            // itself remembers the endpoint is owed.
+            endpoint.fail.store(false, Ordering::Relaxed);
+            keeper.check(NOV_15 - 1, &endpoint).await;
+            assert_eq!(endpoint.rebuilds(), 1, "brought back at the next check");
+            keeper.check(NOV_15 - 1, &endpoint).await;
+            assert_eq!(endpoint.rebuilds(), 1, "and only once");
+        });
+    }
+
+    #[test]
+    fn the_persons_own_change_and_a_rebuild_take_turns() {
+        let (api, _) = passes();
+        run(async {
+            let keeper = PassKeeper::default();
+            let endpoint = Endpoint::bound(&api).await;
+            let (done, held) = tokio::sync::oneshot::channel::<()>();
+            // The person turns remote access off: half done until `done`.
+            let change = keeper.in_turn(async {
+                let _ = held.await;
+                endpoint.rebuilds()
+            });
+            let rebuild = async {
+                tokio::task::yield_now().await;
+                keeper.apply(NOV_15 - 1, &endpoint, true).await
+            };
+            let finish = async {
+                tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+                let _ = done.send(());
+            };
+            let (seen, outcome, ()) = tokio::join!(change, rebuild, finish);
+            assert_eq!(seen, 0, "no rebuild ran in the middle of the change");
+            assert_eq!(outcome, Ok(true), "it ran once the change was whole");
         });
     }
 

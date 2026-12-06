@@ -8,5 +8,4 @@
 
 pub mod json;
 pub mod record;
-pub mod time;
 pub mod usage;

@@ -49,6 +49,14 @@ access. That has to stay true.
   does (5 minutes). It pairs as a Controller (the person's own device on their own account);
   Settings changes the role after, as for any device. Kriyon comes to the front to ask, with
   "Not mine" to turn it down.
+- **An ask can't push another pairing aside or keep asking.** An ask takes the place of a QR
+  code nobody scanned yet, as a new QR code would, but never of a pairing another device
+  holds: the person may be typing that device's code. The host takes up at most five asks a
+  minute, counted before it asks the relay account; the rest are refused and recorded.
+  (Added 2026-12-06.)
+- **A Shared sign-in's yes is for the code the person saw.** The answer names the code. If a
+  newer ask took its place, nothing is approved and the newer one waits for its own answer.
+  An ask goes when its device disconnects or is made a Viewer. (Added 2026-12-06.)
 - **BisBig never pairs anything.** It lists the account's devices; Kriyon uses that only to
   let a device ask. Removing a device on BisBig still doesn't unpair it.
 

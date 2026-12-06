@@ -4,6 +4,7 @@
 
 use serde::{Deserialize, Serialize};
 
+use kriyon_remote::audit::AuditEvent;
 use kriyon_remote::message::{hex, Role};
 
 /// The longest name the person may give a device, in bytes, as for the name
@@ -384,11 +385,20 @@ pub(crate) async fn turn_on(app: &tauri::AppHandle) -> Result<(), String> {
     }
     let emitter = app.clone();
     let releaser = app.clone();
+    let recorder = app.clone();
     let setup = kriyon_remote_link::host_runtime::HostSetup {
         host,
+        audit: std::sync::Arc::new(move |event| crate::remote_audit::record(&recorder, &event)),
         on_device_gone: std::sync::Arc::new(move |device| {
             let app = releaser.clone();
-            tauri::async_runtime::spawn(async move { release_everywhere(&app, device).await });
+            tauri::async_runtime::spawn(async move {
+                // Its link is gone, and with it where its sign-in ask would
+                // be answered.
+                app.state::<kriyon_relay_client::share::SharedSignIn>()
+                    .forget(&device)
+                    .await;
+                release_everywhere(&app, device).await;
+            });
         }),
         on_code_wanted: std::sync::Arc::new(move |device_name| {
             // An account pairing comes with no QR code on screen: Kriyon
@@ -423,25 +433,50 @@ pub fn restore_port(app: &tauri::AppHandle) {
     }
 }
 
-/// Bring remote access back up at launch if the person left it on.
-pub fn restore(app: &tauri::AppHandle) {
+/// Whether the person has remote access on: their saved setting, which
+/// outlives an endpoint that failed to come up.
+pub(crate) fn wanted_on(app: &tauri::AppHandle) -> bool {
     use tauri::Manager as _;
-    let on = app
-        .state::<crate::StoreState>()
+    app.state::<crate::StoreState>()
         .0
         .lock()
         .load_layout(SETTING)
         .ok()
         .flatten()
-        .is_some_and(|value| value == "true");
-    if on {
-        let app = app.clone();
-        tauri::async_runtime::spawn(async move {
-            if let Err(e) = turn_on(&app).await {
-                eprintln!("kriyon: remote access didn't come back up: {e:?}");
-            }
-        });
+        .is_some_and(|value| value == "true")
+}
+
+/// How long after a failed start at launch remote access is tried again.
+const RESTORE_AGAIN_AFTER: std::time::Duration = std::time::Duration::from_secs(60);
+
+/// Bring remote access back up at launch if the person left it on. A start
+/// that fails (the key locked away, no network yet) is tried again each
+/// minute until it is up or the person turns it off.
+pub fn restore(app: &tauri::AppHandle) {
+    use tauri::Manager as _;
+    if !wanted_on(app) {
+        return;
     }
+    let app = app.clone();
+    tauri::async_runtime::spawn(async move {
+        loop {
+            let keeper = app.state::<kriyon_relay_client::keeper::PassKeeper>();
+            // In turn with the person's switch and the relay's rebuilds.
+            let up = Box::pin(keeper.in_turn(async {
+                let remote = app.state::<kriyon_remote_link::host_runtime::RemoteRuntime>();
+                if !wanted_on(&app) || remote.is_on().await {
+                    return Ok(());
+                }
+                turn_on(&app).await
+            }))
+            .await;
+            match up {
+                Ok(()) => return,
+                Err(why) => eprintln!("kriyon: remote access didn't come back up: {why}"),
+            }
+            tokio::time::sleep(RESTORE_AGAIN_AFTER).await;
+        }
+    });
 }
 
 /// [Remote access] as the settings show it.
@@ -605,20 +640,28 @@ pub async fn remote_set_enabled(
     enabled: bool,
 ) -> Result<RemoteStatus, String> {
     use tauri::Manager as _;
-    if enabled {
-        turn_on(&app).await?;
-    } else {
-        app.state::<kriyon_remote_link::host_runtime::RemoteRuntime>()
-            .turn_off()
-            .await;
-        // Off means no endpoint, unless this computer is using another one.
-        release_endpoint_if_unused(&app).await;
-    }
-    app.state::<crate::StoreState>()
-        .0
-        .lock()
-        .save_layout(SETTING, if enabled { "true" } else { "false" })
-        .map_err(|e| e.to_string())?;
+    // In turn with the relay's rebuilds of the endpoint: one that is under
+    // way finishes first, and the next sees this change whole, the setting
+    // with it.
+    let keeper = app.state::<kriyon_relay_client::keeper::PassKeeper>();
+    Box::pin(keeper.in_turn(async {
+        if enabled {
+            turn_on(&app).await?;
+        } else {
+            app.state::<kriyon_remote_link::host_runtime::RemoteRuntime>()
+                .turn_off()
+                .await;
+            // Off means no endpoint, unless this computer is using
+            // another one.
+            release_endpoint_if_unused(&app).await;
+        }
+        app.state::<crate::StoreState>()
+            .0
+            .lock()
+            .save_layout(SETTING, if enabled { "true" } else { "false" })
+            .map_err(|e| e.to_string())
+    }))
+    .await?;
     Ok(status(&app).await)
 }
 
@@ -758,6 +801,7 @@ pub fn remote_devices(
 #[allow(clippy::needless_pass_by_value)]
 #[tauri::command]
 pub fn remote_rename_device(
+    app: tauri::AppHandle,
     store: tauri::State<'_, crate::StoreState>,
     id: String,
     name: String,
@@ -770,6 +814,7 @@ pub fn remote_rename_device(
         .rename_paired_device(&id, &name)
         .map_err(|e| e.to_string())?
     {
+        crate::remote_audit::record(&app, &AuditEvent::DeviceRenamed { device: id, name });
         Ok(())
     } else {
         Err("no such device".to_string())
@@ -809,6 +854,7 @@ pub async fn remote_remove_device(app: tauri::AppHandle, id: String) -> Result<(
             return Err(e.to_string());
         }
     }
+    crate::remote_audit::record(&app, &AuditEvent::DeviceRemoved { device: id });
     app.state::<kriyon_remote_link::host_runtime::RemoteRuntime>()
         .cut_off(&id)
         .await;
@@ -870,10 +916,21 @@ pub async fn remote_set_device_role(
     if !viewer {
         writers.unrevoke(&id);
     }
+    crate::remote_audit::record(
+        &app,
+        &AuditEvent::RoleChanged {
+            device: id,
+            role: role.into(),
+        },
+    );
     app.state::<kriyon_remote_link::host_runtime::RemoteRuntime>()
         .reconnect(&id)
         .await;
     if viewer {
+        // A Viewer may not ask to be signed in: its ask goes unanswered.
+        app.state::<kriyon_relay_client::share::SharedSignIn>()
+            .forget(&id)
+            .await;
         release_everywhere(&app, id).await;
     }
     Ok(())

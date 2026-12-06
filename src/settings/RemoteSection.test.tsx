@@ -1,6 +1,7 @@
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { beforeEach, expect, test, vi } from "vitest";
 import {
+  onRelayChanged,
   type RelayView,
   type RemoteStatus,
   relayView,
@@ -30,6 +31,7 @@ import { RemoteSection } from "./RemoteSection.tsx";
 
 vi.mock("../ipc/bridge.ts", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../ipc/bridge.ts")>()),
+  onRelayChanged: vi.fn(() => Promise.resolve(() => undefined)),
   onRemoteCodeWanted: vi.fn(() => Promise.resolve(() => undefined)),
   remoteHostForget: vi.fn(),
   remoteHostPair: vi.fn(),
@@ -162,6 +164,20 @@ test("Turn on on the consent screen turns it on", async () => {
   expect(
     await screen.findByRole("button", { name: "Pair a device" })
   ).toBeTruthy();
+});
+
+test("the endpoint rebuilt for the relay shows remote access as it stands after", async () => {
+  vi.mocked(remoteStatus).mockResolvedValue(on);
+  render(<RemoteSection />);
+  await screen.findByRole("button", { name: "Pair a device" });
+  // The rebuild failed: remote access is down, and Rust says the relay changed.
+  vi.mocked(remoteStatus).mockResolvedValue(off);
+  for (const [changed] of vi.mocked(onRelayChanged).mock.calls) {
+    changed(null);
+  }
+  await waitFor(() =>
+    expect(screen.queryByRole("button", { name: "Pair a device" })).toBeNull()
+  );
 });
 
 test("with it off, there is no pairing", async () => {

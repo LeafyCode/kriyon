@@ -6,8 +6,9 @@ use std::time::{Duration, Instant};
 
 use iroh::endpoint::{Accepting, Connection, IncomingAddr, WeakConnectionHandle};
 use iroh::{Endpoint, EndpointAddr};
+use kriyon_remote::audit::{AuditEvent, DialRefusal};
 use kriyon_remote::codec::Decoded;
-use kriyon_remote::link_policy::{CloseCode, CodeCheck, PendingPairing, RateLimit};
+use kriyon_remote::link_policy::{CloseCode, CodeCheck, Counted, PendingPairing, RateLimit};
 use kriyon_remote::message::{
     EndpointId, FromDevice, PairFromDevice, PairToDevice, RefuseReason, Role, ToDevice,
 };
@@ -44,11 +45,27 @@ const UNPAIRED_WINDOW: Duration = Duration::from_secs(60);
 /// stalled one only holds itself up.
 const HANDSHAKE_WITHIN: Duration = Duration::from_secs(10);
 
-/// The longest a pairing device may take to send its `PairRequest`.
-const PAIR_REQUEST_WITHIN: Duration = Duration::from_secs(30);
+/// The longest a pairing device may take to send its `PairRequest`. It
+/// sends it as soon as it connects; a connection that says nothing holds one
+/// of the few places a pairing has ([`MAX_PAIR_LINKS`]), so it isn't held
+/// long.
+pub const PAIR_REQUEST_WITHIN: Duration = Duration::from_secs(10);
 
 /// Admitted connections waiting for the app to take them.
 const ADMITTED_QUEUE: usize = 16;
+
+/// Refused dials recorded per [`UNPAIRED_WINDOW`] ([Remote audit log]): past
+/// that the log says so once and the rest go unrecorded, so a stranger who
+/// keeps dialing can't push everything else out of the log.
+const DIAL_RECORDS_PER_WINDOW: u32 = 20;
+
+/// [Account pairing]s taken up per [`UNPAIRED_WINDOW`], for the whole host:
+/// each asks the relay account and brings Kriyon forward for a code, so a
+/// device on the account that keeps asking can't keep doing either.
+pub const ACCOUNT_ASKS_PER_MINUTE: u32 = 5;
+
+/// Where a host's records go: the app's [Remote audit log].
+pub type AuditSink = Arc<dyn Fn(AuditEvent) + Send + Sync>;
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     // A panic elsewhere while holding the lock leaves the data as it was;
@@ -99,6 +116,11 @@ struct Shared {
     /// Places for handshakes under way, and for pairing connections held.
     handshakes: Arc<tokio::sync::Semaphore>,
     pair_links: Arc<tokio::sync::Semaphore>,
+    /// Where refused dials are recorded, once the app said where.
+    audit: Mutex<Option<AuditSink>>,
+    dial_records: Mutex<RateLimit<()>>,
+    /// [Account pairing]s asked lately ([`ACCOUNT_ASKS_PER_MINUTE`]).
+    account_asks: Mutex<RateLimit<()>>,
 }
 
 /// A connection the accept loop let through.
@@ -148,6 +170,9 @@ impl Host {
             live: Mutex::new(Vec::new()),
             handshakes: Arc::new(tokio::sync::Semaphore::new(MAX_HANDSHAKES)),
             pair_links: Arc::new(tokio::sync::Semaphore::new(MAX_PAIR_LINKS)),
+            audit: Mutex::new(None),
+            dial_records: Mutex::new(RateLimit::new(DIAL_RECORDS_PER_WINDOW, UNPAIRED_WINDOW)),
+            account_asks: Mutex::new(RateLimit::new(ACCOUNT_ASKS_PER_MINUTE, UNPAIRED_WINDOW)),
         });
         let (sender, receiver) = mpsc::channel(ADMITTED_QUEUE);
         let driver = tokio::spawn(accept_loop(Arc::clone(&shared), sender));
@@ -172,6 +197,11 @@ impl Host {
                 close(&connection, CloseCode::HostClosing);
             }
         }
+    }
+
+    /// Record the dials this host refuses with `audit` from now on.
+    pub fn record_to(&self, audit: AuditSink) {
+        *lock(&self.shared.audit) = Some(audit);
     }
 
     /// Remote access on again.
@@ -338,9 +368,10 @@ async fn handshake(
 /// id on the pair ALPN while a pairing is open.
 fn admit(shared: &Arc<Shared>, connection: Connection, source: Option<IpAddr>) -> Option<Accepted> {
     let device = *connection.remote_id().as_bytes();
-    let refuse = |code| {
+    let refuse = |code, why| {
         close(&connection, code);
         shared.note_refused(source);
+        shared.record_refused_dial(device, why);
         None
     };
     if !shared.accepting.load(std::sync::atomic::Ordering::SeqCst) {
@@ -355,7 +386,7 @@ fn admit(shared: &Arc<Shared>, connection: Connection, source: Option<IpAddr>) -
             let mut live = lock(&shared.live);
             let Some(role) = shared.paired.role(&device) else {
                 drop(live);
-                return refuse(CloseCode::NotPaired);
+                return refuse(CloseCode::NotPaired, DialRefusal::NotPaired);
             };
             live.retain(|(_, handle)| handle.upgrade().is_some());
             // At most a few for one device: its oldest go, so a device that
@@ -386,7 +417,7 @@ fn admit(shared: &Arc<Shared>, connection: Connection, source: Option<IpAddr>) -
                 .is_some_and(|pairing| pairing.open(Instant::now()));
             // An account pairing is asked for on its connection's request.
             if !open && lock(&shared.account).is_none() {
-                return refuse(CloseCode::NoPairing);
+                return refuse(CloseCode::NoPairing, DialRefusal::NoPairingOpen);
             }
             // A crowd of pairing connections can't hold the host: past the
             // cap, refused as if no pairing were open.
@@ -402,7 +433,7 @@ fn admit(shared: &Arc<Shared>, connection: Connection, source: Option<IpAddr>) -
                 place,
             }))
         }
-        _ => refuse(CloseCode::ProtocolError),
+        _ => refuse(CloseCode::ProtocolError, DialRefusal::UnknownProtocol),
     }
 }
 
@@ -432,6 +463,21 @@ impl Shared {
     fn note_refused(&self, source: Option<IpAddr>) {
         if let Some(ip) = source {
             lock(&self.unpaired).record(ip, Instant::now());
+        }
+    }
+
+    /// Record that `device`'s dial was refused, up to the limit.
+    fn record_refused_dial(&self, device: EndpointId, why: DialRefusal) {
+        let Some(audit) = lock(&self.audit).clone() else {
+            return;
+        };
+        let counted = lock(&self.dial_records).count(&(), Instant::now());
+        if counted == Counted::Over {
+            return;
+        }
+        audit(AuditEvent::DialRefused { device, why });
+        if counted == Counted::Last {
+            audit(AuditEvent::DialsRefusedTooOften);
         }
     }
 }
@@ -535,6 +581,11 @@ impl PairLink {
         })
         .await;
         let Ok(read) = read else {
+            // Counted against its source like a wrong proof: a crowd of
+            // silent connections would keep a real device from pairing.
+            self.shared.note_refused(self.source);
+            self.shared
+                .record_refused_dial(self.device, DialRefusal::BadPairRequest);
             close(&self.connection, CloseCode::ProtocolError);
             return Err(LinkError::Connect("no pairing request in time".into()));
         };
@@ -543,20 +594,24 @@ impl PairLink {
             request,
             Some(Decoded::Message(PairFromDevice::AccountPairRequest { .. }))
         );
+        let bad = |reason| (reason, DialRefusal::BadPairRequest);
         let checked = match request {
             Some(Decoded::Message(PairFromDevice::PairRequest { device_name, proof })) => self
                 .check(&device_name, &proof)
-                .map(|taken| (device_name, taken)),
+                .map(|taken| (device_name, taken))
+                .map_err(bad),
             Some(Decoded::Message(PairFromDevice::AccountPairRequest { device_name })) => self
                 .check_account(&device_name)
                 .await
-                .map(|taken| (device_name, taken)),
-            Some(Decoded::Unknown { .. }) => Err(RefuseReason::UnknownMessage),
-            None => Err(RefuseReason::NotPaired),
+                .map(|taken| (device_name, taken))
+                .map_err(|why| (RefuseReason::NotPaired, why)),
+            Some(Decoded::Unknown { .. }) => Err(bad(RefuseReason::UnknownMessage)),
+            None => Err(bad(RefuseReason::NotPaired)),
         };
         let (name, (secret, role, time_left)) = match checked {
             Ok(checked) => checked,
-            Err(reason) => {
+            Err((reason, why)) => {
+                self.shared.record_refused_dial(self.device, why);
                 // Refused whether or not the device is still there to hear it.
                 let refused = PairToDevice::Refused { reason };
                 let _ = farewell(
@@ -605,23 +660,31 @@ impl PairLink {
     }
 
     /// [Account pairing] (ADR-0067): a device with no QR code asks. Only
-    /// while the host lets its relay account ask, and only from a device the
-    /// account lists now; then a pairing made for this device alone takes the
-    /// place of any pending one, as a new QR code would. Returns its secret
-    /// (the host's own, never sent), role and time left. Refusals count
-    /// toward the source's limit.
+    /// while the host lets its relay account ask, at most
+    /// [`ACCOUNT_ASKS_PER_MINUTE`], and only from a device the account lists
+    /// now; then a pairing made for this device alone takes the place of a
+    /// pending one, as a new QR code would, unless another device holds it
+    /// (`PendingPairing::gives_way_to`). Returns its secret (the host's own,
+    /// never sent), role and time left. Refusals count toward the source's
+    /// limit; the device hears `NotPaired` for each, the log why.
     async fn check_account(
         &self,
         name: &str,
-    ) -> Result<(PairingSecret, Role, Duration), RefuseReason> {
-        let account = lock(&self.shared.account).clone();
-        let listed = match (check_device_name(name), account) {
-            (Ok(()), Some(account)) => account.lists(self.device).await,
-            _ => false,
-        };
-        if !listed {
+    ) -> Result<(PairingSecret, Role, Duration), DialRefusal> {
+        let refused = |why| {
             self.shared.note_refused(self.source);
-            return Err(RefuseReason::NotPaired);
+            Err(why)
+        };
+        let account = lock(&self.shared.account).clone();
+        let (Ok(()), Some(account)) = (check_device_name(name), account) else {
+            return refused(DialRefusal::NotOnAccount);
+        };
+        // Counted before the account is asked: each ask is a call to it.
+        if lock(&self.shared.account_asks).count(&(), Instant::now()) == Counted::Over {
+            return refused(DialRefusal::AskedTooOften);
+        }
+        if !account.lists(self.device).await {
+            return refused(DialRefusal::NotOnAccount);
         }
         // The person's own device on their own account: a Controller, as
         // they can change in Settings after.
@@ -630,7 +693,17 @@ impl PairLink {
         let now = Instant::now();
         let pending = PendingPairing::taken(secret, role, self.device, now);
         let left = pending.time_left(now);
-        *lock(&self.shared.pairing) = Some(pending);
+        {
+            let mut pairing = lock(&self.shared.pairing);
+            if pairing
+                .as_ref()
+                .is_some_and(|held| !held.gives_way_to(&self.device, now))
+            {
+                drop(pairing);
+                return refused(DialRefusal::PairingBusy);
+            }
+            *pairing = Some(pending);
+        }
         self.shared.offer();
         Ok((secret, role, left))
     }

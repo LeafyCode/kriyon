@@ -11,6 +11,7 @@ import {
   useState,
 } from "react";
 import {
+  onRelayChanged,
   onRemoteCodeWanted,
   type QrGrid,
   type RemoteDevice,
@@ -698,11 +699,16 @@ export function RemoteSection() {
   useEffect(() => {
     const { load, refresh } = useRemote.getState();
     load().catch(() => undefined);
-    const unlisten = onRemoteCodeWanted(() => {
+    const again = () => {
       refresh().catch(() => undefined);
-    });
+    };
+    // The relay's pass rebuilds the endpoint: remote access may have come
+    // back on another port, or not at all.
+    const unlisten = [onRemoteCodeWanted(again), onRelayChanged(again)];
     return () => {
-      unlisten.then((stop) => stop()).catch(() => undefined);
+      for (const one of unlisten) {
+        one.then((stop) => stop()).catch(() => undefined);
+      }
     };
   }, []);
   const enabled = status?.enabled === true;

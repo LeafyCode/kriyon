@@ -6,7 +6,8 @@
 
 use std::sync::Arc;
 
-use crate::host::{Accepted, AccountDevices, Host, PairAttempt, RemoteLink};
+use crate::host::{Accepted, AccountDevices, AuditSink, Host, PairAttempt, RemoteLink};
+use kriyon_remote::audit::AuditEvent;
 use kriyon_remote::link_policy::CodeCheck;
 use kriyon_remote::message::{EndpointId, Role};
 use kriyon_remote::pairing::PairingInvite;
@@ -23,9 +24,13 @@ pub struct HostSetup {
     /// Called with the device's name when a device has taken the pairing and
     /// the person should type the code it shows.
     pub on_code_wanted: Arc<dyn Fn(String) + Send + Sync>,
-    /// Called with a paired device's id when its connection closes: it
-    /// gives back typing control (spec section 5).
+    /// Called with a paired device's id when the last of its connections
+    /// closes: it gives back typing control (spec section 5). Not while it
+    /// is still here on a newer one.
     pub on_device_gone: Arc<dyn Fn(EndpointId) + Send + Sync>,
+    /// Where the host's records go ([Remote audit log]): the switch,
+    /// pairings, links and refused dials.
+    pub audit: AuditSink,
 }
 
 /// The pairing state the UI shows.
@@ -76,6 +81,7 @@ struct Running {
     pairing: Arc<Mutex<Pairing>>,
     /// Paired devices' connections, while they last.
     links: Arc<Mutex<Vec<Arc<RemoteLink>>>>,
+    audit: AuditSink,
 }
 
 #[derive(Default)]
@@ -122,6 +128,8 @@ impl RemoteRuntime {
             return Ok(());
         }
         let host = setup.host;
+        let audit = setup.audit;
+        host.record_to(Arc::clone(&audit));
         host.start_accepting();
         host.allow_account_pairing(self.account.lock().await.clone());
         let pairing = Arc::new(Mutex::new(Pairing::default()));
@@ -134,12 +142,15 @@ impl RemoteRuntime {
             serve,
             setup.on_code_wanted,
             setup.on_device_gone,
+            Arc::clone(&audit),
         ));
+        audit(AuditEvent::RemoteAccess { on: true });
         *running = Some(Running {
             host,
             accept,
             pairing,
             links,
+            audit,
         });
         Ok(())
     }
@@ -154,6 +165,7 @@ impl RemoteRuntime {
         running.links.lock().await.clear();
         running.pairing.lock().await.attempt = None;
         running.host.stop_accepting();
+        (running.audit)(AuditEvent::RemoteAccess { on: false });
     }
 
     /// Let devices on `account` ask to pair through our relay ([Account
@@ -185,6 +197,7 @@ impl RemoteRuntime {
             attempt: None,
             burned: false,
         };
+        (running.audit)(AuditEvent::PairingStarted { role });
         // A device on the same tailnet reaches this computer from anywhere.
         let tailscale = crate::invite::tailscale_ips().await;
         Ok(crate::invite::invite_on(&running.host, secret, &tailscale))
@@ -193,8 +206,12 @@ impl RemoteRuntime {
     /// Stop the pairing in progress, if any.
     pub async fn stop_pairing(&self) {
         if let Some(running) = self.running.lock().await.as_ref() {
+            let was_up = running.host.pairing_time_left().is_some();
             running.host.stop_pairing();
             *running.pairing.lock().await = Pairing::default();
+            if was_up {
+                (running.audit)(AuditEvent::PairingStopped);
+            }
         }
     }
 
@@ -247,10 +264,10 @@ impl RemoteRuntime {
         host_name: &str,
         store: impl FnOnce(EndpointId, &str, Role) -> bool,
     ) -> Result<CodeOutcome, String> {
-        let pairing = {
+        let (pairing, audit) = {
             let running = self.running.lock().await;
             match running.as_ref() {
-                Some(running) => Arc::clone(&running.pairing),
+                Some(running) => (Arc::clone(&running.pairing), Arc::clone(&running.audit)),
                 None => return Ok(CodeOutcome::NoAttempt),
             }
         };
@@ -259,11 +276,31 @@ impl RemoteRuntime {
             return Ok(CodeOutcome::NoAttempt);
         };
         let name = attempt.name().to_string();
+        let asking = attempt.device();
+        // Recorded as checked, before the device is told: a device that
+        // can't be told is still one the person paired, or burned.
         let check = attempt
-            .confirm(code, host_name, |device, role| store(device, &name, role))
-            .await
-            .map_err(|e| e.to_string())?;
-        Ok(match check {
+            .confirm(code, host_name, |device, role| {
+                let kept = store(device, &name, role);
+                if kept {
+                    audit(AuditEvent::Paired {
+                        device,
+                        name: name.clone(),
+                        role,
+                    });
+                }
+                kept
+            })
+            .await;
+        match &check {
+            Ok(CodeCheck::Wrong { tries_left }) => audit(AuditEvent::PairingWrongCode {
+                device: asking,
+                tries_left: *tries_left,
+            }),
+            Ok(CodeCheck::Burned) => audit(AuditEvent::PairingBurned { device: asking }),
+            Ok(CodeCheck::Paired { .. }) | Err(_) => {}
+        }
+        Ok(match check.map_err(|e| e.to_string())? {
             CodeCheck::Wrong { tries_left } => CodeOutcome::Wrong { tries_left },
             CodeCheck::Paired { device, role } => {
                 *pairing = Pairing::default();
@@ -319,11 +356,16 @@ async fn accept_loop(
     serve: Option<Serve>,
     on_code_wanted: Arc<dyn Fn(String) + Send + Sync>,
     on_device_gone: Arc<dyn Fn(EndpointId) + Send + Sync>,
+    audit: AuditSink,
 ) {
     while let Some(accepted) = host.accept().await {
         match accepted {
             Accepted::Remote(link) => {
                 let link = Arc::new(link);
+                audit(AuditEvent::DeviceConnected {
+                    device: link.device(),
+                    role: link.role(),
+                });
                 links.lock().await.push(Arc::clone(&link));
                 if let Some(serve) = &serve {
                     // Where this host is now, as of this link (ADR-0065).
@@ -334,21 +376,38 @@ async fn accept_loop(
                 }
                 let links = Arc::clone(&links);
                 let on_device_gone = Arc::clone(&on_device_gone);
+                let audit = Arc::clone(&audit);
                 tokio::spawn(async move {
                     link.closed().await;
-                    links.lock().await.retain(|held| !Arc::ptr_eq(held, &link));
-                    on_device_gone(link.device());
+                    let device = link.device();
+                    let still_linked = {
+                        let mut links = links.lock().await;
+                        links.retain(|held| !Arc::ptr_eq(held, &link));
+                        links.iter().any(|held| held.device() == device)
+                    };
+                    audit(AuditEvent::DeviceDisconnected { device });
+                    // Back on a newer link (another network) before this one
+                    // was seen dead: it is still here, and keeps what it holds.
+                    if !still_linked {
+                        on_device_gone(device);
+                    }
                 });
             }
             Accepted::Pair(link) => {
                 let pairing = Arc::clone(&pairing);
                 let on_code_wanted = Arc::clone(&on_code_wanted);
+                let audit = Arc::clone(&audit);
                 tokio::spawn(async move {
-                    // A wrong proof was already refused and counted.
+                    // A wrong proof was already refused, counted and recorded.
                     let Ok(attempt) = link.request().await else {
                         return;
                     };
                     let name = attempt.name().to_string();
+                    audit(AuditEvent::PairingAsked {
+                        device: attempt.device(),
+                        name: name.clone(),
+                        by_account: attempt.by_account(),
+                    });
                     {
                         let mut pairing = pairing.lock().await;
                         // An account pairing has no QR code before it, so
@@ -373,6 +432,7 @@ mod tests {
     use crate::host::PairedDevices;
     use crate::invite::host_addr;
     use crate::LinkConfig;
+    use kriyon_remote::audit::DialRefusal;
     use kriyon_remote::message::RefuseReason;
     use std::net::SocketAddr;
 
@@ -395,8 +455,20 @@ mod tests {
         SocketAddr::from(([127, 0, 0, 1], 0))
     }
 
+    /// What a host recorded, in order ([Remote audit log]).
+    type Records = Arc<StdMutex<Vec<AuditEvent>>>;
+
     async fn setup(store: &Arc<Store>, names: &Arc<StdMutex<Vec<String>>>) -> HostSetup {
+        setup_recording(store, names, &Records::default()).await
+    }
+
+    async fn setup_recording(
+        store: &Arc<Store>,
+        names: &Arc<StdMutex<Vec<String>>>,
+        records: &Records,
+    ) -> HostSetup {
         let names = Arc::clone(names);
+        let records = Arc::clone(records);
         let host = Host::bind(
             &LinkConfig {
                 bind: loopback(),
@@ -411,6 +483,24 @@ mod tests {
             host: Arc::new(host),
             on_code_wanted: Arc::new(move |name| names.lock().expect("lock").push(name)),
             on_device_gone: Arc::new(|_| {}),
+            audit: Arc::new(move |event| records.lock().expect("lock").push(event)),
+        }
+    }
+
+    fn recorded(records: &Records) -> Vec<AuditEvent> {
+        records.lock().expect("lock").clone()
+    }
+
+    /// Wait until the host recorded `event`.
+    async fn until_recorded(records: &Records, event: &AuditEvent) {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while !recorded(records).contains(event) {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "never recorded {event:?}: {:?}",
+                recorded(records)
+            );
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
         }
     }
 
@@ -429,12 +519,24 @@ mod tests {
             );
             let store = Arc::new(Store::default());
             let names = Arc::new(StdMutex::new(Vec::new()));
-            rt.turn_on(setup(&store, &names).await).await.expect("on");
+            let records = Records::default();
+            rt.turn_on(setup_recording(&store, &names, &records).await)
+                .await
+                .expect("on");
             assert!(rt.is_on().await);
             assert_eq!(rt.host_id().await.map(|id| id.len()), Some(32));
             rt.turn_off().await;
             assert!(!rt.is_on().await);
             assert_eq!(rt.host_id().await, None);
+            // Off already: nothing more to record.
+            rt.turn_off().await;
+            assert_eq!(
+                recorded(&records),
+                [
+                    AuditEvent::RemoteAccess { on: true },
+                    AuditEvent::RemoteAccess { on: false },
+                ]
+            );
         });
     }
 
@@ -444,7 +546,10 @@ mod tests {
             let rt = Arc::new(RemoteRuntime::default());
             let store = Arc::new(Store::default());
             let names = Arc::new(StdMutex::new(Vec::new()));
-            rt.turn_on(setup(&store, &names).await).await.expect("on");
+            let records = Records::default();
+            rt.turn_on(setup_recording(&store, &names, &records).await)
+                .await
+                .expect("on");
             assert_eq!(rt.pairing_status().await, PairingStatus::Idle);
 
             let qr = rt
@@ -519,6 +624,25 @@ mod tests {
             assert_eq!(answer, Ok("Test Mac".to_string()));
             assert_eq!(store.role(&phone.id()), Some(Role::Controller));
             assert_eq!(rt.pairing_status().await, PairingStatus::Idle);
+            assert_eq!(
+                recorded(&records),
+                [
+                    AuditEvent::RemoteAccess { on: true },
+                    AuditEvent::PairingStarted {
+                        role: Role::Controller
+                    },
+                    AuditEvent::PairingAsked {
+                        device: phone.id(),
+                        name: "Test phone".into(),
+                        by_account: false,
+                    },
+                    AuditEvent::Paired {
+                        device: phone.id(),
+                        name: "Test phone".into(),
+                        role: Role::Controller,
+                    },
+                ]
+            );
         });
     }
 
@@ -542,6 +666,15 @@ mod tests {
         })
         .await
         .expect("binds")
+    }
+
+    /// Wait until the person was asked for `count` codes.
+    async fn until_asked_for_codes(names: &Arc<StdMutex<Vec<String>>>, count: usize) {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while names.lock().expect("lock").len() < count {
+            assert!(std::time::Instant::now() < deadline, "no code asked for");
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
     }
 
     async fn host_addr_of(rt: &RemoteRuntime) -> iroh::EndpointAddr {
@@ -606,12 +739,110 @@ mod tests {
     }
 
     #[test]
+    fn an_account_pairing_leaves_a_pairing_another_device_took() {
+        run(async {
+            let rt = Arc::new(RemoteRuntime::default());
+            let store = Arc::new(Store::default());
+            let names = Arc::new(StdMutex::new(Vec::new()));
+            let records = Records::default();
+            rt.turn_on(setup_recording(&store, &names, &records).await)
+                .await
+                .expect("on");
+            let scanned = rt.start_pairing(Role::Viewer).await.expect("on");
+            let first = phone(2).await;
+            let other = phone(4).await;
+            rt.allow_account_pairing(Some(Arc::new(Account(vec![other.id()]))))
+                .await;
+            let pairing = first
+                .pair(
+                    host_addr(&scanned).expect("addr"),
+                    &scanned.secret,
+                    "Test phone",
+                )
+                .await
+                .expect("proof accepted");
+            until_asked_for_codes(&names, 1).await;
+
+            // The person is about to type the first device's code.
+            assert!(matches!(
+                other
+                    .pair_by_account(host_addr(&scanned).expect("addr"), "Other phone")
+                    .await,
+                Err(crate::LinkError::Refused(RefuseReason::NotPaired))
+            ));
+            until_recorded(
+                &records,
+                &AuditEvent::DialRefused {
+                    device: other.id(),
+                    why: DialRefusal::PairingBusy,
+                },
+            )
+            .await;
+            assert_eq!(
+                *names.lock().expect("lock"),
+                ["Test phone"],
+                "the person is asked for the first device's code only"
+            );
+            let code = pairing.code().to_string();
+            let outcome = rt.enter_code(&code, "Test Mac", |_, _, _| true).await;
+            assert!(
+                matches!(outcome, Ok(CodeOutcome::Paired { device, .. }) if device == first.id()),
+                "the first device's pairing still stands: {outcome:?}"
+            );
+        });
+    }
+
+    #[test]
+    fn a_device_that_keeps_asking_to_pair_by_account_is_refused_past_the_limit() {
+        run(async {
+            let rt = Arc::new(RemoteRuntime::default());
+            let store = Arc::new(Store::default());
+            let names = Arc::new(StdMutex::new(Vec::new()));
+            let records = Records::default();
+            rt.turn_on(setup_recording(&store, &names, &records).await)
+                .await
+                .expect("on");
+            let addr = host_addr_of(&rt).await;
+            let phone = phone(2).await;
+            rt.allow_account_pairing(Some(Arc::new(Account(vec![phone.id()]))))
+                .await;
+            for _ in 0..crate::host::ACCOUNT_ASKS_PER_MINUTE {
+                phone
+                    .pair_by_account(addr.clone(), "Test phone")
+                    .await
+                    .expect("asked");
+            }
+            assert!(matches!(
+                phone.pair_by_account(addr, "Test phone").await,
+                Err(crate::LinkError::Refused(RefuseReason::NotPaired))
+            ));
+            until_recorded(
+                &records,
+                &AuditEvent::DialRefused {
+                    device: phone.id(),
+                    why: DialRefusal::AskedTooOften,
+                },
+            )
+            .await;
+            until_asked_for_codes(&names, crate::host::ACCOUNT_ASKS_PER_MINUTE as usize).await;
+            assert_eq!(
+                names.lock().expect("lock").len(),
+                crate::host::ACCOUNT_ASKS_PER_MINUTE as usize,
+                "the person isn't asked for one more code"
+            );
+        });
+    }
+
+    #[test]
     fn a_device_the_relay_account_doesnt_list_is_refused_and_nothing_is_asked() {
         run(async {
             let rt = Arc::new(RemoteRuntime::default());
             let store = Arc::new(Store::default());
             let names = Arc::new(StdMutex::new(Vec::new()));
-            rt.turn_on(setup(&store, &names).await).await.expect("on");
+            let records = Records::default();
+            rt.turn_on(setup_recording(&store, &names, &records).await)
+                .await
+                .expect("on");
             let addr = host_addr_of(&rt).await;
             let stranger = phone(3).await;
 
@@ -632,6 +863,143 @@ mod tests {
                 names.lock().expect("lock").is_empty(),
                 "the person isn't asked"
             );
+            until_recorded(
+                &records,
+                &AuditEvent::DialRefused {
+                    device: stranger.id(),
+                    why: DialRefusal::NotOnAccount,
+                },
+            )
+            .await;
+        });
+    }
+
+    #[test]
+    fn a_device_is_gone_only_when_its_last_link_closes() {
+        run(async {
+            let rt = RemoteRuntime::default();
+            let store = Arc::new(Store::default());
+            let names = Arc::new(StdMutex::new(Vec::new()));
+            let records = Records::default();
+            let gone = Arc::new(StdMutex::new(Vec::new()));
+            let told = Arc::clone(&gone);
+            let phone = phone(2).await;
+            store
+                .0
+                .lock()
+                .expect("lock")
+                .insert(phone.id(), ("Test phone".into(), Role::Controller));
+            rt.turn_on(HostSetup {
+                on_device_gone: Arc::new(move |device| told.lock().expect("lock").push(device)),
+                ..setup_recording(&store, &names, &records).await
+            })
+            .await
+            .expect("on");
+            let addr = host_addr_of(&rt).await;
+            let disconnects = || {
+                recorded(&records)
+                    .iter()
+                    .filter(|event| matches!(event, AuditEvent::DeviceDisconnected { .. }))
+                    .count()
+            };
+            let until_disconnects = |count: usize| async move {
+                let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+                while disconnects() < count {
+                    assert!(std::time::Instant::now() < deadline, "no link closed");
+                    tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+                }
+            };
+
+            // It came back on a new link (another network) before the old
+            // one was seen to be dead.
+            let old = phone.connect(addr.clone()).await.expect("links");
+            let new = phone.connect(addr).await.expect("links again");
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+            while recorded(&records)
+                .iter()
+                .filter(|event| matches!(event, AuditEvent::DeviceConnected { .. }))
+                .count()
+                < 2
+            {
+                assert!(std::time::Instant::now() < deadline, "the host took both");
+                tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+            }
+            old.close();
+            until_disconnects(1).await;
+            assert!(
+                gone.lock().expect("lock").is_empty(),
+                "still here on its new link: nothing it holds is given back"
+            );
+            new.close();
+            until_disconnects(2).await;
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+            while gone.lock().expect("lock").is_empty() {
+                assert!(std::time::Instant::now() < deadline, "never told it went");
+                tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+            }
+            assert_eq!(*gone.lock().expect("lock"), [phone.id()]);
+        });
+    }
+
+    #[test]
+    fn a_pairing_connection_that_says_nothing_is_dropped_and_recorded() {
+        run(async {
+            let rt = RemoteRuntime::default();
+            let store = Arc::new(Store::default());
+            let names = Arc::new(StdMutex::new(Vec::new()));
+            let records = Records::default();
+            rt.turn_on(setup_recording(&store, &names, &records).await)
+                .await
+                .expect("on");
+            let invite = rt.start_pairing(Role::Viewer).await.expect("on");
+            let silent = phone(5).await;
+            // It holds one of the few places a pairing has, and says nothing.
+            let held = silent
+                .dial_pair_for_tests(host_addr(&invite).expect("addr"))
+                .await
+                .expect("dials");
+            let closed = tokio::time::timeout(
+                crate::host::PAIR_REQUEST_WITHIN + std::time::Duration::from_secs(5),
+                held.closed(),
+            )
+            .await;
+            assert!(closed.is_ok(), "the host lets go of it");
+            until_recorded(
+                &records,
+                &AuditEvent::DialRefused {
+                    device: silent.id(),
+                    why: DialRefusal::BadPairRequest,
+                },
+            )
+            .await;
+        });
+    }
+
+    #[test]
+    fn a_device_that_isnt_paired_is_refused_and_recorded() {
+        run(async {
+            let rt = RemoteRuntime::default();
+            let store = Arc::new(Store::default());
+            let names = Arc::new(StdMutex::new(Vec::new()));
+            let records = Records::default();
+            rt.turn_on(setup_recording(&store, &names, &records).await)
+                .await
+                .expect("on");
+            let addr = host_addr_of(&rt).await;
+            let stranger = phone(3).await;
+            // The dial may open before the host closes it; either way no
+            // stream is ever served.
+            if let Ok(link) = stranger.connect(addr).await {
+                let _ = link.closed().await;
+            }
+            until_recorded(
+                &records,
+                &AuditEvent::DialRefused {
+                    device: stranger.id(),
+                    why: DialRefusal::NotPaired,
+                },
+            )
+            .await;
         });
     }
 
@@ -653,7 +1021,8 @@ mod tests {
                 .insert(phone.id(), ("Test phone".into(), Role::Controller));
             let names = Arc::new(StdMutex::new(Vec::new()));
             let gone = Arc::new(StdMutex::new(Vec::new()));
-            let mut with_gone = setup(&store, &names).await;
+            let records = Records::default();
+            let mut with_gone = setup_recording(&store, &names, &records).await;
             let noted = Arc::clone(&gone);
             with_gone.on_device_gone = Arc::new(move |id| noted.lock().expect("lock").push(id));
             rt.turn_on(with_gone).await.expect("on");
@@ -680,6 +1049,25 @@ mod tests {
                 tokio::time::sleep(std::time::Duration::from_millis(20)).await;
             }
             assert_eq!(*gone.lock().expect("lock"), vec![phone.id()]);
+            let links: Vec<AuditEvent> = recorded(&records)
+                .into_iter()
+                .filter(|event| {
+                    matches!(
+                        event,
+                        AuditEvent::DeviceConnected { .. } | AuditEvent::DeviceDisconnected { .. }
+                    )
+                })
+                .collect();
+            assert_eq!(
+                links,
+                [
+                    AuditEvent::DeviceConnected {
+                        device: phone.id(),
+                        role: Role::Controller,
+                    },
+                    AuditEvent::DeviceDisconnected { device: phone.id() },
+                ]
+            );
         });
     }
 
@@ -717,7 +1105,10 @@ mod tests {
             let rt = Arc::new(RemoteRuntime::default());
             let store = Arc::new(Store::default());
             let names = Arc::new(StdMutex::new(Vec::new()));
-            rt.turn_on(setup(&store, &names).await).await.expect("on");
+            let records = Records::default();
+            rt.turn_on(setup_recording(&store, &names, &records).await)
+                .await
+                .expect("on");
             let qr = rt
                 .start_pairing(Role::Viewer)
                 .await
@@ -769,6 +1160,21 @@ mod tests {
                 ]
             );
             assert_eq!(rt.pairing_status().await, PairingStatus::Burned);
+            let device = phone.id();
+            assert_eq!(
+                recorded(&records)[3..],
+                [
+                    AuditEvent::PairingWrongCode {
+                        device,
+                        tries_left: 2
+                    },
+                    AuditEvent::PairingWrongCode {
+                        device,
+                        tries_left: 1
+                    },
+                    AuditEvent::PairingBurned { device },
+                ]
+            );
             rt.start_pairing(Role::Viewer).await.expect("again");
             assert!(matches!(
                 rt.pairing_status().await,
@@ -794,6 +1200,30 @@ mod tests {
             );
             rt.stop_pairing().await;
             assert_eq!(rt.pairing_status().await, PairingStatus::Idle);
+        });
+    }
+
+    #[test]
+    fn stopping_a_pairing_is_recorded_only_when_one_was_up() {
+        run(async {
+            let rt = RemoteRuntime::default();
+            let store = Arc::new(Store::default());
+            let names = Arc::new(StdMutex::new(Vec::new()));
+            let records = Records::default();
+            rt.turn_on(setup_recording(&store, &names, &records).await)
+                .await
+                .expect("on");
+            rt.stop_pairing().await;
+            rt.start_pairing(Role::Viewer).await.expect("pairing");
+            rt.stop_pairing().await;
+            rt.stop_pairing().await;
+            assert_eq!(
+                recorded(&records)[1..],
+                [
+                    AuditEvent::PairingStarted { role: Role::Viewer },
+                    AuditEvent::PairingStopped,
+                ]
+            );
         });
     }
 }

@@ -289,6 +289,10 @@ never waits on a network write. A full session queue means [Skip ahead]
   starts. `seq` restarts with each run. A device that sees a gap in `seq` or a
   new `run` sends `Resync` (at most once a second) and gets a fresh
   `Snapshot`; it never guesses.
+- Opening a session with its screen costs the host a snapshot too, so the
+  host paces a device's opens of one session: four in a row are taken up at
+  once, the rest one a second. An open that comes too soon is held, never
+  refused.
 - When a device's session queue fills, the host drops it and sends a fresh
   `Snapshot` with `skipped: true`; the device shows "Skipped ahead". It never
   blocks the session or another device.
@@ -316,6 +320,10 @@ pushed, and shown apart from the live terminal ("Show earlier output").
   device its parts one at a time: a part waits until that device's session
   queue is empty (up to 30 s, then the rest is dropped), so a big history
   never overflows the queue and screen updates go on between parts.
+- The host takes up one device's asks on a stream one a second: an ask that
+  comes sooner is held, never dropped. A device's newer ask takes the place
+  of its older one on the host too, and parts still to be sent for the
+  older one are not sent.
 - The device waits up to 30 s for the whole answer; a newer ask takes the
   place of one still waiting. A phone shows it in its own terminal page,
   every line laid out to scroll through, newest at the bottom; that page
@@ -531,8 +539,12 @@ removal or new dialog between the check and the write still wins.
 | `ReleaseControl`, `ForgetPushToken` | Viewer, Controller | control | paired (`NotPaired`) |
 | anything else | — | — | `UnknownMessage` |
 
-Refusals are answered with `Refused { reason }`, rate-limited, and logged on
-the host without the payload.
+Refusals are answered with `Refused { reason }`, rate-limited, and recorded in
+the host's [Remote audit log] (ADR-0070) without the payload: the reason, the
+stream and the device's short id. A refused `StartSession`, `ListFolders` or
+`AddProject` is recorded the same way, and always answered, since its request
+waits. Past the rate limit the log says once that the device is refused too
+often, and records no more until the window is over.
 
 **Rules the table implies:**
 

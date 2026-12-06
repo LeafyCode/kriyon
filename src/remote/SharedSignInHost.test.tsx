@@ -50,7 +50,9 @@ test("a device's ask shows its name and code; yes signs it in", async () => {
   ).toBeInTheDocument();
   expect(screen.getByText("ABCD1234")).toBeInTheDocument();
   fireEvent.click(screen.getByRole("button", { name: "Sign in" }));
-  await waitFor(() => expect(relayAnswerSignInAsk).toHaveBeenCalledWith(true));
+  await waitFor(() =>
+    expect(relayAnswerSignInAsk).toHaveBeenCalledWith("ABCD1234", true)
+  );
   await waitFor(() => expect(showToast).toHaveBeenCalledWith("Signed in"));
   expect(screen.queryByRole("dialog")).toBeNull();
 });
@@ -60,5 +62,28 @@ test("an ask made before the window opened is shown, and can be turned down", as
   vi.mocked(relayAnswerSignInAsk).mockResolvedValue("Not signed in");
   render(<SharedSignInHost />);
   fireEvent.click(await screen.findByRole("button", { name: "Not now" }));
-  await waitFor(() => expect(relayAnswerSignInAsk).toHaveBeenCalledWith(false));
+  await waitFor(() =>
+    expect(relayAnswerSignInAsk).toHaveBeenCalledWith("ABCD1234", false)
+  );
+});
+
+test("a newer ask can't be approved by a click meant for the one before", async () => {
+  vi.mocked(relayAnswerSignInAsk).mockResolvedValue("Signed in");
+  render(<SharedSignInHost />);
+  await waitFor(() => expect(asked).not.toBeNull());
+  asked?.(ASK);
+  await screen.findByText("ABCD1234");
+  // Another device asks while the person reaches for the button.
+  asked?.({ deviceName: "A tablet", userCode: "WXYZ9876" });
+  await screen.findByText("WXYZ9876");
+  const signIn = screen.getByRole("button", { name: "Sign in" });
+  expect(signIn).toBeDisabled();
+  fireEvent.click(signIn);
+  expect(relayAnswerSignInAsk).not.toHaveBeenCalled();
+  // Once they have had time to read the new code, it answers that one.
+  await waitFor(() => expect(signIn).toBeEnabled());
+  fireEvent.click(signIn);
+  await waitFor(() =>
+    expect(relayAnswerSignInAsk).toHaveBeenCalledWith("WXYZ9876", true)
+  );
 });

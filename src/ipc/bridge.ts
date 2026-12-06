@@ -2072,9 +2072,16 @@ export function relaySignInAskWaiting(): Promise<RelaySignInAsk | null> {
   return invoke("relay_sign_in_ask_waiting");
 }
 
-/** Answer the waiting Shared sign-in; resolves to how it ended, in words. */
-export function relayAnswerSignInAsk(yes: boolean): Promise<string> {
-  return invoke("relay_answer_sign_in_ask", { yes });
+/**
+ * Answer the Shared sign-in that showed `userCode`; resolves to how it ended,
+ * in words. Rejects when a newer ask has taken its place: the yes was for the
+ * code the person saw, never for another.
+ */
+export function relayAnswerSignInAsk(
+  userCode: string,
+  yes: boolean
+): Promise<string> {
+  return invoke("relay_answer_sign_in_ask", { userCode, yes });
 }
 
 /** Subscribe to `relay-sign-in-ask`: a paired device asks to be signed in. */

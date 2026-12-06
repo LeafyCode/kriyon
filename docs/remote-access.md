@@ -154,19 +154,11 @@ The phone can tell you when a session needs you. The alert says only "A session 
 - If it says "Not allowed", allow notifications for Kriyon in the phone's own settings.
 - Alerts arrive even while the app lock is on: they carry nothing of a session.
 
-## The app lock
+## No lock of its own on the phone
 
-A Controller phone can type into your computer's terminal, so Kriyon asks for Face ID, Touch
-ID, the fingerprint or the phone's passcode before it shows any session: "Kriyon is locked"
-until you unlock it.
-
-- It's on by default once any computer made the phone a Controller. You can turn it on for a
-  Viewer-only phone, or off, in **Settings › App lock**: "Ask before showing sessions".
-- **Lock again when away:** Immediately, 1 min, 5 min (the default) or 15 min.
-- While locked, and in the phone's app switcher, Kriyon shows a plain cover, never a session.
-- If the phone has no passcode or biometrics, Kriyon says so ("This phone has no passcode,
-  Face ID or fingerprint set up, so Kriyon can't lock itself.") and lets you **Continue**. Set
-  a passcode on the phone to use the lock.
+Kriyon on the phone has no lock of its own: the phone's own screen lock guards it, as it guards
+every other app. A Controller phone can type into your computer's terminal, so keep a screen
+lock on it. If you want more, lock the app with the phone's own settings.
 
 ## A lost or stolen phone
 
@@ -182,11 +174,28 @@ relay account**, **Remove**). That only stops its relay use: "It stays paired: s
 Tailscale links keep working until you unpair it." To cut it off, remove it under **Paired
 devices**.
 
+## The log of what happened
+
+Your computer keeps a log of what happened to Remote access: when it was turned on or off,
+each pairing from start to end, each time a device connected or left, role changes and
+removals, anything it refused, sessions and projects started from a device, and relay sign-ins
+and sign-outs. Look at it when you want to know whether a device you don't know tried to get
+in, or what a paired device did.
+
+- It is one file, `remote-audit.log`, in Kriyon's data folder, readable by you alone. On a Mac:
+  `~/Library/Application Support/com.leafycode.kriyon/`. On Windows:
+  `%APPDATA%\com.leafycode.kriyon\`. On Linux: `~/.local/share/com.leafycode.kriyon/`.
+- Each line is one record: the time (UTC), what happened, and the device (the first 8
+  characters of its id, and its name). Never a pairing code, a password, what was typed or
+  shown, a folder path or a network address.
+- It stays on your computer. Nothing sends it anywhere.
+- At about 1 MB it starts a new file and keeps the one before as `remote-audit.log.1`.
+
 ## What is kept, and where
 
 - **On your computer and your phone only:** your sessions and code, each device's key, the
   list of paired devices, your relay sign-in if you use our relay, and, on the computer, each
-  phone's sealed push token for alerts.
+  phone's sealed push token for alerts and the log of what happened to Remote access.
 - **Our relay's operator, BisBig (India), only if you subscribe:** your email, your devices'
   keys, the date you've paid until, daily usage, and any ban.
 - **The payment provider:** your card details. We never see them.

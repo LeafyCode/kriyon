@@ -30,6 +30,7 @@ pub mod prompt_cmd;
 pub mod quit;
 pub mod readable_rt;
 pub mod relay_cmd;
+pub mod remote_audit;
 pub mod remote_cmd;
 pub mod remote_device_cmd;
 pub mod remote_endpoint;
@@ -464,6 +465,7 @@ pub fn run() {
             let store = Store::open(&data_dir.join("kriyon.db"))
                 .map_err(|e| -> Box<dyn std::error::Error> { Box::new(e) })?;
             app.manage(StoreState(Mutex::new(store)));
+            app.manage(crate::remote_audit::RemoteAudit::in_dir(&data_dir));
             // Paired devices are served from the first `turn_on` on.
             let serve = kriyon_remote_link::host_runtime::Serve::new(std::sync::Arc::new(
                 crate::remote_host_rt::AppServeHost(app.handle().clone()),

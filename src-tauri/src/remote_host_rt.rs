@@ -188,6 +188,10 @@ impl AppServeHost {
 }
 
 impl ServeHost for AppServeHost {
+    fn audit(&self, event: kriyon_remote::audit::AuditEvent) {
+        crate::remote_audit::record(&self.0, &event);
+    }
+
     fn host_name(&self) -> String {
         kriyon_core::host::computer_name()
     }

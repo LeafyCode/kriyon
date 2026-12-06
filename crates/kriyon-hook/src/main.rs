@@ -174,5 +174,5 @@ fn utc_now_iso() -> String {
     let since = SystemTime::now()
         .duration_since(SystemTime::UNIX_EPOCH)
         .unwrap_or_default();
-    kriyon_hook::time::iso_utc(since.as_secs(), since.subsec_micros())
+    kriyon_core::utc::iso_utc(since.as_secs(), since.subsec_micros())
 }
