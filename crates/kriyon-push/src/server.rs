@@ -263,7 +263,9 @@ async fn wake<D: Deliver>(app: &App<D>, request: Request<Incoming>) -> Response<
     // with the request, never logged.
     let token = alert.token.clone();
     let delivered = app.deliver.deliver(alert).await;
-    if matches!(delivered, Err(DeliverError::Failed(_))) {
+    // Only what may go through next time: an alert the push service
+    // refused stays counted, or a host could have it asked without limit.
+    if delivered.as_ref().is_err_and(DeliverError::on_the_way) {
         app.gate.give_back(&wake, &token);
     }
     drop(token);
@@ -336,8 +338,11 @@ mod tests {
             // The first alert to FLAKY fails on the way; later ones go.
             let flaky = alert.token == FLAKY && !sent.iter().any(|before| before.token == FLAKY);
             sent.push(alert);
+            let refused = sent.last().is_some_and(|alert| alert.token == REFUSED);
             std::future::ready(if gone {
                 Err(DeliverError::Gone)
+            } else if refused {
+                Err(DeliverError::Failed(403))
             } else if flaky {
                 Err(DeliverError::Failed(503))
             } else {
@@ -355,6 +360,8 @@ mod tests {
     const GONE: &str = "dead0000dead0000dead0000dead0000dead0000dead0000dead0000dead0000";
     /// One whose first alert fails on the way to it.
     const FLAKY: &str = "f1a4f1a4f1a4f1a4f1a4f1a4f1a4f1a4f1a4f1a4f1a4f1a4f1a4f1a4f1a4f1a4";
+    /// One the push service refuses every alert to.
+    const REFUSED: &str = "bad0bad0bad0bad0bad0bad0bad0bad0bad0bad0bad0bad0bad0bad0bad0bad0";
 
     struct Running {
         url: String,
@@ -572,6 +579,22 @@ mod tests {
             202,
             "the failed one didn't use up this phone's minute"
         );
+    }
+
+    #[tokio::test]
+    async fn an_alert_the_push_service_refused_still_counts_against_the_limits() {
+        let running = running().await;
+        let sealed = sealed_for(REFUSED, host_id(&HOST_SECRET), NOW + 3600);
+        let first = serde_json::to_string(&wake(&HOST_SECRET, &sealed, NOW, 5)).expect("json");
+        assert_eq!(
+            post(&running, &first).await,
+            (502, serde_json::json!({ "error": "push_failed" }))
+        );
+        // Trying again changes nothing, so it isn't passed on a second time:
+        // a host can't have the sender ask the push service without limit.
+        let again = serde_json::to_string(&wake(&HOST_SECRET, &sealed, NOW, 6)).expect("json");
+        assert_eq!(post(&running, &again).await.0, 429);
+        assert_eq!(running.fake.sent.lock().expect("lock").len(), 1);
     }
 
     #[tokio::test]

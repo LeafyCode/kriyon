@@ -45,6 +45,16 @@ pub enum DeliverError {
     Failed(u16),
 }
 
+impl DeliverError {
+    /// Whether the alert failed on the way (no answer, the push service
+    /// busy or broken), so the same alert may go through if tried again.
+    /// One the service refused will be refused again.
+    #[must_use]
+    pub fn on_the_way(&self) -> bool {
+        matches!(self, Self::Failed(status) if *status == 0 || *status == 429 || *status >= 500)
+    }
+}
+
 /// Sends one alert.
 pub trait Deliver: Send + Sync + 'static {
     /// Send `alert`; it is dropped once this returns.
