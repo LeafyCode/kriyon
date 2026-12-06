@@ -33,7 +33,10 @@ jest.mock("../../modules/kriyon-native/index.ts", () => ({
   },
 }));
 
-jest.mock("./RelaySection.tsx", () => ({ RelaySection: () => null }));
+jest.mock("./RelaySection.tsx", () => ({
+  RelayOffer: () => null,
+  RelaySection: () => null,
+}));
 
 const native = jest.mocked(KriyonNative);
 const MORE = /\+1 more/;
@@ -497,6 +500,21 @@ test("a pairing asked through the relay account says nothing of a QR code", asyn
     screen.getByLabelText("Step 2 of 2: Confirm on the computer")
   ).toBeOnTheScreen();
   expect(screen.getByText("1 · Ask the computer")).toBeOnTheScreen();
+});
+
+test("a pairing asked through the relay account still says so once paired", async () => {
+  usePhone.setState({
+    pairing: {
+      byAccount: true,
+      hostId: MAC,
+      name: "Studio Mac",
+      phase: "paired",
+    },
+  });
+  await render(<PairScreen />);
+  expect(screen.getByText("Paired with Studio Mac.")).toBeOnTheScreen();
+  expect(screen.getByText("1 · Ask the computer")).toBeOnTheScreen();
+  expect(screen.queryByText("1 · Scan the code")).toBeNull();
 });
 
 test("pulling Home down dials every computer again at once", async () => {

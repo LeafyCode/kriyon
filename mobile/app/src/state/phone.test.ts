@@ -170,6 +170,19 @@ test("pairing shows the code, then the computer it paired with", async () => {
   expect(usePhone.getState().hosts).toHaveLength(1);
 });
 
+test("a pairing asked through the relay account is still one once paired", async () => {
+  native.pairByAccount.mockResolvedValue('{"code":"123456"}');
+  native.finishPairing.mockResolvedValue(paired(MAC, "Mac"));
+  native.hosts.mockResolvedValue([paired(MAC, "Mac")]);
+  await usePhone.getState().pairByAccount(MAC);
+  expect(usePhone.getState().pairing).toEqual({
+    byAccount: true,
+    hostId: MAC,
+    name: "Mac",
+    phase: "paired",
+  });
+});
+
 test("an empty paste is refused before Rust", async () => {
   await usePhone.getState().pair("   ");
   expect(native.pair).not.toHaveBeenCalled();

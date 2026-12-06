@@ -42,7 +42,13 @@ export type Pairing =
       /** The role the computer offers this phone, if it said. */
       role?: "viewer" | "controller" | null;
     }
-  | { hostId: string; name: string; phase: "paired" }
+  | {
+      /** Asked through the relay account: the steps go on saying so. */
+      byAccount?: boolean;
+      hostId: string;
+      name: string;
+      phase: "paired";
+    }
   | { phase: "failed"; reason: string };
 
 /**
@@ -456,7 +462,12 @@ async function runPairing(
       newest()
         ? {
             hosts,
-            pairing: { hostId: host.hostId, name: host.name, phase: "paired" },
+            pairing: {
+              ...(byAccount ? { byAccount: true } : {}),
+              hostId: host.hostId,
+              name: host.name,
+              phase: "paired",
+            },
           }
         : { hosts }
     );

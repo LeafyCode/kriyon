@@ -342,7 +342,10 @@ export function PairScreen() {
         />
       </View>
       <Steps
-        byAccount={pairing.phase === "code" && pairing.byAccount === true}
+        byAccount={
+          (pairing.phase === "code" || pairing.phase === "paired") &&
+          pairing.byAccount === true
+        }
         second={second}
       />
       <ScrollView
