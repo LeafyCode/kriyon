@@ -377,7 +377,9 @@ export function PairScreen() {
             {`Paired with ${pairing.name}.`}
           </Text>
         ) : null}
-        {pairing.phase === "paired" ? <RelayOffer /> : null}
+        {pairing.phase === "paired" ? (
+          <RelayOffer hostId={pairing.hostId} />
+        ) : null}
       </ScrollView>
       <View
         style={{ paddingBottom: 24, paddingHorizontal: 24, paddingTop: 12 }}

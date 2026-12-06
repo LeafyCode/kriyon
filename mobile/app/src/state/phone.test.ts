@@ -162,7 +162,11 @@ test("pairing shows the code, then the computer it paired with", async () => {
     phase: "code",
   });
   await done;
-  expect(usePhone.getState().pairing).toEqual({ name: "Mac", phase: "paired" });
+  expect(usePhone.getState().pairing).toEqual({
+    hostId: MAC,
+    name: "Mac",
+    phase: "paired",
+  });
   expect(usePhone.getState().hosts).toHaveLength(1);
 });
 

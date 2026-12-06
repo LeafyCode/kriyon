@@ -296,16 +296,66 @@ test("turning the relay on reads the account again; a reload keeps the old until
 test("right after pairing, a signed-out phone is offered the computer's relay", async () => {
   connectedTo("controller");
   native.relay.mockResolvedValue(view());
-  await render(<RelayOffer />);
+  await render(<RelayOffer hostId={MAC} />);
   expect(
     await screen.findByRole("button", { name: "Sign in with Studio" })
+  ).toBeOnTheScreen();
+});
+
+test("the offer after pairing names the computer just paired, not another one connected", async () => {
+  connectedTo("controller");
+  const pc = "cd".repeat(32);
+  const studio = usePhone.getState();
+  usePhone.setState({
+    hosts: [
+      ...studio.hosts,
+      { addrs: [], hostId: pc, name: "Desk", pairedAtMs: 1, relayUrl: null },
+    ],
+    states: {
+      ...studio.states,
+      [pc]: { ...studio.states[MAC], hostId: pc, hostName: "Desk" },
+    },
+  });
+  native.relay.mockResolvedValue(view());
+  native.relaySignInThrough.mockResolvedValue("signedIn");
+  await render(<RelayOffer hostId={pc} />);
+  await fireEvent.press(
+    await screen.findByRole("button", { name: "Sign in with Desk" })
+  );
+  expect(native.relaySignInThrough).toHaveBeenCalledWith(pc);
+});
+
+test("with two computers connected, the one on a relay is asked to sign the phone in", async () => {
+  connectedTo("controller");
+  const pc = "cd".repeat(32);
+  const studio = usePhone.getState();
+  usePhone.setState({
+    hosts: [
+      ...studio.hosts,
+      {
+        addrs: [],
+        hostId: pc,
+        name: "Desk",
+        pairedAtMs: 1,
+        relayUrl: "https://relay.example.test/",
+      },
+    ],
+    states: {
+      ...studio.states,
+      [pc]: { ...studio.states[MAC], hostId: pc, hostName: "Desk" },
+    },
+  });
+  native.relay.mockResolvedValue(view());
+  await render(<RelaySection />);
+  expect(
+    await screen.findByRole("button", { name: "Sign in with Desk" })
   ).toBeOnTheScreen();
 });
 
 test("a phone already signed in, or a build with no relay, is offered nothing", async () => {
   connectedTo("controller");
   native.relay.mockResolvedValue(view({ on: true, signedIn: true }));
-  await render(<RelayOffer />);
+  await render(<RelayOffer hostId={MAC} />);
   await waitFor(() => expect(native.relay).toHaveBeenCalled());
   expect(
     screen.queryByRole("button", { name: "Sign in with Studio" })

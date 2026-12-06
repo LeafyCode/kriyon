@@ -174,18 +174,27 @@ export function RelaySection() {
 }
 
 /** A paired computer this phone controls, connected now: it can sign the
- * phone in (ADR-0067). */
-function useSigningComputer(): { hostId: string; name: string } | null {
+ * phone in (ADR-0067). `prefer` is the one to ask if it can: the phone ends
+ * up on the account of the computer it asks, and our relay joins only
+ * devices of one account. Next comes one that is on a relay: one that
+ * isn't has no account to sign the phone in with. */
+function useSigningComputer(
+  prefer?: string
+): { hostId: string; name: string } | null {
   // Plain values out of the store: an object made here would be new on
   // every read and render forever.
-  const hostId = usePhone(
-    (state) =>
-      state.hosts.find(
-        (one) =>
-          state.states[one.hostId]?.link === "connected" &&
-          state.states[one.hostId]?.role === "controller"
-      )?.hostId ?? null
-  );
+  const hostId = usePhone((state) => {
+    const able = state.hosts.filter(
+      (one) =>
+        state.states[one.hostId]?.link === "connected" &&
+        state.states[one.hostId]?.role === "controller"
+    );
+    const chosen =
+      able.find((one) => one.hostId === prefer) ??
+      able.find((one) => one.relayUrl) ??
+      able[0];
+    return chosen?.hostId ?? null;
+  });
   const name = usePhone(
     (state) => state.hosts.find((one) => one.hostId === hostId)?.name ?? null
   );
@@ -194,8 +203,8 @@ function useSigningComputer(): { hostId: string; name: string } | null {
 
 /** Signed out: sign in through a connected computer (one tap there), or in
  * the browser. */
-function SignInChoices() {
-  const computer = useSigningComputer();
+function SignInChoices({ prefer }: { prefer?: string }) {
+  const computer = useSigningComputer(prefer);
   const through = useRelay((state) => state.through);
   const { signIn, signInThrough } = useRelay.getState();
   const browser = (
@@ -228,8 +237,8 @@ function SignInChoices() {
 }
 
 /** After pairing: a signed-out phone is offered our relay through the
- * computer it just paired with. Nothing otherwise. */
-export function RelayOffer() {
+ * computer it just paired with (`hostId`). Nothing otherwise. */
+export function RelayOffer({ hostId }: { hostId: string }) {
   const { text } = useLook();
   const view = useRelay((state) => state.view);
   const error = useRelay((state) => state.error);
@@ -248,7 +257,7 @@ export function RelayOffer() {
         Reach it from anywhere: sign this phone in to our relay with the same
         account.
       </Text>
-      <SignInChoices />
+      <SignInChoices prefer={hostId} />
       {error ? <Text style={text.caption}>{error}</Text> : null}
     </View>
   );

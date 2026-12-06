@@ -42,7 +42,7 @@ export type Pairing =
       /** The role the computer offers this phone, if it said. */
       role?: "viewer" | "controller" | null;
     }
-  | { name: string; phase: "paired" }
+  | { hostId: string; name: string; phase: "paired" }
   | { phase: "failed"; reason: string };
 
 /**
@@ -454,7 +454,10 @@ async function runPairing(
     // The computer is paired either way; only the newest attempt says so.
     usePhone.setState(
       newest()
-        ? { hosts, pairing: { name: host.name, phase: "paired" } }
+        ? {
+            hosts,
+            pairing: { hostId: host.hostId, name: host.name, phase: "paired" },
+          }
         : { hosts }
     );
   } catch (error) {
