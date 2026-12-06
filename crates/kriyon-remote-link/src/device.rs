@@ -70,6 +70,9 @@ impl Device {
         secret: &PairingSecret,
         name: &str,
     ) -> Result<DevicePairing, LinkError> {
+        // A pairing code made before the host was on our relay names none:
+        // reached through this device's own, as a paired host is.
+        let host = with_relay(host, self.own_relay());
         let host_id = *host.id.as_bytes();
         let device_id = self.id();
         let request = PairFromDevice::PairRequest {

@@ -120,7 +120,19 @@ async fn relay(check: Arc<PassCheck>, https: SocketAddr) -> (Server, RelayUrl) {
 /// An endpoint that reaches others only through the relay at `url`, with
 /// `pass`: no IP transport at all, so no direct path either.
 async fn relay_only(key: [u8; 32], url: &RelayUrl, pass: &str, alpns: Vec<Vec<u8>>) -> Endpoint {
-    Endpoint::builder(presets::Minimal)
+    on_relay(key, url, pass, alpns, false).await
+}
+
+/// An endpoint on the relay at `url`, with `pass`; with `direct`, on
+/// loopback too, as two devices on one network are.
+async fn on_relay(
+    key: [u8; 32],
+    url: &RelayUrl,
+    pass: &str,
+    alpns: Vec<Vec<u8>>,
+    direct: bool,
+) -> Endpoint {
+    let builder = Endpoint::builder(presets::Minimal)
         .secret_key(SecretKey::from_bytes(&key))
         .alpns(alpns)
         .relay_mode(RelayMode::Custom(
@@ -130,10 +142,15 @@ async fn relay_only(key: [u8; 32], url: &RelayUrl, pass: &str, alpns: Vec<Vec<u8
         ))
         // The local relay's certificate is self-signed.
         .ca_tls_config(iroh::tls::CaTlsConfig::insecure_skip_verify())
-        .clear_ip_transports()
-        .bind()
-        .await
-        .expect("binds")
+        .clear_ip_transports();
+    let builder = if direct {
+        builder
+            .bind_addr(SocketAddr::from((Ipv4Addr::LOCALHOST, 0)))
+            .expect("a loopback address")
+    } else {
+        builder
+    };
+    builder.bind().await.expect("binds")
 }
 
 /// Where the host is: its relay, nothing else.
@@ -169,9 +186,15 @@ async fn relay_action(endpoint: &Endpoint) -> RelayAction {
 /// The world's host on the relay at `url`, a phone paired with it through
 /// the relay alone, and the phone's runtime connected to it.
 async fn paired_over(url: &RelayUrl) -> (World, DeviceRuntime, Arc<RecordingEvents>) {
-    let host = relay_only(HOST_KEY, url, HOST_PASS, Vec::new()).await;
+    paired_on(url, false).await
+}
+
+/// [`paired_over`]; with `direct`, both on one network too, so a direct path
+/// can form once the relay has joined them.
+async fn paired_on(url: &RelayUrl, direct: bool) -> (World, DeviceRuntime, Arc<RecordingEvents>) {
+    let host = on_relay(HOST_KEY, url, HOST_PASS, Vec::new(), direct).await;
     let world = world_on_endpoint(host);
-    let phone = relay_only(PHONE_KEY, url, PHONE_PASS, Vec::new()).await;
+    let phone = on_relay(PHONE_KEY, url, PHONE_PASS, Vec::new(), direct).await;
     let device = kriyon_remote_link::device::Device::from_endpoint(phone.clone());
     // Pairing, through the relay.
     let secret = [7; 32];
@@ -292,6 +315,59 @@ fn a_phone_pairs_and_works_a_session_through_the_relay_alone() {
             )
         })
         .await;
+    });
+}
+
+/// A phone that reached its computer through the relay goes direct on its
+/// own once they share a network: the link it has moves to the direct path.
+#[test]
+fn a_link_through_the_relay_goes_direct_on_one_network() {
+    run(async {
+        let check = PassCheck::with(&[(PHONE_PASS, PHONE_KEY), (HOST_PASS, HOST_KEY)]);
+        let (_relay, url) = relay(check, (Ipv4Addr::LOCALHOST, 0).into()).await;
+        let (_world, _rt, seen) = paired_on(&url, true).await;
+        wait_until("the direct path", || {
+            seen.facts()
+                .is_some_and(|facts| facts.path == Some(LinkPath::Direct))
+        })
+        .await;
+    });
+}
+
+/// A pairing code made before the host was on the relay names no relay: a
+/// phone that can reach the host only through the relay pairs through its
+/// own, as it dials a paired host (ADR-0065: one account, one relay).
+#[test]
+fn a_pairing_code_that_names_no_relay_pairs_through_the_phones_own() {
+    run(async {
+        let check = PassCheck::with(&[(PHONE_PASS, PHONE_KEY), (HOST_PASS, HOST_KEY)]);
+        let (_relay, url) = relay(check, (Ipv4Addr::LOCALHOST, 0).into()).await;
+        let host = relay_only(HOST_KEY, &url, HOST_PASS, Vec::new()).await;
+        let world = world_on_endpoint(host);
+        let phone = relay_only(PHONE_KEY, &url, PHONE_PASS, Vec::new()).await;
+        phone.online().await;
+        let device = kriyon_remote_link::device::Device::from_endpoint(phone);
+        let secret = [7; 32];
+        world.host.start_pairing(secret, Role::Controller);
+        let no_relay = EndpointAddr::from_parts(
+            iroh::PublicKey::from_bytes(&world.host.id()).expect("a key"),
+            [],
+        );
+        let (pairing, asked) = tokio::join!(
+            tokio::time::timeout(
+                Duration::from_secs(20),
+                device.pair(no_relay, &secret, "Test phone")
+            ),
+            tokio::time::timeout(Duration::from_secs(20), async {
+                let link = world.pairing.lock().await.recv().await?;
+                link.request().await.ok()
+            })
+        );
+        assert!(matches!(pairing, Ok(Ok(_))), "pairs through its own relay");
+        assert!(
+            matches!(asked, Ok(Some(_))),
+            "the host hears the right proof"
+        );
     });
 }
 
