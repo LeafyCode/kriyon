@@ -55,9 +55,9 @@ export function LockScreen() {
     return (
       <Cover>
         <Text style={[text.body, { textAlign: "center" }]}>
-          This phone has no passcode, Face ID or fingerprint set up, so Kriyon
-          can't lock itself. Set one up in the phone's settings: then a lost
-          phone can't reach your computers' sessions.
+          This phone has no passcode, face or fingerprint unlock set up, so
+          Kriyon can't lock itself. Set one up in the phone's settings: then a
+          lost phone can't reach your computers' sessions.
         </Text>
         <Button
           kind="primary"

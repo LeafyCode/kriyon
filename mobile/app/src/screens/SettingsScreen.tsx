@@ -63,7 +63,7 @@ function AppLockSection() {
             <Text style={text.caption}>
               {controller
                 ? "This phone is a Controller: it can type into a computer's terminal. With the lock off, anyone holding it can too."
-                : "Face ID, the fingerprint or the phone's passcode, on opening and after the time below."}
+                : "Your face, fingerprint or the phone's passcode, on opening and after the time below."}
             </Text>
           </View>
           <Switch

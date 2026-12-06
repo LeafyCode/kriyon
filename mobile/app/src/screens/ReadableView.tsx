@@ -349,10 +349,15 @@ function AnswerSheet({
 function composeLine(
   asking: boolean,
   controller: boolean,
-  mayType: boolean
+  mayType: boolean,
+  connected: boolean
 ): string | null {
   if (!controller) {
     return "This phone may only watch.";
+  }
+  // Away first: what the computer last said of a question no longer holds.
+  if (!connected) {
+    return "Not connected to that computer: messages can't go now.";
   }
   if (asking) {
     return "Typing is off while Claude asks.";
@@ -383,7 +388,8 @@ function Compose({
     : composeLine(
         asking,
         summary?.role === "controller",
-        Boolean(session?.mayType)
+        Boolean(session?.mayType),
+        summary?.link === "connected"
       );
   const send = () => {
     if (!(mayType && message.trim())) {

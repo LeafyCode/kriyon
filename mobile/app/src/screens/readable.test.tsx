@@ -569,6 +569,21 @@ test("the bar's words follow the computer: none when it says this phone may comp
   expect(screen.getByLabelText("Message").props.editable).toBe(true);
 });
 
+test("while the computer can't be reached, the bar says so, not that Claude asks", async () => {
+  const away = { ...controlled(false), link: "connecting" as const };
+  const [one] = away.sessions;
+  usePhone.setState({
+    states: {
+      [MAC]: { ...away, sessions: one ? [{ ...one, needsYou: true }] : [] },
+    },
+  });
+  await render(<SessionScreen hostId={MAC} sessionId="s1" />);
+  expect(
+    screen.getByText("Not connected to that computer: messages can't go now.")
+  ).toBeOnTheScreen();
+  expect(screen.queryByText(TYPING_OFF)).toBeNull();
+});
+
 test("a question with nothing to read (a permission prompt) still gets its card, answered in the terminal", async () => {
   // Seen on the Android emulator: Claude's folder-trust prompt has no
   // readable entry, yet the bar said "Pick an answer above" over nothing.
