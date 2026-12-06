@@ -150,6 +150,26 @@ fn http_client(embedded: bool) -> Result<reqwest::Client, String> {
     builder.build().map_err(|e| e.to_string())
 }
 
+/// Whether calls to `base` stay private: `https`, or plain `http` to this
+/// computer (tests and a local API).
+fn is_private_line(base: &str) -> bool {
+    let Ok(url) = reqwest::Url::parse(base) else {
+        return false;
+    };
+    match url.scheme() {
+        "https" => url.host().is_some(),
+        "http" => url.host_str().is_some_and(|host| {
+            host == "localhost"
+                || host
+                    .trim_start_matches('[')
+                    .trim_end_matches(']')
+                    .parse::<std::net::IpAddr>()
+                    .is_ok_and(|ip| ip.is_loopback())
+        }),
+        _ => false,
+    }
+}
+
 fn unreachable(e: impl std::fmt::Display) -> ApiError {
     ApiError::Unreachable(e.to_string())
 }
@@ -159,8 +179,12 @@ impl RelayApi {
     /// `client_id` ([`DESKTOP_CLIENT_ID`] or [`MOBILE_CLIENT_ID`]).
     ///
     /// # Errors
-    /// When the HTTP client can't be made.
+    /// When `base` is not `https` (plain `http` only to this computer: the
+    /// access token rides on every call), or the HTTP client can't be made.
     pub fn new(base: &str, client_id: &'static str) -> Result<Self, String> {
+        if !is_private_line(base) {
+            return Err(format!("the relay API must use https, not {base:?}"));
+        }
         // On Android the platform verifier fails without a JNI handle
         // ("Expect rustls-platform-verifier to be initialized"), so the
         // built-in roots are used there; elsewhere the system's.
@@ -581,6 +605,27 @@ mod tests {
         let seen = seen.lock().expect("seen").clone();
         assert!(seen[1].body.contains(r#""platform":"macos""#));
         assert_eq!(seen[2].line, "DELETE /api/v1/kriyon-relay/devices/d1");
+    }
+
+    #[test]
+    fn an_api_over_plain_http_is_refused_unless_it_is_on_this_computer() {
+        for base in [
+            "https://api.example.com",
+            "http://127.0.0.1:8080",
+            "http://localhost:3000/",
+            "http://[::1]:9000",
+        ] {
+            assert!(RelayApi::new(base, DESKTOP_CLIENT_ID).is_ok(), "{base}");
+        }
+        for base in [
+            "http://api.example.com",
+            "http://192.168.1.10:8080",
+            "ftp://api.example.com",
+            "api.example.com",
+            "",
+        ] {
+            assert!(RelayApi::new(base, DESKTOP_CLIENT_ID).is_err(), "{base}");
+        }
     }
 
     #[test]

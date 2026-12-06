@@ -603,7 +603,8 @@ mod tests {
         let logged = running.logged.lock().expect("lock").join("\n");
         assert!(logged.contains("wake sent (apns)"), "{logged}");
         assert!(logged.contains("wake refused (replayed)"), "{logged}");
-        for secret in [
+        // Named by place, not printed: a failure must not echo what it found.
+        for (place, secret) in [
             token,
             "127.0.0.1",
             "203.0.113.9",
@@ -614,8 +615,14 @@ mod tests {
             &request.signature,
             &request.sealed[..16],
             &request.host_id[..16],
-        ] {
-            assert!(!logged.contains(secret), "the log holds {secret}: {logged}");
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            assert!(
+                !logged.contains(secret),
+                "the log holds item {place} of the list"
+            );
         }
     }
 }

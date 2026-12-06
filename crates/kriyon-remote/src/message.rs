@@ -800,8 +800,7 @@ mod tests {
         let secret = SessionInfo::from(entry("use sk-ant-abcdefghijklmnop".into()));
         assert!(
             !secret.title.contains("sk-ant-abcdefghijklmnop"),
-            "{}",
-            secret.title
+            "the title kept the key"
         );
         let long = SessionInfo::from(entry("x".repeat(5_000)));
         assert!(
