@@ -85,6 +85,23 @@ test("starting reads this phone's id and its computers", async () => {
   expect(state.push).toBe("on");
 });
 
+test("a computer Rust has said nothing of yet counts as dialed from the start", async () => {
+  // Seen on a real phone: after the app reloaded, Rust (still dialing, so
+  // nothing changed) said nothing, and the card said "Connecting…" forever.
+  const clock = jest.spyOn(Date, "now").mockReturnValue(1000);
+  usePhone.setState({
+    states: { [STUDIO]: host({ hostId: STUDIO, link: "connected" }) },
+  });
+  native.start.mockResolvedValue("ef".repeat(32));
+  native.hosts.mockResolvedValue([
+    paired(MAC, "Mac"),
+    paired(STUDIO, "Studio"),
+  ]);
+  await usePhone.getState().start("Test phone");
+  expect(usePhone.getState().dialingSince).toEqual({ [MAC]: 1000 });
+  clock.mockRestore();
+});
+
 test("the phone's theme starts as the person left it, and a new one is kept", async () => {
   native.start.mockResolvedValue("ef".repeat(32));
   native.hosts.mockResolvedValue([]);

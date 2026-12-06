@@ -174,6 +174,12 @@ interface PhoneStore {
    * come. Both `null` while it is coming. Kept only while shown.
    */
   earlier: EarlierOutput | null;
+  /**
+   * The newest part of a session's earlier output, raw bytes as base64, for
+   * the rows free above its screen; `null` when there is none or it didn't
+   * come (those rows stay empty: nothing to say).
+   */
+  earlierTail: (hostId: string, sessionId: string) => Promise<string | null>;
   /** A session's readable view changed in Rust: kept whole while it is read. */
   entriesChanged: (event: EntriesChangedEvent) => void;
   /** The folder picker, while it shows. */
@@ -436,6 +442,11 @@ export const usePhone = create<PhoneStore>((set, get) => ({
     return setView(hostId, sessionId, null);
   },
   closeEarlier: () => set({ earlier: null }),
+  earlierTail: (hostId, sessionId) =>
+    KriyonNative.earlierOutput(hostId, sessionId, false).then(
+      (json) => (JSON.parse(json) as { bytes: string }).bytes || null,
+      () => null
+    ),
   // The session stays open while its screen goes off (reading again).
   hideScreen: (hostId, sessionId) =>
     changeView(hostId, sessionId, { screen: false }),
@@ -695,12 +706,24 @@ export const usePhone = create<PhoneStore>((set, get) => ({
       set({ appLock, look: KriyonNative.look() || null });
       get().lockEvent({ kind: "start" });
       KriyonNative.setPrivateInSwitcher(lockRule().on).catch(() => undefined);
-      set({
+      const hosts = await KriyonNative.hosts();
+      set((state) => ({
         alertsOn: KriyonNative.alertsOn(),
         deviceId,
-        hosts: await KriyonNative.hosts(),
+        // Rust says a computer's state when it changes: one still being
+        // dialed (the app reloaded) may say nothing, so the wait counts
+        // from now.
+        dialingSince: {
+          ...Object.fromEntries(
+            hosts
+              .filter((one) => !state.states[one.hostId])
+              .map((one) => [one.hostId, Date.now()])
+          ),
+          ...state.dialingSince,
+        },
+        hosts,
         startError: null,
-      });
+      }));
       // Alerts come once Rust is up: it seals the token for each computer.
       set({ push: await registerPush() });
     } catch (error) {
