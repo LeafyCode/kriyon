@@ -4,9 +4,11 @@
  * with 44-point targets, cards and the two-way tab. Colours come only from
  * the theme (`useTheme`).
  */
-import { type ReactNode, useEffect, useState } from "react";
+import { type ReactNode, useEffect, useRef, useState } from "react";
 import {
   AccessibilityInfo,
+  Animated,
+  Easing,
   Pressable,
   type StyleProp,
   Text,
@@ -212,6 +214,71 @@ export function Dot({ color, size = 8 }: { color: string; size?: number }) {
         width: size,
       }}
     />
+  );
+}
+
+/**
+ * Waiting on the computer: three dots that rise in turn over a word saying
+ * what is coming, never a blank screen. A screen reader hears the word as a
+ * progress bar; with less motion asked for, the dots stand still.
+ */
+export function Waiting({ label }: { label: string }) {
+  const { t, text } = useLook();
+  const reduceMotion = useReduceMotion();
+  const beat = useRef(new Animated.Value(0)).current;
+  useEffect(() => {
+    if (reduceMotion) {
+      beat.setValue(0);
+      return;
+    }
+    const loop = Animated.loop(
+      Animated.timing(beat, {
+        duration: 1200,
+        easing: Easing.linear,
+        toValue: 1,
+        useNativeDriver: true,
+      })
+    );
+    loop.start();
+    return () => loop.stop();
+  }, [beat, reduceMotion]);
+  return (
+    <View
+      accessibilityLabel={label}
+      accessibilityLiveRegion="polite"
+      accessibilityRole="progressbar"
+      accessible
+      style={{ alignItems: "center", gap: 14, padding: 24 }}
+    >
+      <View style={{ flexDirection: "row", gap: 8 }}>
+        {[0, 1, 2].map((dot) => {
+          // Each dot rises and brightens a third of a beat after the last.
+          const at = dot / 3;
+          const lift = beat.interpolate({
+            inputRange: [0, at, at + 1 / 6, at + 1 / 3, 1],
+            outputRange: [0, 0, -6, 0, 0],
+          });
+          const glow = beat.interpolate({
+            inputRange: [0, at, at + 1 / 6, at + 1 / 3, 1],
+            outputRange: [0.35, 0.35, 1, 0.35, 0.35],
+          });
+          return (
+            <Animated.View
+              key={dot}
+              style={{
+                backgroundColor: t.accent,
+                borderRadius: 5,
+                height: 10,
+                opacity: reduceMotion ? 0.7 : glow,
+                transform: [{ translateY: reduceMotion ? 0 : lift }],
+                width: 10,
+              }}
+            />
+          );
+        })}
+      </View>
+      <Text style={[text.caption, { textAlign: "center" }]}>{label}…</Text>
+    </View>
   );
 }
 

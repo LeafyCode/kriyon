@@ -535,6 +535,48 @@ test("the newest earlier output shows first, and all of it when asked", async ()
   ).toBe(true);
 });
 
+test("earlier output shows a waiting state until its page has drawn it, the whole of it too", async () => {
+  usePhone.setState({ states: { [MAC]: state({}, "host") } });
+  native.earlierOutput.mockResolvedValue(
+    '{"cols":120,"bytes":"bmV3","older":3800000}'
+  );
+  await render(<TerminalView hostId={MAC} sessionId="s1" />);
+  await fireEvent.press(screen.getByRole("button", { name: "Earlier output" }));
+  // Asked, then drawing: never a blank panel.
+  expect(
+    screen.getByRole("progressbar", { name: "Getting the earlier output" })
+  ).toBeOnTheScreen();
+  await pageReady();
+  expect(
+    screen.getByRole("progressbar", { name: "Getting the earlier output" })
+  ).toBeOnTheScreen();
+  await act(() =>
+    pageProps.onMessage({ nativeEvent: { data: '{"type":"drawn"}' } })
+  );
+  expect(screen.queryByRole("progressbar")).toBeNull();
+  // All of it: the newest part stays up, under a waiting word, until the
+  // whole of it is drawn.
+  let answer: (json: string) => void = () => undefined;
+  native.earlierOutput.mockReturnValue(
+    new Promise((resolve) => {
+      answer = resolve;
+    })
+  );
+  await fireEvent.press(screen.getByRole("button", { name: "Show all" }));
+  expect(
+    screen.getByRole("progressbar", { name: "Getting all the earlier output" })
+  ).toBeOnTheScreen();
+  await act(() => answer('{"cols":120,"bytes":"YWxs","older":0}'));
+  await pageReady();
+  expect(
+    screen.getByRole("progressbar", { name: "Getting all the earlier output" })
+  ).toBeOnTheScreen();
+  await act(() =>
+    pageProps.onMessage({ nativeEvent: { data: '{"type":"drawn"}' } })
+  );
+  expect(screen.queryByRole("progressbar")).toBeNull();
+});
+
 test("the earlier output's page never sets the session's size", async () => {
   usePhone.setState({ states: { [MAC]: state({}, "you") } });
   native.earlierOutput.mockResolvedValue('{"cols":120,"bytes":"b2sNCg=="}');

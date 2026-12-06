@@ -104,6 +104,11 @@ export function SessionScreen({
     (state) => state.readable[readableKey(hostId, sessionId)]?.unavailable
   );
   const readable = view === "readable" && !unavailable;
+  // The terminal, once shown, is kept: its page loads the whole terminal.
+  const [terminalMade, setTerminalMade] = useState(!readable);
+  if (!(readable || terminalMade)) {
+    setTerminalMade(true);
+  }
   const { retryReadable, show } = usePhone.getState();
   // Open while shown, read first, whichever view: switching turns its
   // screen on and off (the terminal's), never closing it. A layout effect,
@@ -172,23 +177,30 @@ export function SessionScreen({
           />
         </View>
       </View>
-      {readable ? (
+      {/* Both views stay made once shown, the hidden one out of sight:
+          made again, each would wait on the computer from the start. */}
+      <View style={{ display: readable ? "flex" : "none", flex: 1 }}>
         <ReadableView
           hostId={hostId}
           note={note}
           onTerminal={() => setView("terminal")}
           sessionId={sessionId}
         />
-      ) : (
-        <>
+      </View>
+      {terminalMade || !readable ? (
+        <View style={{ display: readable ? "none" : "flex", flex: 1 }}>
           {view === "readable" && unavailable ? (
             <Text style={[text.caption, { color: t.ink2, padding: 16 }]}>
               {unavailable}
             </Text>
           ) : null}
-          <TerminalView hostId={hostId} sessionId={sessionId} />
-        </>
-      )}
+          <TerminalView
+            hostId={hostId}
+            sessionId={sessionId}
+            shown={!readable}
+          />
+        </View>
+      ) : null}
     </View>
   );
 }

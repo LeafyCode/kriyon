@@ -76,9 +76,15 @@ const utf8 = new TextEncoder();
 export function TerminalView({
   hostId,
   sessionId,
+  shown = true,
 }: {
   hostId: string;
   sessionId: string;
+  /**
+   * Whether it is the view showing. Hidden, its page stays loaded (made
+   * again, it would load the whole terminal) but its screen is off.
+   */
+  shown?: boolean;
 }) {
   const page = useRef<PageHandle>(null);
   const ready = useRef(false);
@@ -140,19 +146,25 @@ export function TerminalView({
         );
       }
     });
+    return () => frames.remove();
+  }, [hostId, sessionId]);
+
+  useEffect(() => {
+    if (!shown) {
+      return;
+    }
     // The session is open already (its screen's): this turns its screen on
-    // while shown, off when it goes.
+    // while shown, off when hidden or gone.
     const { hideScreen, showScreen } = usePhone.getState();
     showScreen(hostId, sessionId).catch((error: unknown) =>
       setNote(wordsOf(error))
     );
     return () => {
-      frames.remove();
       hideScreen(hostId, sessionId).catch(() => undefined);
       // Its earlier output goes with it: kept only while shown.
       usePhone.getState().closeEarlier();
     };
-  }, [hostId, sessionId]);
+  }, [hostId, sessionId, shown]);
 
   // The page follows the theme, and fit to width.
   useEffect(() => {

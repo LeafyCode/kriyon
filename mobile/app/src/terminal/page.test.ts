@@ -65,3 +65,7 @@ test("fit to width shrinks the font until the computer's columns fit, never belo
   expect(fitFont(390, 300, 0.6)).toBe(6);
   expect(fitFont(390, 80, 0)).toBe(12);
 });
+
+test("the page says when it has drawn earlier output", () => {
+  expect(readPageMessage('{"type":"drawn"}')).toEqual({ type: "drawn" });
+});

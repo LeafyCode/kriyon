@@ -5,10 +5,10 @@
  * page draws it at the session's width and scrolls through every line;
  * nothing typed goes to it, and its page never sets the session's size.
  */
-import { useRef } from "react";
+import { useRef, useState } from "react";
 import { StyleSheet, Text, View } from "react-native";
 import { terminalTheme } from "../../../../src/theme/terminalTheme.ts";
-import { Button, useLook } from "../kit.tsx";
+import { Button, useLook, Waiting } from "../kit.tsx";
 import { olderWords, usePhone } from "../state/phone.ts";
 import { PAGE_SOURCE, Page, type PageHandle } from "../terminal/Page.tsx";
 import { readPageMessage } from "../terminal/protocol.ts";
@@ -27,15 +27,25 @@ export function EarlierOutput({
   const showEarlier = usePhone((state) => state.showEarlier);
   const page = useRef<PageHandle>(null);
   const desktop = useDesktopTheme();
-  if (earlier?.hostId !== hostId || earlier.sessionId !== sessionId) {
+  // What is on its way, until the page says it has drawn it: asked for,
+  // then drawn on a fresh page, never a blank panel meanwhile.
+  const [waiting, setWaiting] = useState<string | null>(null);
+  const shownHere =
+    earlier?.hostId === hostId && earlier.sessionId === sessionId;
+  const asked = shownHere && earlier.bytes === null;
+  if (asked && waiting === null) {
+    setWaiting("Getting the earlier output");
+  }
+  if (!shownHere) {
+    if (waiting !== null) {
+      setWaiting(null);
+    }
     return null;
   }
   const { bytes, cols, error, gettingAll, older } = earlier;
   let words: string | null = null;
   if (error) {
     words = error;
-  } else if (bytes === null) {
-    words = "Getting the earlier output…";
   } else if (bytes === "") {
     words = "Nothing earlier: the computer kept no output before this screen.";
   }
@@ -75,24 +85,31 @@ export function EarlierOutput({
             disabled={gettingAll}
             kind="ghost"
             label={gettingAll ? "Getting all…" : "Show all"}
-            onPress={() => showEarlier(hostId, sessionId, true)}
+            onPress={() => {
+              setWaiting("Getting all the earlier output");
+              showEarlier(hostId, sessionId, true);
+            }}
           />
         </View>
       ) : null}
       {words ? (
         <Text style={[text.caption, { padding: 16 }]}>{words}</Text>
-      ) : (
+      ) : null}
+      {words || bytes === null ? null : (
         <View style={{ flex: 1, paddingHorizontal: 10 }}>
           <Page
             accessibilityLabel="Earlier output"
             // A new answer (all of it, say) is drawn on a fresh page.
             key={`${older}-${bytes?.length ?? 0}`}
             onMessage={(event) => {
-              // Only its readiness counts: its size is never the session's.
-              if (readPageMessage(event.nativeEvent.data)?.type === "ready") {
+              // Ready, and drawn: its size is never the session's.
+              const kind = readPageMessage(event.nativeEvent.data)?.type;
+              if (kind === "ready") {
                 page.current?.injectJavaScript(
                   `window.kriyon.theme(${JSON.stringify(palette)});window.kriyon.fit(true);window.kriyon.history(${cols},"${bytes}");true;`
                 );
+              } else if (kind === "drawn") {
+                setWaiting(null);
               }
             }}
             originWhitelist={["about:blank"]}
@@ -103,6 +120,17 @@ export function EarlierOutput({
           />
         </View>
       )}
+      {waiting && !words ? (
+        // Over the page while it draws: the page shows only once whole.
+        <View
+          style={[
+            StyleSheet.absoluteFill,
+            { backgroundColor: t.bg, justifyContent: "center", top: 52 },
+          ]}
+        >
+          <Waiting label={waiting} />
+        </View>
+      ) : null}
     </View>
   );
 }

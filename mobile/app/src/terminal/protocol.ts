@@ -3,6 +3,8 @@ import type { ScreenNote } from "../../../../src/remote/remoteScreen.ts";
 
 export type PageMessage =
   | { type: "ready" }
+  /** Earlier output given to `history` is drawn and scrolled to its end. */
+  | { type: "drawn" }
   | { note: ScreenNote; type: "note" }
   /** The phone's own terminal size: the cells that fit its view. */
   | { cols: number; rows: number; type: "size" };
@@ -12,6 +14,7 @@ export function readPageMessage(text: string): PageMessage | null {
   try {
     const message = JSON.parse(text) as PageMessage;
     switch (message?.type) {
+      case "drawn":
       case "ready":
         return message;
       case "note":

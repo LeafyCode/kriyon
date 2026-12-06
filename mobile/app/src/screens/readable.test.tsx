@@ -9,11 +9,21 @@ import {
 import { usePhone } from "../state/phone.ts";
 import { SessionScreen } from "./SessionScreen.tsx";
 
-// The terminal's web view is native: a stand-in that says it is there.
+// The terminal's web view is native: a stand-in that says it is there,
+// and counts how often a page was made (each one loads the whole terminal).
+const pagesMade = { count: 0 };
 jest.mock("react-native-webview", () => {
+  const React = jest.requireActual<typeof import("react")>("react");
   const { View } =
     jest.requireActual<typeof import("react-native")>("react-native");
-  return { WebView: () => <View testID="terminal-page" /> };
+  return {
+    WebView: () => {
+      React.useEffect(() => {
+        pagesMade.count += 1;
+      }, []);
+      return <View testID="terminal-page" />;
+    },
+  };
 });
 jest.mock("../terminal/page.generated.ts", () => ({ TERMINAL_PAGE: "" }));
 
@@ -131,6 +141,7 @@ function send(summary: ReadableSummary) {
 beforeEach(() => {
   jest.clearAllMocks();
   frameListeners.length = 0;
+  pagesMade.count = 0;
   usePhone.setState(usePhone.getInitialState());
   usePhone.setState({
     screen: { hostId: MAC, kind: "session", sessionId: "s1" },
@@ -187,6 +198,26 @@ test("switching to the terminal and back keeps the session open, its entries rea
   expect(viewsAsked().every(([open]) => open)).toBe(true);
   // What it read is still there.
   expect(screen.queryByTestId("terminal-page")).toBeNull();
+});
+
+test("switching views back and forth makes the terminal's page once, and keeps the entries", async () => {
+  await render(<SessionScreen hostId={MAC} sessionId="s1" />);
+  await act(() => send(CONVERSATION));
+  const choose = async (tab: string) => {
+    await fireEvent.press(screen.getByRole("tab", { name: tab }));
+    await act(() => Promise.resolve());
+  };
+  await choose("Terminal");
+  await choose("Readable");
+  await choose("Terminal");
+  await choose("Readable");
+  await choose("Terminal");
+  expect(pagesMade.count).toBe(1);
+  // Its screen is on only while shown.
+  expect(viewsAsked().at(-1)).toEqual([true, true, false]);
+  await choose("Readable");
+  expect(viewsAsked().at(-1)).toEqual([true, false, true]);
+  expect(screen.getByText("Fix the login bug")).toBeOnTheScreen();
 });
 
 test("the entries show in order, a Viewer's too", async () => {
