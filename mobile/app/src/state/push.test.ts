@@ -5,7 +5,7 @@ import {
   requestPermissionsAsync,
 } from "expo-notifications";
 import { KriyonNative } from "../../modules/kriyon-native/index.ts";
-import { alertsWord, pushLine, registerPush } from "./push.ts";
+import { alertsCanWork, alertsWord, pushLine, registerPush } from "./push.ts";
 
 jest.mock("expo-notifications", () => ({
   addPushTokenListener: jest.fn(() => ({ remove: jest.fn() })),
@@ -98,12 +98,27 @@ test("an Android build without a Firebase file says so, and asks nothing", async
   expect(token).not.toHaveBeenCalled();
 });
 
-test("the alerts line is in plain words", () => {
+test("the alerts line says what it means and what to do, in plain words", () => {
   expect(pushLine("needs Firebase")).toBe(
-    "Alerts need a Firebase setup on this build."
+    "This build of Kriyon can't get alerts. The App Store and Google Play builds can."
   );
-  expect(pushLine("on")).toBe("Alerts: on");
-  expect(pushLine("not allowed")).toBe("Alerts: not allowed");
+  expect(pushLine("not allowed")).toBe(
+    "The phone doesn't let Kriyon show alerts. Allow them in the phone's settings."
+  );
+  expect(pushLine("unavailable: no aps-environment")).toBe(
+    "Alerts can't reach this phone right now."
+  );
+  expect(pushLine("off")).toBe("Alerts are off on this phone.");
+  expect(pushLine("on")).toBe("");
+});
+
+test("the alerts switch shows only where alerts can work", () => {
+  expect(alertsCanWork("on")).toBe(true);
+  expect(alertsCanWork("off")).toBe(true);
+  expect(alertsCanWork("not allowed")).toBe(true);
+  expect(alertsCanWork(null)).toBe(true);
+  expect(alertsCanWork("needs Firebase")).toBe(false);
+  expect(alertsCanWork("unavailable: no aps-environment")).toBe(false);
 });
 
 test("alerts say where they stand in a word", () => {
@@ -114,8 +129,8 @@ test("alerts say where they stand in a word", () => {
     tone: "amber",
   });
   expect(alertsWord("needs Firebase")).toEqual({
-    label: "Needs setup",
-    tone: "amber",
+    label: "Not in this build",
+    tone: "plain",
   });
   expect(alertsWord("unavailable: no aps-environment")).toEqual({
     label: "Unavailable",

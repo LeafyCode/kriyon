@@ -3,12 +3,19 @@
  * and this phone's key as computers show it. Computers, and forgetting
  * one, are on the Computers tab.
  */
-import { ScrollView, Switch, Text, View } from "react-native";
-import { Pill, Segmented, TabBar, useLargeText, useLook } from "../kit.tsx";
+import { Linking, ScrollView, Switch, Text, View } from "react-native";
+import {
+  Button,
+  Pill,
+  Segmented,
+  TabBar,
+  useLargeText,
+  useLook,
+} from "../kit.tsx";
 import { shortKey } from "../state/home.ts";
 import { LOCK_AFTER, lockIsOn } from "../state/lock.ts";
 import { usePhone } from "../state/phone.ts";
-import { alertsWord, pushLine } from "../state/push.ts";
+import { alertsCanWork, alertsWord, pushLine } from "../state/push.ts";
 import { fonts } from "../theme.ts";
 import { AppearanceSection } from "./AppearanceSection.tsx";
 import { RelaySection } from "./RelaySection.tsx";
@@ -153,10 +160,19 @@ export function SettingsScreen() {
                   {alertsError}
                 </Text>
               ) : null}
-              {push && push !== "on" ? (
+              {push && pushLine(push) ? (
                 <Text style={[text.caption, { color: t.ink2 }]}>
                   {pushLine(push)}
                 </Text>
+              ) : null}
+              {push === "not allowed" ? (
+                <Button
+                  kind="ghost"
+                  label="Open phone settings"
+                  onPress={() => {
+                    Linking.openSettings().catch(() => undefined);
+                  }}
+                />
               ) : null}
             </View>
             <View
@@ -165,16 +181,18 @@ export function SettingsScreen() {
                 gap: 8,
               }}
             >
-              <Switch
-                accessibilityLabel="Alerts"
-                onValueChange={(on) => {
-                  setAlerts(on).catch(() => undefined);
-                }}
-                // A thumb that shows on its track in both modes.
-                thumbColor={alertsOn ? t.onAccent : t.ink2}
-                trackColor={{ false: t.lineStrong, true: t.accent }}
-                value={alertsOn}
-              />
+              {alertsCanWork(push) ? (
+                <Switch
+                  accessibilityLabel="Alerts"
+                  onValueChange={(on) => {
+                    setAlerts(on).catch(() => undefined);
+                  }}
+                  // A thumb that shows on its track in both modes.
+                  thumbColor={alertsOn ? t.onAccent : t.ink2}
+                  trackColor={{ false: t.lineStrong, true: t.accent }}
+                  value={alertsOn}
+                />
+              ) : null}
               <Pill
                 align={large ? "flex-start" : "center"}
                 label={alerts.label}

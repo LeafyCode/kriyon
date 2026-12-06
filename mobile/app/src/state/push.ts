@@ -62,17 +62,37 @@ export function alertsWord(status: PushStatus | null): {
     case "not allowed":
       return { label: "Not allowed", tone: "amber" };
     case "needs Firebase":
-      return { label: "Needs setup", tone: "amber" };
+      return { label: "Not in this build", tone: "plain" };
     default:
       return { label: "Unavailable", tone: "amber" };
   }
 }
 
-/** The alerts line on Home. */
+/**
+ * What alerts' state means and what to do about it, in a line under the
+ * switch; empty while they are on.
+ */
 export function pushLine(status: PushStatus): string {
-  return status === "needs Firebase"
-    ? "Alerts need a Firebase setup on this build."
-    : `Alerts: ${status}`;
+  switch (status) {
+    case "on":
+      return "";
+    case "off":
+      return "Alerts are off on this phone.";
+    case "needs Firebase":
+      return "This build of Kriyon can't get alerts. The App Store and Google Play builds can.";
+    case "not allowed":
+      return "The phone doesn't let Kriyon show alerts. Allow them in the phone's settings.";
+    default:
+      return "Alerts can't reach this phone right now.";
+  }
+}
+
+/**
+ * Whether alerts can work on this phone and build at all: if not, there is
+ * no switch to turn them on. Still checking counts as able.
+ */
+export function alertsCanWork(status: PushStatus | null): boolean {
+  return !(status === "needs Firebase" || status?.startsWith("unavailable"));
 }
 
 export async function registerPush(): Promise<PushStatus> {

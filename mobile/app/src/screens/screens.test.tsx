@@ -1,5 +1,6 @@
 import { beforeEach, expect, jest, test } from "@jest/globals";
 import { act, fireEvent, render, screen } from "@testing-library/react-native";
+import { Linking } from "react-native";
 import fixture from "../../../../src/remote/fixtures/summaries.json" with {
   type: "json",
 };
@@ -362,16 +363,30 @@ test("settings say where alerts stand, in a word and in full", async () => {
   await render(<SettingsScreen />);
   expect(screen.getByText("Unavailable")).toBeOnTheScreen();
   expect(
-    screen.getByText("Alerts: unavailable: no aps-environment")
+    screen.getByText("Alerts can't reach this phone right now.")
   ).toBeOnTheScreen();
 });
 
-test("an Android build without Firebase says so in plain words", async () => {
+test("a build without alerts says so plainly, with no switch that can't work", async () => {
   usePhone.setState({ push: "needs Firebase" });
   await render(<SettingsScreen />);
   expect(
-    screen.getByText("Alerts need a Firebase setup on this build.")
+    screen.getByText(
+      "This build of Kriyon can't get alerts. The App Store and Google Play builds can."
+    )
   ).toBeOnTheScreen();
+  expect(screen.getByText("Not in this build")).toBeOnTheScreen();
+  expect(screen.queryByRole("switch", { name: "Alerts" })).toBeNull();
+});
+
+test("alerts the phone doesn't allow lead to the phone's settings", async () => {
+  usePhone.setState({ push: "not allowed" });
+  await render(<SettingsScreen />);
+  const open = jest.spyOn(Linking, "openSettings").mockResolvedValue(undefined);
+  await fireEvent.press(
+    screen.getByRole("button", { name: "Open phone settings" })
+  );
+  expect(open).toHaveBeenCalled();
 });
 
 test("the phone's theme is picked in settings, Match phone at first", async () => {
