@@ -142,6 +142,8 @@ async fn on_relay(
         ))
         // The local relay's certificate is self-signed.
         .ca_tls_config(iroh::tls::CaTlsConfig::insecure_skip_verify())
+        // The app's own QUIC settings, so the relay tests time what it sends.
+        .transport_config(kriyon_remote_link::endpoint::transport_config())
         .clear_ip_transports();
     let builder = if direct {
         builder
@@ -445,5 +447,115 @@ fn a_relay_restarted_mid_session_is_reconnected_through() {
             )
         })
         .await;
+    });
+}
+
+/// A line to `to` that holds every byte `delay` each way, as a far relay's
+/// is: its url, on loopback. Order is kept; nothing is lost.
+async fn slow_line(to: SocketAddr, delay: Duration) -> RelayUrl {
+    use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+    async fn one_way(
+        mut from: tokio::net::tcp::OwnedReadHalf,
+        mut into: tokio::net::tcp::OwnedWriteHalf,
+        delay: Duration,
+    ) {
+        let (held, mut due) = tokio::sync::mpsc::unbounded_channel();
+        tokio::spawn(async move {
+            while let Some((at, bytes)) = due.recv().await {
+                tokio::time::sleep_until(at).await;
+                let bytes: Vec<u8> = bytes;
+                if into.write_all(&bytes).await.is_err() {
+                    return;
+                }
+            }
+        });
+        let mut buf = vec![0; 64 * 1024];
+        while let Ok(n @ 1..) = from.read(&mut buf).await {
+            let at = tokio::time::Instant::now() + delay;
+            if held.send((at, buf[..n].to_vec())).is_err() {
+                return;
+            }
+        }
+    }
+    let listener = tokio::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
+        .await
+        .expect("binds");
+    let at = listener.local_addr().expect("an address");
+    tokio::spawn(async move {
+        while let Ok((near, _)) = listener.accept().await {
+            let Ok(far) = tokio::net::TcpStream::connect(to).await else {
+                continue;
+            };
+            let _ = near.set_nodelay(true);
+            let _ = far.set_nodelay(true);
+            let (near_read, near_write) = near.into_split();
+            let (far_read, far_write) = far.into_split();
+            tokio::spawn(one_way(near_read, far_write, delay));
+            tokio::spawn(one_way(far_read, near_write, delay));
+        }
+    });
+    format!("https://{at}").parse().expect("a url")
+}
+
+/// The first readable page through a far relay comes in about one round
+/// trip, as an older page does: a new link starts sending fast enough for a
+/// whole page (spec §12: under 300 ms through the relay). Real-sized entries,
+/// as a long session's are; tiny ones would fit QUIC's usual start anyway.
+#[test]
+fn the_first_readable_page_through_a_far_relay_takes_one_round_trip() {
+    run(async {
+        let check = PassCheck::with(&[(PHONE_PASS, PHONE_KEY), (HOST_PASS, HOST_KEY)]);
+        let (relay_server, _url) = relay(check, (Ipv4Addr::LOCALHOST, 0).into()).await;
+        // Phone and host each 50 ms from the relay and back: 100 ms apart.
+        let round_trip = Duration::from_millis(100);
+        let far = slow_line(relay_server.https_addr().expect("https"), round_trip / 4).await;
+        let (world, rt, seen) = paired_over(&far).await;
+        let host = world.host.id();
+        wait_until("the session list", || {
+            seen.last()
+                .is_some_and(|(_, view)| !view.sessions.is_empty())
+        })
+        .await;
+        *world.fake.entries.lock() = Ok((0..400)
+            .map(|n| kriyon_core::readable::Keyed {
+                key: format!("e{n}"),
+                kind: kriyon_remote::message::EntryKind::Note {
+                    text: format!("Earlier answer {n}: the test failed because the fixture was out of date. I updated it, ran the suite again and it passes now."),
+                },
+            })
+            .collect());
+        let read: Arc<Mutex<Vec<(std::time::Instant, usize)>>> = Arc::default();
+        let into = Arc::clone(&read);
+        let at = std::time::Instant::now();
+        rt.set_view(
+            &host,
+            "s",
+            1,
+            SessionView::Open {
+                screen: ScreenView::Off,
+                entries: Some(Arc::new(move |event| {
+                    if let EntriesEvent::Entries(_, older) = event {
+                        into.lock()
+                            .push((std::time::Instant::now(), older.entries.len()));
+                    }
+                })),
+            },
+        )
+        .await
+        .expect("opens for its entries");
+        wait_until("the first page", || !read.lock().is_empty()).await;
+        let first = read.lock()[0].0 - at;
+        // One older page: a request on an open stream, one round trip.
+        let at = std::time::Instant::now();
+        assert!(rt.load_older(&host, "s").await.expect("asks"));
+        wait_until("an older page", || {
+            read.lock().last().is_some_and(|(_, older)| *older > 0)
+        })
+        .await;
+        let older = read.lock().last().expect("a page").0 - at;
+        assert!(
+            first < round_trip * 3 / 2,
+            "the first page took {first:?}, an older one {older:?} (one round trip: {round_trip:?})"
+        );
     });
 }

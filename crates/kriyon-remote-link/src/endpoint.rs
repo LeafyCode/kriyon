@@ -21,6 +21,14 @@ pub const ALPN_PAIR: &[u8] = b"kriyon/pair/1";
 /// up to 15 session streams.
 pub const MAX_STREAMS: u32 = 16;
 
+/// How much a new connection may send before its first acknowledgement:
+/// two full `Entries` messages ([`kriyon_remote::entries::ENTRIES_MESSAGE_MAX`]).
+/// QUIC's usual start (about 14 KB, doubling each round trip) took three
+/// round trips to bring a session's first readable page on a new link; with
+/// this it comes in one, as an older page does (spec §12). Sends are paced
+/// over the round trip, so the start is no burst.
+pub const INITIAL_WINDOW: u64 = 2 * kriyon_remote::entries::ENTRIES_MESSAGE_MAX as u64;
+
 /// How an endpoint is set up.
 #[derive(Clone, Debug)]
 pub struct LinkConfig {
@@ -148,10 +156,7 @@ impl std::error::Error for LinkError {}
 /// [`LinkError::Bind`].
 pub async fn bind(config: &LinkConfig, alpns: Vec<Vec<u8>>) -> Result<Endpoint, LinkError> {
     let bind_err = |e: &dyn std::fmt::Display| LinkError::Bind(e.to_string());
-    let transport = QuicTransportConfig::builder()
-        .max_concurrent_bidi_streams(VarInt::from_u32(MAX_STREAMS))
-        .max_concurrent_uni_streams(VarInt::from_u32(0))
-        .build();
+    let transport = transport_config();
     let relay = relay_mode(config);
     // On every IPv4 interface, IPv6 too on the same port where it can be
     // had (Tailscale's IPv6 addresses, say); a missing IPv6 is no error.
@@ -181,6 +186,20 @@ pub async fn bind(config: &LinkConfig, alpns: Vec<Vec<u8>>) -> Result<Endpoint, 
     };
     let endpoint = builder.bind().await.map_err(|e| bind_err(&e))?;
     Ok(endpoint)
+}
+
+/// The QUIC settings every endpoint uses: its streams, and how fast a new
+/// connection starts sending ([`INITIAL_WINDOW`]).
+#[must_use]
+pub fn transport_config() -> QuicTransportConfig {
+    let cubic = noq_proto::congestion::CubicConfig::default()
+        .initial_window(INITIAL_WINDOW)
+        .clone();
+    QuicTransportConfig::builder()
+        .max_concurrent_bidi_streams(VarInt::from_u32(MAX_STREAMS))
+        .max_concurrent_uni_streams(VarInt::from_u32(0))
+        .congestion_controller_factory(std::sync::Arc::new(cubic))
+        .build()
 }
 
 /// A new [Device key] secret, from the OS's random source.

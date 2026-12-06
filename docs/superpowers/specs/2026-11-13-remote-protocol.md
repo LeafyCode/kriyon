@@ -741,9 +741,30 @@ What the relay runs found. The relay caps what each client sends at
 200 KB/s; with its first burst of 256 KB, all of the earlier output (about
 1.1 MB packed) took 5.3 s, so the relay now allows a 2 MiB burst and the
 phone asks for the newest part first. The relay itself adds no delay that
-shows (about 1% CPU while forwarding); its round trips do: the first
-readable page is about four of them, which is why it misses its target
-through a far relay. A host's one cap is shared by all its devices.
+shows (about 1% CPU while forwarding); its round trips do. A host's one
+cap is shared by all its devices.
+
+**A new link starts fast**, 6 Dec 2026, same setup, 8 rounds. The first
+readable page waited on QUIC's usual start: about 14 KB, doubling each
+round trip, so a page of entries took three round trips on a new link while
+an older page, on a link already warmed up, took one. Every endpoint now
+starts with a window of two full `Entries` messages (128 KB,
+`kriyon_remote_link::endpoint::INITIAL_WINDOW`), sent paced over the round
+trip rather than in one burst.
+
+| Step | Tailscale | Relay only | Target |
+|---|---|---|---|
+| First readable page | 122 / 199 ms (was 267 / 314) | 399 / 592 ms (was 610 / 694) | under 300 ms |
+| One older page | 115 / 154 ms | 276 / 528 ms | under 300 ms |
+
+Over Tailscale the first page now takes one round trip, as an older page
+does. Through the relay it still takes about one and a half. The most
+likely cause, not yet proven: the probe dials the relay afresh each round,
+and that new TCP connection starts slow in the relay's own network stack,
+below QUIC, where the app can't change it. A start window twice as large again (256 KB) gained only 18 ms there,
+so it was not kept. The rest is for the relay's side (its TCP start), and
+on a phone that stays connected to the relay it shows only on the first
+page after it dials.
 Not measured yet: an alert's arrival (Apple's and Google's push services)
 and the phone's own screens drawing; these need a real phone.
 
