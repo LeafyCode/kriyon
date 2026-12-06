@@ -297,7 +297,7 @@ test("pairing takes the pasted code and shows the digits to type there", async (
   ).toBeOnTheScreen();
   expect(screen.getByText("Waiting for the computer…")).toBeOnTheScreen();
   // Not sent yet: nothing said about the role or when the code runs out.
-  expect(screen.queryByText("Role on this computer")).toBeNull();
+  expect(screen.queryByText("This phone will be")).toBeNull();
   expect(native.pair).toHaveBeenCalledWith("kriyon-pair:1:abc");
   await fireEvent.press(screen.getByRole("button", { name: "Cancel" }));
   expect(native.cancelPairing).toHaveBeenCalled();
@@ -316,6 +316,30 @@ test("the code step says the role and the time left once the computer sends them
   await render(<PairScreen />);
   expect(screen.getByText("Controller")).toBeOnTheScreen();
   expect(screen.getByText("Code expires in")).toBeOnTheScreen();
+});
+
+const THIS_COMPUTER = /this computer/;
+
+test("the code step says plainly what this phone may do on that computer", async () => {
+  const at = (role: "controller" | "viewer") =>
+    usePhone.setState({
+      pairing: { code: "482913", expiresAtMs: null, phase: "code", role },
+    });
+  at("viewer");
+  await render(<PairScreen />);
+  expect(screen.getByText("This phone will be")).toBeOnTheScreen();
+  expect(screen.queryByText(THIS_COMPUTER)).toBeNull();
+  expect(
+    screen.getByText(
+      "It can watch sessions there, not type. The computer chose this, not the phone."
+    )
+  ).toBeOnTheScreen();
+  at("controller");
+  expect(
+    await screen.findByText(
+      "It can type into sessions there: anything you can do in a terminal. The computer chose this, not the phone."
+    )
+  ).toBeOnTheScreen();
 });
 
 test("a failed pairing says why", async () => {

@@ -252,7 +252,7 @@ function CodeStep({
               }}
             >
               <Text style={[look.bodyMuted, { fontSize: 14 }]}>
-                Role on this computer
+                This phone will be
               </Text>
               <Text style={[look.body, { color: t.ink, fontSize: 14 }]}>
                 {roleWord(pairing.role)}
@@ -280,10 +280,11 @@ function CodeStep({
               </Text>
             </View>
           ) : null}
-          {pairing.role === "controller" ? (
+          {pairing.role ? (
             <Text style={look.caption}>
-              A Controller can do anything you can in a terminal there. The
-              computer chose this role, not the phone.
+              {pairing.role === "controller"
+                ? "It can type into sessions there: anything you can do in a terminal. The computer chose this, not the phone."
+                : "It can watch sessions there, not type. The computer chose this, not the phone."}
             </Text>
           ) : null}
         </View>
