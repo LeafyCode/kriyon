@@ -744,27 +744,33 @@ phone asks for the newest part first. The relay itself adds no delay that
 shows (about 1% CPU while forwarding); its round trips do. A host's one
 cap is shared by all its devices.
 
-**A new link starts fast**, 6 Dec 2026, same setup, 8 rounds. The first
+**A new link starts fast**, 6 Dec 2026, same setup, 10 rounds. The first
 readable page waited on QUIC's usual start: about 14 KB, doubling each
 round trip, so a page of entries took three round trips on a new link while
 an older page, on a link already warmed up, took one. Every endpoint now
 starts with a window of two full `Entries` messages (128 KB,
 `kriyon_remote_link::endpoint::INITIAL_WINDOW`), sent paced over the round
-trip rather than in one burst.
+trip rather than in one burst. Through the relay, both windows were
+measured back to back, as the network was slower that day than in the
+table above.
 
-| Step | Tailscale | Relay only | Target |
-|---|---|---|---|
-| First readable page | 122 / 199 ms (was 267 / 314) | 399 / 592 ms (was 610 / 694) | under 300 ms |
-| One older page | 115 / 154 ms | 276 / 528 ms | under 300 ms |
+| Step | Tailscale | Relay only, old window | Relay only, new window | Target |
+|---|---|---|---|---|
+| First readable page | 118 / 136 ms | 631 / 1401 ms | 399 / 539 ms | under 300 ms |
+| One older page | 104 / 182 ms | 301 / 557 ms | 255 / 410 ms | under 300 ms |
+| First screen | 84 / 112 ms | 267 / 354 ms | 268 / 391 ms | under 300 ms |
+| Earlier output, newest part | 182 / 250 ms | 1.31 / 1.91 s | 0.51 / 0.63 s | under 2 s |
+| Earlier output, all (4 MB) | 1.36 / 2.62 s | 4.18 / 12.87 s | 3.55 / 6.36 s | under 2 s on Wi-Fi |
 
 Over Tailscale the first page now takes one round trip, as an older page
-does. Through the relay it still takes about one and a half. The most
-likely cause, not yet proven: the probe dials the relay afresh each round,
-and that new TCP connection starts slow in the relay's own network stack,
-below QUIC, where the app can't change it. A start window twice as large again (256 KB) gained only 18 ms there,
-so it was not kept. The rest is for the relay's side (its TCP start), and
-on a phone that stays connected to the relay it shows only on the first
-page after it dials.
+does. Through the relay it takes about one and a half. The likely cause,
+not proven: each round the probe dials the relay afresh, and the relay's
+new TCP connection to it starts slow in the relay's own network stack,
+below QUIC, where the app can't change it. A local relay test (which adds
+its delay above TCP) shows one round trip. A start window twice as large
+again (256 KB) gained about 20 ms through the relay, so it was not kept. A
+phone that stays connected to the relay meets this only on the first page
+after it dials.
 Not measured yet: an alert's arrival (Apple's and Google's push services)
 and the phone's own screens drawing; these need a real phone.
 
