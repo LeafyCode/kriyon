@@ -221,10 +221,16 @@ impl std::fmt::Display for MobileError {
                 f.write_str(reason)
             }
             Self::Refused { words, .. } => f.write_str(words),
-            Self::NotConnected => f.write_str("not connected to that computer"),
-            Self::NotOpen => f.write_str("that session isn't open"),
-            Self::NoControl => f.write_str("this phone doesn't have control"),
-            Self::NoScreen => f.write_str("the screen hasn't arrived yet"),
+            Self::NotConnected => f.write_str(
+                "This device isn't connected to that computer now. Kriyon keeps trying.",
+            ),
+            Self::NotOpen => f.write_str("That session isn't open here. Open it again."),
+            Self::NoControl => {
+                f.write_str("This phone doesn't have control of that session. Take control first.")
+            }
+            Self::NoScreen => {
+                f.write_str("The screen hasn't come from that computer yet. Try again in a moment.")
+            }
             Self::Unsupported => f.write_str(kriyon_remote::device_view::refusal_words(
                 RefuseReason::UnknownMessage,
             )),
@@ -2377,5 +2383,20 @@ pub(crate) mod tests {
         assert_eq!(kept[0].addrs, vec!["10.0.0.77:50572".to_string()]);
         assert_eq!(kept[0].relay_url.as_deref(), Some("https://relay.example/"));
         assert_eq!(kept[0].name, "PC");
+    }
+
+    #[test]
+    fn the_phones_own_errors_are_whole_sentences_saying_what_to_do() {
+        for error in [
+            MobileError::NotConnected,
+            MobileError::NotOpen,
+            MobileError::NoControl,
+            MobileError::NoScreen,
+            MobileError::Unsupported,
+        ] {
+            let words = error.to_string();
+            assert!(words.starts_with(char::is_uppercase), "{words}");
+            assert!(words.ends_with('.'), "{words}");
+        }
     }
 }

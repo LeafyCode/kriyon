@@ -6,7 +6,8 @@ use iroh::endpoint::{presets, BindOpts, QuicTransportConfig, VarInt};
 use iroh::tls::CaTlsConfig;
 use iroh::{Endpoint, RelayConfig, RelayMode, RelayUrl, SecretKey};
 use kriyon_remote::codec::CodecError;
-use kriyon_remote::link_policy::CloseCode;
+use kriyon_remote::device_view::refusal_words;
+use kriyon_remote::link_policy::{close_words, CloseCode};
 use kriyon_remote::message::{EndpointId, RefuseReason};
 use rustls_pki_types::pem::PemObject as _;
 use rustls_pki_types::CertificateDer;
@@ -139,11 +140,17 @@ pub enum LinkError {
 impl std::fmt::Display for LinkError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::Bind(why) => write!(f, "can't set up the endpoint: {why}"),
-            Self::Connect(why) => write!(f, "can't reach the peer: {why}"),
-            Self::Closed(code) => write!(f, "connection closed ({code:?})"),
-            Self::Protocol(err) => write!(f, "protocol error: {err:?}"),
-            Self::Refused(reason) => write!(f, "refused: {reason:?}"),
+            // Words a person reads, on the desktop and the phone alike; the
+            // inner reasons are for logs, through Debug.
+            Self::Bind(_) => f.write_str(
+                "Kriyon couldn't start its network link on this device. Restart Kriyon and try again.",
+            ),
+            Self::Connect(_) => f.write_str(
+                "Can't reach that computer. It may be asleep or offline; check it's on, then try again.",
+            ),
+            Self::Closed(code) => f.write_str(close_words(*code)),
+            Self::Protocol(_) => f.write_str(close_words(Some(CloseCode::ProtocolError))),
+            Self::Refused(reason) => f.write_str(refusal_words(*reason)),
         }
     }
 }
@@ -322,6 +329,39 @@ mod relay_tests {
         let printed = format!("{access:?}");
         assert!(!printed.contains("secret-pass"), "{printed}");
         assert!(printed.contains("relay.example.test"), "{printed}");
+    }
+
+    #[test]
+    fn link_errors_read_as_plain_words_with_no_inner_names() {
+        let errors = [
+            LinkError::Bind("address in use".into()),
+            LinkError::Connect("ConnectionError(TransportError(crypto error 42))".into()),
+            LinkError::Closed(Some(CloseCode::NoPairing)),
+            LinkError::Closed(None),
+            LinkError::Protocol(CodecError::Malformed),
+            LinkError::Refused(RefuseReason::NotPaired),
+        ];
+        for error in errors {
+            let words = error.to_string();
+            for raw in [
+                "Some(",
+                "crypto",
+                "Error",
+                "Malformed",
+                "NotPaired",
+                "in use",
+            ] {
+                assert!(!words.contains(raw), "{words}");
+            }
+        }
+        assert_eq!(
+            LinkError::Closed(Some(CloseCode::NoPairing)).to_string(),
+            "This pairing code has expired or was already used. Make a new one on the computer."
+        );
+        assert_eq!(
+            LinkError::Refused(RefuseReason::NotPaired).to_string(),
+            "This device isn't paired with that computer any more."
+        );
     }
 
     #[test]

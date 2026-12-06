@@ -148,7 +148,7 @@ pub fn restore(app: &tauri::AppHandle) {
     tauri::async_runtime::spawn(async move {
         for row in rows {
             if let Err(e) = connect(&app, &row).await {
-                eprintln!("kriyon: couldn't reconnect to {}: {e}", row.name);
+                eprintln!("kriyon: couldn't reconnect to {}: {e:?}", row.name);
             }
         }
     });
@@ -201,7 +201,7 @@ pub async fn remote_host_pair(app: tauri::AppHandle, invite: String) -> Result<S
                 match kept {
                     Ok(()) => {
                         if let Err(e) = connect(&app, &row).await {
-                            eprintln!("kriyon: paired, but couldn't connect yet: {e}");
+                            eprintln!("kriyon: paired, but couldn't connect yet: {e:?}");
                         }
                         PairingEnded::Paired {
                             host_id: hex(&row.host_id),

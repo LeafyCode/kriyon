@@ -173,10 +173,16 @@ pub enum DeviceError {
 impl std::fmt::Display for DeviceError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::NotConnected => f.write_str("not connected to that computer"),
-            Self::NotOpen => f.write_str("that session isn't open"),
-            Self::NoControl => f.write_str("this device doesn't have control"),
-            Self::NoScreen => f.write_str("the screen hasn't arrived yet"),
+            Self::NotConnected => f.write_str(
+                "This device isn't connected to that computer now. Kriyon keeps trying.",
+            ),
+            Self::NotOpen => f.write_str("That session isn't open here. Open it again."),
+            Self::NoControl => {
+                f.write_str("This device doesn't have control of that session. Take control first.")
+            }
+            Self::NoScreen => {
+                f.write_str("The screen hasn't come from that computer yet. Try again in a moment.")
+            }
             Self::Link(why) => f.write_str(why),
         }
     }
@@ -1443,7 +1449,7 @@ async fn open_try(conn: &HostConn, session: &str) -> bool {
                 return true;
             };
             // Stopped at once (or its link is going): this stream is done.
-            eprintln!("kriyon: remote session {session} stream ended: {why}");
+            eprintln!("kriyon: remote session {session} stream ended: {why:?}");
             let gone = {
                 let mut c = conn.conn.lock().await;
                 let same = c
@@ -1467,7 +1473,7 @@ async fn open_try(conn: &HostConn, session: &str) -> bool {
             // A session gone from the host is refused on its own stream; a
             // failed link is dialed again and opens it then. A link replaced
             // meanwhile is tried at once.
-            eprintln!("kriyon: couldn't open remote session {session}: {why}");
+            eprintln!("kriyon: couldn't open remote session {session}: {why:?}");
             let replaced = conn
                 .conn
                 .lock()

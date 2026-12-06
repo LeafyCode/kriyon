@@ -335,6 +335,31 @@ fn same_code(a: &str, b: &str) -> bool {
             == 0
 }
 
+/// What a closed link means, in words a person reads, with what to do: the
+/// same on the desktop and the phone. `None` is a close without our code.
+#[must_use]
+pub fn close_words(code: Option<CloseCode>) -> &'static str {
+    match code {
+        Some(CloseCode::NotPaired) => {
+            "This device isn't paired with that computer any more. Pair it again."
+        }
+        Some(CloseCode::NoPairing) => {
+            "This pairing code has expired or was already used. Make a new one on the computer."
+        }
+        Some(CloseCode::ProtocolError) => {
+            "That computer and this device didn't understand each other. Update Kriyon on both."
+        }
+        Some(CloseCode::TooSlow) => {
+            "The link was too slow, so the computer let it go. Kriyon will try again."
+        }
+        Some(CloseCode::TooOld) => "Update Kriyon on this device to use that computer.",
+        Some(CloseCode::HostClosing) => {
+            "That computer turned off remote access, or Kriyon closed there."
+        }
+        None => "The link to that computer closed. Kriyon will try again.",
+    }
+}
+
 #[cfg(test)]
 mod tests {
 
@@ -388,6 +413,32 @@ mod tests {
         }
         assert_eq!(CloseCode::from_code(0), None);
         assert_eq!(CloseCode::from_code(99), None);
+    }
+
+    #[test]
+    fn every_close_says_in_plain_words_what_happened_and_what_to_do() {
+        assert_eq!(
+            close_words(Some(CloseCode::NoPairing)),
+            "This pairing code has expired or was already used. Make a new one on the computer."
+        );
+        assert_eq!(
+            close_words(Some(CloseCode::NotPaired)),
+            "This device isn't paired with that computer any more. Pair it again."
+        );
+        for code in [
+            None,
+            Some(CloseCode::NotPaired),
+            Some(CloseCode::NoPairing),
+            Some(CloseCode::ProtocolError),
+            Some(CloseCode::TooSlow),
+            Some(CloseCode::TooOld),
+            Some(CloseCode::HostClosing),
+        ] {
+            let words = close_words(code);
+            assert!(words.ends_with('.'), "{words}");
+            assert!(!words.contains("Some("), "{words}");
+            assert!(!words.contains("Code"), "{words}");
+        }
     }
 
     #[test]

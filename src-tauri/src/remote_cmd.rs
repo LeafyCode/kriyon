@@ -438,7 +438,7 @@ pub fn restore(app: &tauri::AppHandle) {
         let app = app.clone();
         tauri::async_runtime::spawn(async move {
             if let Err(e) = turn_on(&app).await {
-                eprintln!("kriyon: remote access didn't come back up: {e}");
+                eprintln!("kriyon: remote access didn't come back up: {e:?}");
             }
         });
     }
