@@ -353,14 +353,6 @@ public final class KriyonNativeModule: Module {
     }
 
     // The app lock as the person set it: {on, afterS}, `on` null until chosen.
-    Function("appLock") { () -> String in
-      (try? self.started().appLockJson()) ?? #"{"on":null,"afterS":300}"#
-    }
-
-    AsyncFunction("setAppLock") { (on: Bool?, afterS: Int) in
-      try self.started().setAppLock(on: on, afterS: UInt32(afterS))
-    }
-
     Function("look") { () -> String in
       (try? self.started().look()) ?? ""
     }
@@ -368,10 +360,6 @@ public final class KriyonNativeModule: Module {
     AsyncFunction("setLook") { (id: String) in
       try self.started().setLook(id: id)
     }
-
-    // iPhone takes the switcher's picture as the app goes inactive: the app
-    // covers itself then (in JavaScript), so there is nothing to do here.
-    AsyncFunction("setPrivateInSwitcher") { (_: Bool) in }
 
     // This phone's own terminal size for a session: the computer gives it to
     // the session once this phone types (ADR-0063). JS sends whole numbers

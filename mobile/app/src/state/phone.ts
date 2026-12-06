@@ -1,8 +1,3 @@
-import {
-  authenticateAsync,
-  getEnrolledLevelAsync,
-  SecurityLevel,
-} from "expo-local-authentication";
 import { create } from "zustand";
 import {
   type HostSummary,
@@ -15,15 +10,6 @@ import {
   KriyonNative,
   type PairedHost,
 } from "../../modules/kriyon-native/index.ts";
-import {
-  type AppLock,
-  type LockEvent,
-  type LockState,
-  lockIsOn,
-  nextLock,
-  readAppLock,
-  unlockWords,
-} from "./lock.ts";
 import { type PushStatus, registerPush } from "./push.ts";
 import { wordsOf } from "./words.ts";
 
@@ -142,8 +128,6 @@ interface PhoneStore {
   alertsError: string | null;
   /** Whether this phone's alerts are on, as the person left them. */
   alertsOn: boolean;
-  /** The app lock as the person set it (Rust keeps it). */
-  appLock: AppLock;
   /**
    * The phone's Back (Android's gesture or button, and the screens' own):
    * home from any screen, cancelling a pairing on the way. `false` at home,
@@ -160,8 +144,6 @@ interface PhoneStore {
    * it had none stays, so the terminal keeps saying it.
    */
   closeReadable: (hostId: string, sessionId: string) => Promise<void>;
-  /** The phone has no passcode to ask for: go on without the lock. */
-  continueUnlocked: () => void;
   deviceId: string | null;
   /**
    * When dialing each computer began without an answer (Unix ms), while it
@@ -204,12 +186,6 @@ interface PhoneStore {
    * scroll.
    */
   loadOlder: (hostId: string, sessionId: string) => Promise<void>;
-  /** Locked or open, and since when the app was away. */
-  lock: LockState;
-  /** The app started, went away, came back, or was unlocked. */
-  lockEvent: (event: LockEvent) => void;
-  /** Why the lock didn't open: the phone has no passcode, or its words. */
-  lockProblem: "noPasscode" | string | null;
   /** The desktop theme the person picked for the phone (Rust keeps it);
    *  `null` matches the phone's light or dark. */
   look: string | null;
@@ -283,8 +259,6 @@ interface PhoneStore {
   ) => Promise<void>;
   /** Turn this phone's alerts on or off; Rust keeps it for the next start. */
   setAlerts: (on: boolean) => Promise<void>;
-  /** Change the app lock (on, off, or its time); kept, and used at once. */
-  setAppLock: (change: Partial<AppLock>) => Promise<void>;
   /** Keeps the phone's theme; `null` to match the phone. */
   setLook: (id: string | null) => Promise<void>;
   setTerminalFit: (on: boolean) => void;
@@ -306,8 +280,6 @@ interface PhoneStore {
   states: Record<string, HostSummary>;
   /** Whether a session's terminal shrinks to fit the phone's width. */
   terminalFit: boolean;
-  /** Ask the phone (Face ID, Touch ID, fingerprint or passcode) to unlock. */
-  unlock: () => Promise<void>;
   /** Each session's view as last asked of Rust, by `readableKey`. */
   views: Record<string, View>;
 }
@@ -496,12 +468,6 @@ export const usePhone = create<PhoneStore>((set, get) => ({
         states: { ...state.states, [hostState.hostId]: hostState },
       };
     });
-    // A computer made this phone a Controller: the lock is on from now,
-    // kept, so the next start locks before the role is heard again.
-    const { appLock, setAppLock } = get();
-    if (hostState.role === "controller" && appLock.on === null) {
-      setAppLock({ on: true }).catch(() => undefined);
-    }
   },
   hosts: [],
   folders: null,
@@ -702,10 +668,7 @@ export const usePhone = create<PhoneStore>((set, get) => ({
   start: async (deviceName) => {
     try {
       const deviceId = await KriyonNative.start(deviceName);
-      const appLock = readAppLock(KriyonNative.appLock());
-      set({ appLock, look: KriyonNative.look() || null });
-      get().lockEvent({ kind: "start" });
-      KriyonNative.setPrivateInSwitcher(lockRule().on).catch(() => undefined);
+      set({ look: KriyonNative.look() || null });
       const hosts = await KriyonNative.hosts();
       set((state) => ({
         alertsOn: KriyonNative.alertsOn(),
@@ -795,7 +758,6 @@ export const usePhone = create<PhoneStore>((set, get) => ({
     }
   },
   loadingOlder: {},
-  appLock: { afterS: 300, on: null },
   terminalFit: true,
   setTerminalFit: (on) => set({ terminalFit: on }),
   look: null,
@@ -803,57 +765,7 @@ export const usePhone = create<PhoneStore>((set, get) => ({
     set({ look: id });
     await KriyonNative.setLook(id ?? "");
   },
-  setAppLock: async (change) => {
-    const appLock = { ...get().appLock, ...change };
-    set({ appLock });
-    await Promise.all([
-      KriyonNative.setAppLock(appLock.on, appLock.afterS),
-      KriyonNative.setPrivateInSwitcher(lockRule().on),
-    ]);
-  },
-  lock: { awayAtMs: null, locked: false },
-  lockEvent: (event) =>
-    set((state) => ({ lock: nextLock(state.lock, event, lockRule()) })),
-  lockProblem: null,
-  unlock: async () => {
-    // One ask at a time: a second (the button, while the ask made on
-    // opening still shows) would cancel the first with "app_cancel".
-    if (unlocking) {
-      return;
-    }
-    unlocking = true;
-    set({ lockProblem: null });
-    try {
-      const level = await getEnrolledLevelAsync();
-      if (level === SecurityLevel.NONE) {
-        set({ lockProblem: "noPasscode" });
-        return;
-      }
-      // Face ID, Touch ID or the fingerprint, and the passcode after them.
-      const result = await authenticateAsync({
-        cancelLabel: "Cancel",
-        disableDeviceFallback: false,
-        promptMessage: "Unlock Kriyon",
-      });
-      if (result.success) {
-        get().lockEvent({ kind: "unlocked" });
-      } else {
-        set({ lockProblem: unlockWords(result.error) });
-      }
-    } catch {
-      set({ lockProblem: unlockWords("unknown") });
-    } finally {
-      unlocking = false;
-    }
-  },
-  continueUnlocked: () => {
-    set({ lockProblem: null });
-    get().lockEvent({ kind: "unlocked" });
-  },
 }));
-
-/** Whether the phone is asking to unlock now. */
-let unlocking = false;
 
 /** Change the picker on `hostId`, if it still shows there. */
 function changeFolders(hostId: string, change: Partial<FolderBrowse>): void {
@@ -894,15 +806,6 @@ async function listFolders(
     }
     changeFolders(hostId, { error: wordsOf(error), loading: false });
   }
-}
-
-/** The lock as it applies now: on or off, and the time away that locks it. */
-function lockRule(): { afterS: number; on: boolean } {
-  const { appLock, states } = usePhone.getState();
-  const controller = Object.values(states).some(
-    (summary) => summary.role === "controller"
-  );
-  return { afterS: appLock.afterS, on: lockIsOn(appLock, controller) };
 }
 
 /**
