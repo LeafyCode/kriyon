@@ -410,11 +410,6 @@ pub(crate) async fn turn_on(app: &tauri::AppHandle) -> Result<(), String> {
         on_device_gone: std::sync::Arc::new(move |device| {
             let app = releaser.clone();
             tauri::async_runtime::spawn(async move {
-                // Its link is gone, and with it where its sign-in ask would
-                // be answered.
-                app.state::<kriyon_relay_client::share::SharedSignIn>()
-                    .forget(&device)
-                    .await;
                 release_everywhere(&app, device).await;
             });
         }),
@@ -876,10 +871,6 @@ pub async fn remote_remove_device(app: tauri::AppHandle, id: String) -> Result<(
     let id = parse_device_id(&id)?;
     let writers = &app.state::<crate::AppState>().writers;
     writers.revoke(id, crate::session_writer::Revoked::Removed);
-    // A removed device's sign-in ask is never answered.
-    app.state::<kriyon_relay_client::share::SharedSignIn>()
-        .forget(&id)
-        .await;
     let removed = app
         .state::<crate::StoreState>()
         .0
@@ -905,10 +896,16 @@ pub async fn remote_remove_device(app: tauri::AppHandle, id: String) -> Result<(
     Ok(())
 }
 
-/// Give back typing control, and the host's size, on every session `device`
-/// held (spec sections 4 and 5: it left, was removed or became a Viewer). On
-/// the blocking pool: it may resize several sessions.
+/// Everything `device` held goes back, the one way for each reason it stops
+/// holding it (it left, was removed or became a Viewer): typing control and
+/// the host's size on every session (spec sections 4 and 5), and its
+/// [Shared sign-in] ask, which is never answered now. The sessions go on
+/// the blocking pool: it may resize several.
 async fn release_everywhere(app: &tauri::AppHandle, device: [u8; 32]) {
+    use tauri::Manager as _;
+    app.state::<kriyon_relay_client::share::SharedSignIn>()
+        .forget(&device)
+        .await;
     let app = app.clone();
     let _ = tauri::async_runtime::spawn_blocking(move || {
         use tauri::Manager as _;
@@ -970,10 +967,6 @@ pub async fn remote_set_device_role(
         .reconnect(&id)
         .await;
     if viewer {
-        // A Viewer may not ask to be signed in: its ask goes unanswered.
-        app.state::<kriyon_relay_client::share::SharedSignIn>()
-            .forget(&id)
-            .await;
         release_everywhere(&app, id).await;
     }
     Ok(())
