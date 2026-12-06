@@ -4,12 +4,24 @@
 //! ([`pack_history`]) and sends it in `History` parts ([`history_parts`]);
 //! the device joins and opens them ([`HistoryParts`]). Asked for, never pushed, and never drawn as live
 //! output: a device shows it apart from the terminal (ADR-0060).
+//!
+//! From host minor 3 a device may ask for the newest part alone
+//! (`RequestNewestHistory`): the newest [`NEWEST_HISTORY`] bytes, from a
+//! line's start ([`newest_history`]), told first how much older output was
+//! left out (`HistoryCut`). It shows in about a second even through a slow
+//! relay; the whole history is asked for only when the person wants it.
 
 use crate::compress::{compress, decompress, CompressError, Kind, SNAPSHOT_PART_LEN};
 use crate::message::ToDevice;
 
 /// The host minor from which a device may ask for the history.
 pub const HISTORY_MINOR: u16 = 2;
+
+/// The host minor from which a device may ask for the newest part alone.
+pub const NEWEST_HISTORY_MINOR: u16 = 3;
+
+/// The most raw output the newest part holds: about 3,000 lines.
+pub const NEWEST_HISTORY: usize = 256 * 1024;
 
 /// The most raw output a history holds: the daemon reads give at most 4 MiB
 /// (ADR-0060); a host that gathered more keeps the newest of it.
@@ -24,6 +36,43 @@ pub fn pack_history(raw: &[u8]) -> Option<Vec<u8>> {
         return None;
     }
     compress(Kind::History, raw).ok()
+}
+
+/// The newest part of `raw`, at most [`NEWEST_HISTORY`] bytes starting on a
+/// line (where one starts in it), and how many older bytes it leaves out.
+#[must_use]
+pub fn newest_history(raw: &[u8]) -> (&[u8], usize) {
+    if raw.len() <= NEWEST_HISTORY {
+        return (raw, 0);
+    }
+    let tail = &raw[raw.len() - NEWEST_HISTORY..];
+    let start = tail
+        .iter()
+        .position(|byte| *byte == b'\n')
+        .map_or(0, |at| at + 1)
+        // A tail of one line: from where it was cut.
+        .min(tail.len().saturating_sub(1));
+    let newest = &tail[start..];
+    (newest, raw.len() - newest.len())
+}
+
+/// The messages that answer `RequestNewestHistory` `request`: a
+/// `HistoryCut` saying `older` bytes were left out (when any were), then
+/// [`history_parts`] of the newest part, [`pack_history`] packed.
+#[must_use]
+pub fn newest_history_parts(
+    request: u32,
+    cols: u16,
+    packed: Option<&[u8]>,
+    older: usize,
+) -> Vec<ToDevice> {
+    let cut = (older > 0).then(|| ToDevice::HistoryCut {
+        request,
+        older: u32::try_from(older).unwrap_or(u32::MAX),
+    });
+    cut.into_iter()
+        .chain(history_parts(request, cols, packed))
+        .collect()
 }
 
 /// The messages that answer `RequestHistory` `request` with a history
@@ -62,6 +111,9 @@ pub struct EarlierOutput {
     pub cols: u16,
     /// Empty when the host had none to send.
     pub bytes: Vec<u8>,
+    /// How many bytes of older output the host kept and left out (the
+    /// newest part alone was asked for); 0 when this is all of it.
+    pub older: u32,
 }
 
 /// A device joining the `History` parts of the one request it waits for.
@@ -70,6 +122,7 @@ pub struct HistoryParts {
     request: u32,
     next: u32,
     bytes: Vec<u8>,
+    older: u32,
 }
 
 impl HistoryParts {
@@ -80,6 +133,7 @@ impl HistoryParts {
             request,
             next: 0,
             bytes: Vec::new(),
+            older: 0,
         }
     }
 
@@ -91,6 +145,12 @@ impl HistoryParts {
     /// [`CompressError::TooBig`] past [`MAX_HISTORY`], or a frame that won't
     /// open.
     pub fn add(&mut self, message: &ToDevice) -> Result<Option<EarlierOutput>, CompressError> {
+        if let ToDevice::HistoryCut { request, older } = message {
+            if *request == self.request {
+                self.older = *older;
+            }
+            return Ok(None);
+        }
         let ToDevice::History {
             request,
             cols,
@@ -108,6 +168,7 @@ impl HistoryParts {
             return Ok(Some(EarlierOutput {
                 cols: *cols,
                 bytes: Vec::new(),
+                older: 0,
             }));
         }
         if *index != self.next || index >= count {
@@ -124,6 +185,7 @@ impl HistoryParts {
         Ok(Some(EarlierOutput {
             cols: *cols,
             bytes: decompress(Kind::History, &self.bytes)?,
+            older: self.older,
         }))
     }
 }
@@ -158,7 +220,8 @@ mod tests {
             join(4, &messages),
             EarlierOutput {
                 cols: 120,
-                bytes: raw
+                bytes: raw,
+                older: 0,
             }
         );
     }
@@ -190,7 +253,8 @@ mod tests {
             join(2, &history_messages(2, 80, b"")),
             EarlierOutput {
                 cols: 80,
-                bytes: Vec::new()
+                bytes: Vec::new(),
+                older: 0,
             }
         );
     }
@@ -202,6 +266,48 @@ mod tests {
         let back = join(1, &history_messages(1, 80, &raw)).bytes;
         assert_eq!(back.len(), MAX_HISTORY);
         assert!(back.iter().all(|byte| *byte == b'b'));
+    }
+
+    /// Lines of output, `n` of them, numbered.
+    fn lines(n: usize) -> Vec<u8> {
+        (0..n)
+            .flat_map(|i| format!("line {i:06} of the build\r\n").into_bytes())
+            .collect()
+    }
+
+    #[test]
+    fn the_newest_part_starts_on_a_line_and_says_how_much_is_older() {
+        let raw = lines(20_000);
+        let (newest, older) = newest_history(&raw);
+        assert!(newest.len() <= NEWEST_HISTORY);
+        assert!(newest.len() > NEWEST_HISTORY - 64, "most of what fits");
+        assert!(newest.starts_with(b"line "), "a whole line first");
+        assert!(raw.ends_with(newest));
+        assert_eq!(older, raw.len() - newest.len());
+        // What fits goes whole.
+        let small = lines(10);
+        assert_eq!(newest_history(&small), (&small[..], 0));
+    }
+
+    #[test]
+    fn a_newest_answer_says_what_it_left_out_and_comes_back_with_it() {
+        let raw = lines(20_000);
+        let (newest, older) = newest_history(&raw);
+        let messages = newest_history_parts(3, 100, pack_history(newest).as_deref(), older);
+        assert!(matches!(
+            messages[0],
+            ToDevice::HistoryCut { request: 3, older: o } if o as usize == older
+        ));
+        let back = join(3, &messages);
+        assert_eq!(back.bytes, newest);
+        assert_eq!(back.older as usize, older);
+        // Nothing left out: no cut said, as a whole answer.
+        let small = lines(10);
+        let whole = newest_history_parts(3, 100, pack_history(&small).as_deref(), 0);
+        assert!(!whole
+            .iter()
+            .any(|m| matches!(m, ToDevice::HistoryCut { .. })));
+        assert_eq!(join(3, &whole).older, 0);
     }
 
     #[test]

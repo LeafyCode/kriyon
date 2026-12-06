@@ -20,7 +20,7 @@ use kriyon_remote::device_view::{
     EntriesEvent, HostView, LinkFacts, LinkPath, LinkState, ReadableEntries, ScreenEvent,
     SessionScreen,
 };
-use kriyon_remote::history::{EarlierOutput, HistoryParts, HISTORY_MINOR};
+use kriyon_remote::history::{EarlierOutput, HistoryParts, HISTORY_MINOR, NEWEST_HISTORY_MINOR};
 use kriyon_remote::link_policy::{CloseCode, HeartbeatWatch};
 use kriyon_remote::message::{
     EndpointId, FromDevice, RefuseReason, RequestId, SessionId, SignInAnswer, ToDevice,
@@ -1181,8 +1181,10 @@ impl DeviceRuntime {
     }
 
     /// The [Output history] of `session` ("Show earlier output", spec §6):
-    /// the raw output that scrolled past, and the width to draw it at. A
-    /// newer ask takes the place of one still waiting.
+    /// the raw output that scrolled past, and the width to draw it at; with
+    /// `newest`, its newest part alone and how much older output was left
+    /// out (from a host that sends it so; an older one sends all). A newer
+    /// ask takes the place of one still waiting.
     ///
     /// # Errors
     /// [`DeviceError`]: not connected, not open, a host too old to send it,
@@ -1191,18 +1193,24 @@ impl DeviceRuntime {
         &self,
         host: &EndpointId,
         session: &str,
+        newest: bool,
     ) -> Result<EarlierOutput, DeviceError> {
         let conn = self.host(host).await?;
-        let (writer, slot) = {
+        let (writer, slot, host_minor) = {
             let c = conn.conn.lock().await;
-            if c.view.protocol_minor.unwrap_or(0) < HISTORY_MINOR {
+            let host_minor = c.view.protocol_minor.unwrap_or(0);
+            if host_minor < HISTORY_MINOR {
                 return Err(DeviceError::Link(
                     "That computer's Kriyon is too old to send earlier output. Update it, then try again."
                         .into(),
                 ));
             }
             let open = c.sessions.get(session).ok_or(DeviceError::NotOpen)?;
-            (Arc::clone(&open.writer), Arc::clone(&open.history))
+            (
+                Arc::clone(&open.writer),
+                Arc::clone(&open.history),
+                host_minor,
+            )
         };
         let request = fresh_write_id();
         let (told, answer) = tokio::sync::oneshot::channel();
@@ -1213,7 +1221,11 @@ impl DeviceRuntime {
         writer
             .lock()
             .await
-            .send(&FromDevice::RequestHistory { request })
+            .send(&if newest && host_minor >= NEWEST_HISTORY_MINOR {
+                FromDevice::RequestNewestHistory { request }
+            } else {
+                FromDevice::RequestHistory { request }
+            })
             .await
             .map_err(|e| DeviceError::Link(e.to_string()))?;
         match tokio::time::timeout(HISTORY_ANSWER_WAIT, answer).await {
@@ -1808,7 +1820,7 @@ async fn read_session(
                     Ok(Some(Decoded::Unknown { .. })) => continue,
                     _ => return,
                 };
-                if matches!(message, ToDevice::History { .. }) {
+                if matches!(message, ToDevice::History { .. } | ToDevice::HistoryCut { .. }) {
                     take_history(&history, &message);
                     continue;
                 }

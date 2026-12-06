@@ -324,9 +324,10 @@ public final class KriyonNativeModule: Module {
       try await rust { try await self.started().giveBack(hostId: hostId, sessionId: sessionId) }
     }
 
-    // A session's earlier output, as JSON {"cols", "bytes"} (bytes as base64).
-    AsyncFunction("earlierOutput") { (hostId: String, sessionId: String) -> String in
-      try await rust { try await self.started().earlierOutput(hostId: hostId, sessionId: sessionId) }
+    // A session's earlier output, as JSON {"cols", "bytes", "older"} (bytes
+    // as base64): its newest part unless `all`.
+    AsyncFunction("earlierOutput") { (hostId: String, sessionId: String, all: Bool) -> String in
+      try await rust { try await self.started().earlierOutput(hostId: hostId, sessionId: sessionId, all: all) }
     }
 
     // The page of a session's readable view before what it shows: it comes

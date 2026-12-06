@@ -274,7 +274,8 @@ pub fn authorize(
             | FromDevice::RequestEntries { .. }
             | FromDevice::StopEntries
             | FromDevice::OlderEntries { .. }
-            | FromDevice::RequestHistory { .. },
+            | FromDevice::RequestHistory { .. }
+            | FromDevice::RequestNewestHistory { .. },
             Stream::Session(id),
         ) => session_exists(id),
         // Nothing to take since ADR-0063: kept on the wire, it changes
@@ -622,6 +623,12 @@ mod tests {
         assert_eq!(check(&h, VIEWER, SESSION, older()), Ok(()));
         let history = || FromDevice::RequestHistory { request: 1 };
         assert_eq!(check(&h, VIEWER, SESSION, history()), Ok(()));
+        let newest = || FromDevice::RequestNewestHistory { request: 1 };
+        assert_eq!(check(&h, VIEWER, SESSION, newest()), Ok(()));
+        assert_eq!(
+            check(&h, VIEWER, Stream::Control, newest()),
+            Err(RefuseReason::NotAllowed)
+        );
         assert_eq!(
             check(&h, VIEWER, Stream::Control, history()),
             Err(RefuseReason::NotAllowed)

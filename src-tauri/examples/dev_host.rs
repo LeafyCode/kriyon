@@ -19,7 +19,9 @@
 //! question. With `KRIYON_DEV_HOST_BIG=1` the session is a long one, for the
 //! speed probe (`kriyon-remote-link`'s `speed_probe` example): 500 earlier
 //! entries to page back through, and 4 MB of earlier output, as much as a
-//! real session's daemon keeps.
+//! real session's daemon keeps. `KRIYON_DEV_SECRET`, `KRIYON_RELAY_URL` and
+//! `KRIYON_RELAY_PASS` (as `kriyon-relay-client`'s `relay_pass` example
+//! prints them) put it on our relay with a registered device key.
 
 use std::collections::HashMap;
 use std::io::BufRead as _;
@@ -43,7 +45,7 @@ use kriyon_remote_link::host_runtime::{CodeOutcome, HostSetup, RemoteRuntime};
 use kriyon_remote_link::host_runtime::{
     DaemonAsk, EntriesBuilt, LiveSession, RemoteStart, Serve, ServeHost,
 };
-use kriyon_remote_link::LinkConfig;
+use kriyon_remote_link::{LinkConfig, RelayAccess};
 use parking_lot::Mutex;
 
 /// This dev host's name: `KRIYON_DEV_HOST_NAME`, so a second one can be
@@ -645,6 +647,35 @@ impl ServeHost for DevApp {
     }
 }
 
+fn env(name: &str) -> Option<String> {
+    std::env::var(name).ok().filter(|v| !v.is_empty())
+}
+
+/// A new device key and no relay; or, from the environment, a registered
+/// key and its relay pass.
+fn link_config() -> LinkConfig {
+    let key = env("KRIYON_DEV_SECRET").map_or_else(
+        kriyon_remote_link::endpoint::generate_secret_key,
+        |text| {
+            let bytes: Vec<u8> = (0..text.len())
+                .step_by(2)
+                .map(|at| {
+                    u8::from_str_radix(&text[at..at + 2], 16).expect("KRIYON_DEV_SECRET is hex")
+                })
+                .collect();
+            bytes.try_into().expect("KRIYON_DEV_SECRET is 32 bytes")
+        },
+    );
+    let mut config = LinkConfig::new(key);
+    if let (Some(url), Some(pass)) = (env("KRIYON_RELAY_URL"), env("KRIYON_RELAY_PASS")) {
+        config.relay = Some(RelayAccess {
+            url: url.parse().expect("KRIYON_RELAY_URL is a url"),
+            pass,
+        });
+    }
+    config
+}
+
 fn main() {
     let invite_file = std::env::args().nth(1);
     tauri::async_runtime::block_on(run(invite_file));
@@ -714,13 +745,23 @@ async fn run(invite_file: Option<String>) {
 
     let host = Arc::new(
         Host::bind(
-            &LinkConfig::new(kriyon_remote_link::endpoint::generate_secret_key()),
+            &link_config(),
             Arc::clone(&app) as Arc<dyn PairedDevices>,
             60,
         )
         .await
         .expect("the dev host binds"),
     );
+    // On our relay, its pairing code names the relay only once the host is on
+    // it: a device that can reach it no other way needs that.
+    if env("KRIYON_RELAY_URL").is_some() {
+        let start = Instant::now();
+        while host.addr().relay_urls().next().is_none() && start.elapsed() < Duration::from_secs(15)
+        {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        println!("dev host: on the relay after {:?}", start.elapsed());
+    }
     let runtime = Arc::new(RemoteRuntime::default());
     runtime.serve_with(serve.clone());
     let releaser = Arc::clone(&app);

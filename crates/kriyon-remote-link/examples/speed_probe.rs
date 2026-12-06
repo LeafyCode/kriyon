@@ -10,9 +10,18 @@
 //! desktop app's pairing code): type the six digits it prints there. Then,
 //! each round, it starts as an app does from cold (a new endpoint), and
 //! times: connected, the session list, a session's first readable page, one
-//! older page, its first screen and its earlier output. It prints each
+//! older page, its first screen and its earlier output (the newest part, as
+//! a phone shows first, then all of it). It prints each
 //! step's median and slowest, and the path the link took (direct or relay).
 //! Nothing of the session is kept or printed.
+//!
+//! Through our relay: `KRIYON_DEV_SECRET`, `KRIYON_RELAY_URL` and
+//! `KRIYON_RELAY_PASS`, as `relay_pass new` prints them (kriyon-relay-client's
+//! example), give it a registered device key and its pass. With
+//! `KRIYON_PROBE_RELAY_ONLY=1` too, it listens on loopback alone, so no direct
+//! path can form and every byte goes through the relay.
+//! `KRIYON_PROBE_GAP_SECS` waits that long between rounds (the relay's speed
+//! cap refills its burst in about 10 s).
 
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -23,7 +32,7 @@ use kriyon_remote_link::device_runtime::{
     screen_frame, DeviceEvents, DeviceRuntime, HostEntry, ScreenView, SessionView,
 };
 use kriyon_remote_link::endpoint::{bind, generate_secret_key};
-use kriyon_remote_link::LinkConfig;
+use kriyon_remote_link::{LinkConfig, RelayAccess};
 use tokio::sync::watch;
 
 /// The longest any one step may take before the round counts as failed.
@@ -87,19 +96,63 @@ impl Step {
 }
 
 /// The steps a round times, in order.
-const STEPS: [&str; 6] = [
+const STEPS: [&str; 7] = [
     "connected",
     "session list",
     "first readable page",
     "one older page",
     "first screen",
-    "earlier output",
+    "earlier output, newest",
+    "earlier output, all",
 ];
 
+fn env(name: &str) -> Option<String> {
+    std::env::var(name).ok().filter(|v| !v.is_empty())
+}
+
+/// The device key: the registered one the relay's pass is for, or a new one.
+fn device_key() -> [u8; 32] {
+    let Some(text) = env("KRIYON_DEV_SECRET") else {
+        return generate_secret_key();
+    };
+    let bytes: Vec<u8> = (0..text.len())
+        .step_by(2)
+        .map(|at| u8::from_str_radix(&text[at..at + 2], 16).expect("KRIYON_DEV_SECRET is hex"))
+        .collect();
+    bytes.try_into().expect("KRIYON_DEV_SECRET is 32 bytes")
+}
+
 async fn endpoint(key: [u8; 32]) -> iroh::Endpoint {
-    bind(&LinkConfig::new(key), Vec::new())
-        .await
-        .expect("an endpoint binds")
+    let mut config = LinkConfig::new(key);
+    if let (Some(url), Some(pass)) = (env("KRIYON_RELAY_URL"), env("KRIYON_RELAY_PASS")) {
+        config.relay = Some(RelayAccess {
+            url: url.parse().expect("KRIYON_RELAY_URL is a url"),
+            pass,
+        });
+    }
+    if env("KRIYON_PROBE_RELAY_ONLY").as_deref() == Some("1") {
+        // Loopback alone: no direct path to another computer can form.
+        config.bind = std::net::SocketAddr::from((std::net::Ipv4Addr::LOCALHOST, 0));
+    }
+    bind(&config, Vec::new()).await.expect("an endpoint binds")
+}
+
+/// How long a session's earlier output takes: the newest part, as a phone
+/// shows first; then all of it.
+async fn earlier_output(
+    rt: &DeviceRuntime,
+    host: &EndpointId,
+    session: &str,
+) -> Result<Vec<Duration>, String> {
+    let mut times = Vec::new();
+    for newest in [true, false] {
+        let at = Instant::now();
+        rt.earlier_output(host, session, newest)
+            .await
+            .map_err(|e| format!("earlier output: {e:?}"))?;
+        times.push(at.elapsed());
+    }
+    Ok(times)
 }
 
 /// One round from cold: a new endpoint, connect, read, page, screen,
@@ -205,12 +258,7 @@ async fn round(
         .map_err(|_| "first screen: gone".to_string())?;
     times.push(at.elapsed());
 
-    // Its earlier output.
-    let at = Instant::now();
-    rt.earlier_output(&host.id, &session)
-        .await
-        .map_err(|e| format!("earlier output: {e:?}"))?;
-    times.push(at.elapsed());
+    times.extend(earlier_output(rt, &host.id, &session).await?);
 
     let path = heard.borrow().path;
     *view_seq += 1;
@@ -235,7 +283,7 @@ fn main() {
         .build()
         .expect("a runtime");
     runtime.block_on(async move {
-        let key = generate_secret_key();
+        let key = device_key();
         let rt = DeviceRuntime::default();
         rt.attach(endpoint(key).await).await;
         let pairing = rt
@@ -259,7 +307,13 @@ fn main() {
             .collect();
         let mut paths = Vec::new();
         let mut seq = 0;
+        let gap = env("KRIYON_PROBE_GAP_SECS")
+            .and_then(|secs| secs.parse().ok())
+            .map_or(Duration::ZERO, Duration::from_secs);
         for n in 1..=rounds {
+            if n > 1 {
+                tokio::time::sleep(gap).await;
+            }
             match round(&rt, key, &host, wanted.as_deref(), &mut seq).await {
                 Ok((times, path)) => {
                     for (step, time) in steps.iter_mut().zip(times) {

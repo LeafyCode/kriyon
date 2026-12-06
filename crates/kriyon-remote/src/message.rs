@@ -186,8 +186,9 @@ pub enum RefuseReason {
 /// The protocol minor this side speaks: the host sends it in `Welcome`,
 /// a device in `Hello`. 1: updates go streamed
 /// ([`crate::compress::STREAMED_UPDATES_MINOR`]). 2: older entries come a
-/// page at a time ([`OLDER_ENTRIES_MINOR`]).
-pub const PROTOCOL_MINOR: u16 = 2;
+/// page at a time ([`OLDER_ENTRIES_MINOR`]). 3: the newest part of the
+/// earlier output alone ([`crate::history::NEWEST_HISTORY_MINOR`]).
+pub const PROTOCOL_MINOR: u16 = 3;
 
 /// The host minor from which a device may ask for older [Readable view]
 /// entries (`OlderEntries`); an older host keeps its "older in the
@@ -323,6 +324,11 @@ pub enum FromDevice {
     /// raw output that scrolled past ("Show earlier output", spec §6).
     /// Answered `History` parts, named by the device's `request` number.
     RequestHistory { request: u32 },
+    /// Session stream (host minor 3): the newest part of the session's
+    /// [Output history] alone (`kriyon_remote::history::NEWEST_HISTORY`).
+    /// Answered `HistoryCut` (when older output was left out), then
+    /// `History` parts, named by the device's `request` number.
+    RequestNewestHistory { request: u32 },
 }
 
 /// The kind of a [`FromDevice`] message; its number is the message's tag on
@@ -348,10 +354,11 @@ pub enum FromDeviceKind {
     AddProject = 16,
     OlderEntries = 17,
     RequestHistory = 18,
+    RequestNewestHistory = 19,
 }
 
 impl FromDeviceKind {
-    const ALL: [Self; 19] = [
+    const ALL: [Self; 20] = [
         Self::Hello,
         Self::Open,
         Self::Resync,
@@ -371,6 +378,7 @@ impl FromDeviceKind {
         Self::AddProject,
         Self::OlderEntries,
         Self::RequestHistory,
+        Self::RequestNewestHistory,
     ];
 
     /// The kind with wire tag `tag`, if this side knows it.
@@ -406,6 +414,7 @@ impl FromDevice {
             Self::AddProject { .. } => FromDeviceKind::AddProject,
             Self::OlderEntries { .. } => FromDeviceKind::OlderEntries,
             Self::RequestHistory { .. } => FromDeviceKind::RequestHistory,
+            Self::RequestNewestHistory { .. } => FromDeviceKind::RequestNewestHistory,
         }
     }
 }
@@ -583,6 +592,14 @@ pub enum ToDevice {
         index: u32,
         count: u32,
         bytes: Vec<u8>,
+    },
+    /// Session stream (protocol minor 3): the answer to
+    /// `RequestNewestHistory` `request` leaves out the `older` bytes of
+    /// output kept before it. Sent before its `History` parts, only when
+    /// something was left out.
+    HistoryCut {
+        request: u32,
+        older: u32,
     },
 }
 
@@ -875,7 +892,7 @@ mod tests {
         }
     }
 
-    fn device_samples() -> [(FromDevice, u8); 19] {
+    fn device_samples() -> [(FromDevice, u8); 20] {
         let s = || "s".to_string();
         [
             (
@@ -974,6 +991,7 @@ mod tests {
                 17,
             ),
             (FromDevice::RequestHistory { request: 1 }, 18),
+            (FromDevice::RequestNewestHistory { request: 1 }, 19),
         ]
     }
 
@@ -986,12 +1004,9 @@ mod tests {
             <FromDevice as Wire>::KNOWN_TAGS as usize,
             FromDeviceKind::ALL.len()
         );
-        let newest = ToDevice::History {
+        let newest = ToDevice::HistoryCut {
             request: 1,
-            cols: 80,
-            index: 0,
-            count: 0,
-            bytes: vec![],
+            older: 1,
         };
         assert_eq!(<ToDevice as Wire>::KNOWN_TAGS, u32::from(tag(&newest)) + 1);
     }

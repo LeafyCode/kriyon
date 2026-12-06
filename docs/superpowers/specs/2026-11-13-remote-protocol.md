@@ -320,6 +320,17 @@ pushed, and shown apart from the live terminal ("Show earlier output").
   every line laid out to scroll through, newest at the bottom; that page
   never sets the session's size. A host below minor 2 is not asked: the
   device says the computer's Kriyon is too old.
+- **Newest part first** (host minor 3,
+  `kriyon_remote::history::NEWEST_HISTORY_MINOR`). A device may ask for
+  the newest part alone: device → host `RequestNewestHistory { request }`.
+  The host answers from the same daemon ask with the newest
+  `NEWEST_HISTORY` (256 KiB, about 3,000 lines) of raw output, from a
+  line's start: first `HistoryCut { request, older }` when `older` bytes
+  were left out, then `History` parts as above. The phone asks this way
+  first, so something shows in about a second even through a slow relay,
+  and says how much older output the computer has, with "Show all" to ask
+  `RequestHistory` for the whole of it. An older host is asked for all of
+  it, as before.
 - The history may overlap the live screen (output still queued when it was
   asked is in both), and it can't restore colours or modes set before its
   start (ADR-0060).
@@ -707,11 +718,34 @@ rounds, 5 Dec 2026; typical (median) and slowest.
 | Earlier output (4 MB) | 13 / 13 ms | 140 / 304 ms | 305 / 446 ms | under 2 s on Wi-Fi |
 
 A target is for the slowest round on Wi-Fi; through the relay or a phone's
-network it may take longer. Not measured yet: through our relay, over
-Tailscale, an alert's arrival (Apple's and Google's push services) and the
-phone's own screens drawing; these need the relay set up for the probe, or
-a real phone. The first measurement found the first readable page waiting
-up to 500 ms when the session was already read; fixed (§6).
+network it may take longer. The first measurement found the first readable
+page waiting up to 500 ms when the session was already read; fixed (§6).
+
+**Across the internet**, 6 Dec 2026: the PC on a home network, the Mac (the
+host) in an office, about 90 ms apart; 8 to 10 rounds. Over Tailscale the
+link is direct. Through our staging relay (Bangalore, about 110 ms from
+each) the probe listens on loopback only (`KRIYON_PROBE_RELAY_ONLY=1`), so
+every byte goes through the relay; `kriyon-relay-client`'s `relay_pass`
+example gives each test device a registered key and its pass.
+
+| Step | Tailscale | Relay, 2 MiB burst, newest first | Target |
+|---|---|---|---|
+| Connected | 242 / 341 ms | 1.21 / 1.25 s | 3 s through the relay |
+| First readable page | 267 / 314 ms | 610 / 694 ms | under 300 ms |
+| One older page | 112 / 120 ms | 279 / 306 ms | under 300 ms |
+| First screen | 97 / 269 ms | 231 / 248 ms | under 300 ms |
+| Earlier output, newest part | not asked yet | 0.89 / 1.05 s | under 2 s |
+| Earlier output, all (4 MB) | 1.26 / 5.13 s | 1.96 / 2.65 s | under 2 s on Wi-Fi |
+
+What the relay runs found. The relay caps what each client sends at
+200 KB/s; with its first burst of 256 KB, all of the earlier output (about
+1.1 MB packed) took 5.3 s, so the relay now allows a 2 MiB burst and the
+phone asks for the newest part first. The relay itself adds no delay that
+shows (about 1% CPU while forwarding); its round trips do: the first
+readable page is about four of them, which is why it misses its target
+through a far relay. A host's one cap is shared by all its devices.
+Not measured yet: an alert's arrival (Apple's and Google's push services)
+and the phone's own screens drawing; these need a real phone.
 
 ## Open
 

@@ -246,7 +246,7 @@ fn a_phone_gets_a_sessions_earlier_output() {
         watching(&world, &phone, b"now").await;
         let asking = Arc::clone(&phone);
         let earlier =
-            tokio::spawn(async move { asking.rt.earlier_output(&asking.host, "s").await });
+            tokio::spawn(async move { asking.rt.earlier_output(&asking.host, "s", false).await });
         wait_until("the daemon asked", || !world.history_asks.lock().is_empty()).await;
         let id = world.history_asks.lock()[0];
         let _ = world.serve.on_event(
@@ -260,6 +260,49 @@ fn a_phone_gets_a_sessions_earlier_output() {
         let earlier = earlier.await.expect("joined").expect("answered");
         assert_eq!(earlier.cols, 80);
         assert_eq!(earlier.bytes, b"earlier\r\n");
+    });
+}
+
+/// A long session's earlier output: the newest part first, quickly, saying
+/// how much older output there is; then all of it when the person asks.
+#[test]
+fn a_phone_gets_the_newest_earlier_output_first_then_all_when_asked() {
+    use kriyon_core::daemon::DaemonEvent;
+    use kriyon_remote::history::newest_history;
+    run(async {
+        let world = world().await;
+        let _beats = Beats::start(&world);
+        let phone = Arc::new(Phone::connect(&world, 3, Role::Viewer).await);
+        watching(&world, &phone, b"now").await;
+        let raw: Vec<u8> = (0..20_000)
+            .flat_map(|i| format!("line {i:06} of the build\r\n").into_bytes())
+            .collect();
+        let answer_daemon = |n: usize| {
+            let id = world.history_asks.lock()[n];
+            let _ = world
+                .serve
+                .on_event("s", DaemonEvent::History { id, bytes: &raw });
+            let _ = world.serve.on_event("s", DaemonEvent::HistoryEnd { id });
+        };
+        let asking = Arc::clone(&phone);
+        let newest =
+            tokio::spawn(async move { asking.rt.earlier_output(&asking.host, "s", true).await });
+        wait_until("the daemon asked", || !world.history_asks.lock().is_empty()).await;
+        answer_daemon(0);
+        let newest = newest.await.expect("joined").expect("answered");
+        let (want, older) = newest_history(&raw);
+        assert_eq!(newest.bytes, want);
+        assert_eq!(newest.older as usize, older);
+        assert!(older > 0);
+
+        let asking = Arc::clone(&phone);
+        let all =
+            tokio::spawn(async move { asking.rt.earlier_output(&asking.host, "s", false).await });
+        wait_until("asked again", || world.history_asks.lock().len() > 1).await;
+        answer_daemon(1);
+        let all = all.await.expect("joined").expect("answered");
+        assert_eq!(all.bytes, raw);
+        assert_eq!(all.older, 0);
     });
 }
 

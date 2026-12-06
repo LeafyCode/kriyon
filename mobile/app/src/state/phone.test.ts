@@ -451,12 +451,14 @@ test("earlier output is asked of Rust, says it is coming, then is kept to show",
     })
   );
   const asked = usePhone.getState().showEarlier(MAC, "s1");
-  expect(native.earlierOutput).toHaveBeenCalledWith(MAC, "s1");
+  expect(native.earlierOutput).toHaveBeenCalledWith(MAC, "s1", false);
   expect(usePhone.getState().earlier).toEqual({
     bytes: null,
     cols: null,
     error: null,
+    gettingAll: false,
     hostId: MAC,
+    older: 0,
     sessionId: "s1",
   });
   answer('{"cols":120,"bytes":"b2sNCg=="}');
@@ -468,6 +470,36 @@ test("earlier output is asked of Rust, says it is coming, then is kept to show",
   });
   usePhone.getState().closeEarlier();
   expect(usePhone.getState().earlier).toBeNull();
+});
+
+test("the newest earlier output says what is older, and stays while all of it comes", async () => {
+  native.earlierOutput.mockResolvedValue(
+    '{"cols":120,"bytes":"bmV3","older":3800000}'
+  );
+  await usePhone.getState().showEarlier(MAC, "s1");
+  expect(usePhone.getState().earlier).toMatchObject({
+    bytes: "bmV3",
+    older: 3_800_000,
+  });
+  let answer: (json: string) => void = () => undefined;
+  native.earlierOutput.mockReturnValue(
+    new Promise((resolve) => {
+      answer = resolve;
+    })
+  );
+  const all = usePhone.getState().showEarlier(MAC, "s1", true);
+  expect(native.earlierOutput).toHaveBeenLastCalledWith(MAC, "s1", true);
+  expect(usePhone.getState().earlier).toMatchObject({
+    bytes: "bmV3",
+    gettingAll: true,
+  });
+  answer('{"cols":120,"bytes":"YWxs","older":0}');
+  await all;
+  expect(usePhone.getState().earlier).toMatchObject({
+    bytes: "YWxs",
+    gettingAll: false,
+    older: 0,
+  });
 });
 
 test("earlier output that didn't come says why; one come after closing is dropped", async () => {

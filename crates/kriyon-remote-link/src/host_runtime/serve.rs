@@ -296,8 +296,9 @@ pub enum DaemonAsk {
 struct HistoryAsk {
     id: RequesterId,
     asked: Instant,
-    /// Each device waiting, with the number it asked with.
-    waiters: Vec<(EndpointId, u32)>,
+    /// Each device waiting, with the number it asked with and whether it
+    /// wants the newest part alone.
+    waiters: Vec<(EndpointId, u32, bool)>,
     bytes: Vec<u8>,
 }
 
@@ -379,21 +380,22 @@ impl Served {
         self.wake(&[device]);
     }
 
-    /// `device` asks for the [Output history] with `request`: it waits for
-    /// the one asked of the daemon already, or a new ask is made (one asked
-    /// too long ago is given up on, its waiters kept for the new one).
-    fn request_history(&self, device: EndpointId, request: u32) {
+    /// `device` asks for the [Output history] with `request` (its `newest`
+    /// part alone, or all): it waits for the one asked of the daemon
+    /// already, or a new ask is made (one asked too long ago is given up on,
+    /// its waiters kept for the new one).
+    fn request_history(&self, device: EndpointId, request: u32, newest: bool) {
         let ask = {
             let mut history = self.history.lock();
             match history.as_mut() {
                 Some(asked) if asked.asked.elapsed() < HISTORY_WAIT => {
-                    asked.waiters.push((device, request));
+                    asked.waiters.push((device, request, newest));
                     None
                 }
                 _ => {
                     let id = self.next_history.fetch_add(1, Ordering::Relaxed);
                     let mut waiters = history.take().map_or_else(Vec::new, |gone| gone.waiters);
-                    waiters.push((device, request));
+                    waiters.push((device, request, newest));
                     *history = Some(HistoryAsk {
                         id,
                         asked: Instant::now(),
@@ -522,12 +524,25 @@ fn reading(served: &std::sync::Weak<Served>, host: &Arc<dyn ServeHost>, id: &str
 /// part at a time: each waits for that device's queue to empty, so a big
 /// history never overflows it and screen updates keep flowing between.
 fn send_history(served: &std::sync::Weak<Served>, done: HistoryAsk) {
-    let packed = kriyon_remote::history::pack_history(&done.bytes);
+    use kriyon_remote::history::{
+        history_parts, newest_history, newest_history_parts, pack_history,
+    };
+    use std::cell::OnceCell;
+    // Each packed once, when a device first wants it.
+    let whole = OnceCell::new();
+    let newest = OnceCell::new();
+    let (newest_raw, older) = newest_history(&done.bytes);
     let Some(cols) = served.upgrade().map(|served| (served.size)().0) else {
         return;
     };
-    for (device, request) in done.waiters {
-        let parts = kriyon_remote::history::history_parts(request, cols, packed.as_deref());
+    for (device, request, wants_newest) in done.waiters {
+        let parts = if wants_newest {
+            let packed = newest.get_or_init(|| pack_history(newest_raw));
+            newest_history_parts(request, cols, packed.as_deref(), older)
+        } else {
+            let packed = whole.get_or_init(|| pack_history(&done.bytes));
+            history_parts(request, cols, packed.as_deref())
+        };
         for part in parts {
             let Ok(frame) = encode(&part) else {
                 break;
@@ -1819,7 +1834,12 @@ impl Serve {
                 below,
                 cursor,
             } => served.send_older(device, *request, *below, cursor),
-            FromDevice::RequestHistory { request } => served.request_history(device, *request),
+            FromDevice::RequestHistory { request } => {
+                served.request_history(device, *request, false);
+            }
+            FromDevice::RequestNewestHistory { request } => {
+                served.request_history(device, *request, true);
+            }
             FromDevice::StopEntries => {
                 // Its entries thread ends once nobody reads; its reader is
                 // kept for when it reads again on this stream.
@@ -2558,6 +2578,72 @@ mod tests {
                 .expect("one part");
             assert_eq!(earlier.cols, 80, "the session's width now");
             assert_eq!(earlier.bytes, b"$ cargo test\r\nok\r\n");
+        });
+    }
+
+    /// The next `HistoryCut` or `History` part, past screen frames.
+    async fn next_history_or_cut(sr: &mut MessageReader<ToDevice>) -> ToDevice {
+        loop {
+            let message = next(sr).await;
+            if matches!(
+                message,
+                ToDevice::History { .. } | ToDevice::HistoryCut { .. }
+            ) {
+                return message;
+            }
+        }
+    }
+
+    #[test]
+    fn a_device_asking_for_the_newest_earlier_output_gets_that_part_alone() {
+        run(async {
+            let world = world().await;
+            let (_new, newest_link, _cw1, _cr1) = device(&world, 3, Role::Viewer).await;
+            let (_all, whole_link, _cw2, _cr2) = device(&world, 4, Role::Viewer).await;
+            let (mut sw1, mut sr1) = open(&newest_link).await;
+            let (mut sw2, mut sr2) = open(&whole_link).await;
+            sw1.send(&FromDevice::RequestNewestHistory { request: 5 })
+                .await
+                .expect("asked");
+            let history = history_asked(&world, 1).await[0];
+            sw2.send(&FromDevice::RequestHistory { request: 6 })
+                .await
+                .expect("asked");
+            tokio::time::sleep(Duration::from_millis(200)).await;
+            assert_eq!(world.history_asks.lock().len(), 1, "asked once for both");
+            let raw: Vec<u8> = (0..20_000)
+                .flat_map(|i| format!("line {i:06} of the build\r\n").into_bytes())
+                .collect();
+            let _ = world.serve.on_event(
+                "s",
+                DaemonEvent::History {
+                    id: history,
+                    bytes: &raw,
+                },
+            );
+            let _ = world
+                .serve
+                .on_event("s", DaemonEvent::HistoryEnd { id: history });
+            let mut newest = kriyon_remote::history::HistoryParts::new(5);
+            let earlier = loop {
+                if let Some(done) = newest
+                    .add(&next_history_or_cut(&mut sr1).await)
+                    .expect("joins")
+                {
+                    break done;
+                }
+            };
+            let (want, older) = kriyon_remote::history::newest_history(&raw);
+            assert_eq!(earlier.bytes, want);
+            assert_eq!(earlier.older as usize, older);
+            let mut whole = kriyon_remote::history::HistoryParts::new(6);
+            let all = loop {
+                if let Some(done) = whole.add(&next_history(&mut sr2).await).expect("joins") {
+                    break done;
+                }
+            };
+            assert_eq!(all.bytes, raw, "the whole of it, as asked");
+            assert_eq!(all.older, 0);
         });
     }
 

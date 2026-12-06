@@ -277,8 +277,16 @@ interface PhoneStore {
   setLook: (id: string | null) => Promise<void>;
   setTerminalFit: (on: boolean) => void;
   show: (screen: Screen) => void;
-  /** Show a session's earlier output, asked of the computer now. */
-  showEarlier: (hostId: string, sessionId: string) => Promise<void>;
+  /**
+   * Show a session's earlier output, asked of the computer now: its newest
+   * part, which comes quickly even through a slow relay, or `all` of it
+   * (what was shown stays until all of it comes).
+   */
+  showEarlier: (
+    hostId: string,
+    sessionId: string,
+    all?: boolean
+  ) => Promise<void>;
   /** Turn an open session's screen on, after what was asked before it. */
   showScreen: (hostId: string, sessionId: string) => Promise<void>;
   start: (deviceName: string) => Promise<void>;
@@ -298,8 +306,22 @@ export interface EarlierOutput {
   bytes: string | null;
   cols: number | null;
   error: string | null;
+  /** All of it was asked for and is coming; what shows stays meanwhile. */
+  gettingAll: boolean;
   hostId: string;
+  /** Bytes of older output the computer kept and didn't send; 0: all. */
+  older: number;
   sessionId: string;
+}
+
+/** What the newest part of the earlier output leaves out, in words. */
+export function olderWords(older: number): string {
+  const mb = older / 1_000_000;
+  const size =
+    mb >= 1
+      ? `${mb.toFixed(1)} MB`
+      : `${Math.max(1, Math.round(older / 1000))} KB`;
+  return `The newest part. ${size} older is on the computer.`;
 }
 
 /** A session's key in `readable`. */
@@ -683,24 +705,39 @@ export const usePhone = create<PhoneStore>((set, get) => ({
     }
   },
   giveBack: (hostId, sessionId) => KriyonNative.giveBack(hostId, sessionId),
-  showEarlier: async (hostId, sessionId) => {
-    const asking: EarlierOutput = {
-      bytes: null,
-      cols: null,
-      error: null,
-      hostId,
-      sessionId,
-    };
+  showEarlier: async (hostId, sessionId, all = false) => {
+    const shown = usePhone.getState().earlier;
+    const keep =
+      all &&
+      shown?.hostId === hostId &&
+      shown.sessionId === sessionId &&
+      shown.bytes !== null;
+    const asking: EarlierOutput = keep
+      ? { ...shown, error: null, gettingAll: true }
+      : {
+          bytes: null,
+          cols: null,
+          error: null,
+          gettingAll: false,
+          hostId,
+          older: 0,
+          sessionId,
+        };
     set({ earlier: asking });
-    const came = await KriyonNative.earlierOutput(hostId, sessionId).then(
+    const came = await KriyonNative.earlierOutput(hostId, sessionId, all).then(
       (json) => {
-        const { bytes, cols } = JSON.parse(json) as {
+        const { bytes, cols, older } = JSON.parse(json) as {
           bytes: string;
           cols: number;
+          older?: number;
         };
-        return { ...asking, bytes, cols };
+        return { ...asking, bytes, cols, gettingAll: false, older: older ?? 0 };
       },
-      (error: unknown) => ({ ...asking, error: wordsOf(error) })
+      (error: unknown) => ({
+        ...asking,
+        error: wordsOf(error),
+        gettingAll: false,
+      })
     );
     // Closed meanwhile, or asked again: this answer is no longer shown.
     if (usePhone.getState().earlier === asking) {

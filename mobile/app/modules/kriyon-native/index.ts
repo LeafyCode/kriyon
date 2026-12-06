@@ -149,10 +149,15 @@ interface KriyonNativeModule {
   compose: (hostId: string, sessionId: string, text: string) => Promise<void>;
   /**
    * A session's earlier output: what scrolled past in its terminal, as JSON
-   * `{"cols", "bytes"}` (raw bytes as base64; `""` when there was none).
+   * `{"cols", "bytes", "older"}` (raw bytes as base64; `""` when there was
+   * none): its newest part unless `all`, with `older` the bytes left out.
    * Rejects, in words, when the computer is too old or it didn't come.
    */
-  earlierOutput: (hostId: string, sessionId: string) => Promise<string>;
+  earlierOutput: (
+    hostId: string,
+    sessionId: string,
+    all: boolean
+  ) => Promise<string>;
   finishPairing: () => Promise<PairedHost>;
   forget: (hostId: string) => Promise<void>;
   /** Gives back typing control of a session: the computer holds it again. */

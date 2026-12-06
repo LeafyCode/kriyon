@@ -9,7 +9,7 @@ import { useRef } from "react";
 import { StyleSheet, Text, View } from "react-native";
 import { terminalTheme } from "../../../../src/theme/terminalTheme.ts";
 import { Button, useLook } from "../kit.tsx";
-import { usePhone } from "../state/phone.ts";
+import { olderWords, usePhone } from "../state/phone.ts";
 import { PAGE_SOURCE, Page, type PageHandle } from "../terminal/Page.tsx";
 import { readPageMessage } from "../terminal/protocol.ts";
 import { useDesktopTheme } from "../theme.ts";
@@ -24,12 +24,13 @@ export function EarlierOutput({
   const { t, text } = useLook();
   const earlier = usePhone((state) => state.earlier);
   const closeEarlier = usePhone((state) => state.closeEarlier);
+  const showEarlier = usePhone((state) => state.showEarlier);
   const page = useRef<PageHandle>(null);
   const desktop = useDesktopTheme();
   if (earlier?.hostId !== hostId || earlier.sessionId !== sessionId) {
     return null;
   }
-  const { bytes, cols, error } = earlier;
+  const { bytes, cols, error, gettingAll, older } = earlier;
   let words: string | null = null;
   if (error) {
     words = error;
@@ -59,12 +60,33 @@ export function EarlierOutput({
         </Text>
         <Button kind="ghost" label="Close" onPress={closeEarlier} />
       </View>
+      {older > 0 && !words ? (
+        <View
+          style={{
+            alignItems: "center",
+            flexDirection: "row",
+            gap: 10,
+            paddingHorizontal: 16,
+            paddingBottom: 4,
+          }}
+        >
+          <Text style={[text.caption, { flex: 1 }]}>{olderWords(older)}</Text>
+          <Button
+            disabled={gettingAll}
+            kind="ghost"
+            label={gettingAll ? "Getting all…" : "Show all"}
+            onPress={() => showEarlier(hostId, sessionId, true)}
+          />
+        </View>
+      ) : null}
       {words ? (
         <Text style={[text.caption, { padding: 16 }]}>{words}</Text>
       ) : (
         <View style={{ flex: 1, paddingHorizontal: 10 }}>
           <Page
             accessibilityLabel="Earlier output"
+            // A new answer (all of it, say) is drawn on a fresh page.
+            key={`${older}-${bytes?.length ?? 0}`}
             onMessage={(event) => {
               // Only its readiness counts: its size is never the session's.
               if (readPageMessage(event.nativeEvent.data)?.type === "ready") {

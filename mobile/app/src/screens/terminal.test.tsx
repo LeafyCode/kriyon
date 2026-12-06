@@ -1,5 +1,11 @@
 import { beforeEach, expect, jest, test } from "@jest/globals";
-import { act, fireEvent, render, screen } from "@testing-library/react-native";
+import {
+  act,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+} from "@testing-library/react-native";
 import type { HostSummary } from "../../../../src/remote/hostSummary.ts";
 import {
   KriyonNative,
@@ -486,7 +492,7 @@ test("earlier output opens over the terminal, drawn at the session's width once 
   native.earlierOutput.mockResolvedValue('{"cols":120,"bytes":"b2sNCg=="}');
   await render(<TerminalView hostId={MAC} sessionId="s1" />);
   await fireEvent.press(screen.getByRole("button", { name: "Earlier output" }));
-  expect(native.earlierOutput).toHaveBeenCalledWith(MAC, "s1");
+  expect(native.earlierOutput).toHaveBeenCalledWith(MAC, "s1", false);
   expect(
     screen.getByRole("header", { name: "Earlier output" })
   ).toBeOnTheScreen();
@@ -499,6 +505,34 @@ test("earlier output opens over the terminal, drawn at the session's width once 
   ).toBe(true);
   await fireEvent.press(screen.getByRole("button", { name: "Close" }));
   expect(screen.queryByRole("header", { name: "Earlier output" })).toBeNull();
+});
+
+test("the newest earlier output shows first, and all of it when asked", async () => {
+  usePhone.setState({ states: { [MAC]: state({}, "host") } });
+  native.earlierOutput.mockResolvedValue(
+    '{"cols":120,"bytes":"bmV3","older":3800000}'
+  );
+  await render(<TerminalView hostId={MAC} sessionId="s1" />);
+  await fireEvent.press(screen.getByRole("button", { name: "Earlier output" }));
+  expect(
+    await screen.findByText("The newest part. 3.8 MB older is on the computer.")
+  ).toBeOnTheScreen();
+  await pageReady();
+  expect(
+    injected.some((code) => code.includes('window.kriyon.history(120,"bmV3")'))
+  ).toBe(true);
+  native.earlierOutput.mockResolvedValue(
+    '{"cols":120,"bytes":"YWxs","older":0}'
+  );
+  await fireEvent.press(screen.getByRole("button", { name: "Show all" }));
+  expect(native.earlierOutput).toHaveBeenLastCalledWith(MAC, "s1", true);
+  await waitFor(() =>
+    expect(screen.queryByRole("button", { name: "Show all" })).toBeNull()
+  );
+  await pageReady();
+  expect(
+    injected.some((code) => code.includes('window.kriyon.history(120,"YWxs")'))
+  ).toBe(true);
 });
 
 test("the earlier output's page never sets the session's size", async () => {
