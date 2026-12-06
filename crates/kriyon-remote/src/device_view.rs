@@ -27,7 +27,7 @@ pub enum LinkState {
     Connecting,
     /// Welcomed, and the heartbeat is coming.
     Connected,
-    /// No heartbeat for 40 s: "Disconnected, reconnecting. Typing is off."
+    /// No heartbeat for 20 s: "Disconnected, reconnecting. Typing is off."
     Lost,
     /// The host says this device isn't paired any more.
     Removed,

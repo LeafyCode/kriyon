@@ -189,10 +189,11 @@ shows "Removed from this computer".
    and the host refused unpaired ids at accept time.
 2. Device sends `Hello { app_version, protocol_minor }`. Host answers
    `Welcome { host_name, protocol_minor, role, sessions }`.
-3. Heartbeat: host sends `Heartbeat { seq, at }` every 15 s, scheduled from
+3. Heartbeat: host sends `Heartbeat { seq, at }` every 7 s, scheduled from
    the app's main loop so it proves the app is alive, not just the socket. A
-   device with no heartbeat for 40 s shows "Disconnected, reconnecting" and
-   turns typing off.
+   device with no heartbeat for 20 s (two missed beats) shows "Disconnected,
+   reconnecting" and turns typing off. (Until 6 Dec 2026: every 15 s and 40 s;
+   a phone could take most of a minute to notice a computer that went away.)
 4. Reconnect backs off from 1 s to at most 30 s for about two and a half
    minutes, then to at most 5 minutes: a computer that is off costs a phone
    one dial in 5 minutes, not one in 30 s. The app wakes it at once on a

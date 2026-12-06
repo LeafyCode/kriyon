@@ -896,12 +896,12 @@ fn talk_and_beat(app: &Arc<DevApp>, serve: &Serve) {
         }
     });
 
-    // Heartbeats, as the app's main loop sends them (every 7th 2 s tick):
-    // without them a device counts this host lost after 40 s and reconnects.
+    // Heartbeats, as the app's main loop sends them (every 3rd 2 s tick):
+    // without them a device counts this host lost after 20 s and reconnects.
     let beating = serve.clone();
     tauri::async_runtime::spawn(async move {
         loop {
-            tokio::time::sleep(Duration::from_secs(14)).await;
+            tokio::time::sleep(Duration::from_secs(6)).await;
             let now_ms = std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
                 .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX));

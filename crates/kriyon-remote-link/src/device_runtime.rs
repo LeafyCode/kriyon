@@ -429,7 +429,7 @@ impl OpenSession {
 
 impl DeviceRuntime {
     /// A device side that counts a host lost on other than the spec's
-    /// timing: for tests that can't wait 40 s.
+    /// timing: for tests that can't wait 20 s.
     #[must_use]
     pub fn with_timing(timing: Timing) -> Self {
         Self {

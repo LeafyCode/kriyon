@@ -45,11 +45,13 @@ impl CloseCode {
 }
 
 /// How often the host sends `Heartbeat`.
-pub const HEARTBEAT_EVERY: Duration = Duration::from_secs(15);
+pub const HEARTBEAT_EVERY: Duration = Duration::from_secs(7);
 
 /// How long a device waits for a heartbeat before it shows "Disconnected,
-/// reconnecting" and turns typing off.
-pub const HEARTBEAT_LOST_AFTER: Duration = Duration::from_secs(40);
+/// reconnecting" and turns typing off: two missed heartbeats, not one, so a
+/// poor network's lost beat is no alarm, yet a computer that went away shows
+/// within about 20 s.
+pub const HEARTBEAT_LOST_AFTER: Duration = Duration::from_secs(20);
 
 /// The longest wait between reconnects while a host is newly unreachable.
 pub const MAX_BACKOFF: Duration = Duration::from_secs(30);
@@ -77,7 +79,7 @@ impl HeartbeatWatch {
     }
 
     /// Start watching, counting the host lost after `lost_after` of quiet
-    /// instead of [`HEARTBEAT_LOST_AFTER`]: for tests that can't wait 40 s.
+    /// instead of [`HEARTBEAT_LOST_AFTER`]: for tests that can't wait 20 s.
     #[must_use]
     pub fn with_window(now: Instant, lost_after: Duration) -> Self {
         Self {
@@ -442,13 +444,23 @@ mod tests {
     }
 
     #[test]
-    fn a_device_counts_the_host_lost_after_forty_quiet_seconds() {
+    fn a_device_counts_the_host_lost_after_twenty_quiet_seconds() {
         let t = Instant::now();
         let mut watch = HeartbeatWatch::new(t);
-        assert!(!watch.lost(t + secs(39)));
-        watch.beat(t + secs(30));
-        assert!(!watch.lost(t + secs(69)));
-        assert!(watch.lost(t + secs(70)));
+        assert!(!watch.lost(t + secs(19)));
+        watch.beat(t + secs(14));
+        assert!(!watch.lost(t + secs(33)));
+        assert!(watch.lost(t + secs(34)));
+    }
+
+    /// A computer that goes away is noticed within about 20 s, yet one
+    /// heartbeat lost on a poor network is no alarm: two must go missing.
+    #[test]
+    fn one_missed_heartbeat_is_no_alarm_but_a_gone_host_shows_within_twenty_seconds() {
+        assert_eq!(HEARTBEAT_EVERY, secs(7));
+        assert_eq!(HEARTBEAT_LOST_AFTER, secs(20));
+        assert!(HEARTBEAT_LOST_AFTER > HEARTBEAT_EVERY * 2);
+        assert!(HEARTBEAT_LOST_AFTER <= HEARTBEAT_EVERY * 3);
     }
 
     /// Quick tries for the first two minutes or so, as a host back from a

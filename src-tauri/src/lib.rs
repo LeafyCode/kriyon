@@ -260,9 +260,9 @@ pub(crate) fn refresh_needs_you_badge<R: tauri::Runtime>(handle: &tauri::AppHand
 /// How often the background ticker runs. Everything slower is expressed as a
 /// multiple of this, in [`SAMPLE_EVERY_N_TICKS`].
 const TICK_INTERVAL: std::time::Duration = std::time::Duration::from_secs(2);
-/// Remote heartbeats every 15 s (`kriyon_remote::link_policy::HEARTBEAT_EVERY`)
-/// on the 2 s tick: every 14 s, so a beat is never late.
-const REMOTE_HEARTBEAT_EVERY_N_TICKS: u64 = 7;
+/// Remote heartbeats every 7 s (`kriyon_remote::link_policy::HEARTBEAT_EVERY`)
+/// on the 2 s tick: every 6 s, so a beat is never late.
+const REMOTE_HEARTBEAT_EVERY_N_TICKS: u64 = 3;
 
 /// How many ticks between [Session footprint] samples and [Sleeping session]
 /// passes — 6s: fresh enough for a sidebar chip, cheap enough to never matter

@@ -27,7 +27,7 @@
 //! | A leaked pairing QR used first | `loopback::a_phone_that_lost_the_race_to_a_leaked_qr_shows_no_code` |
 //!
 //! Each runs in a few seconds: the device counts the host lost after
-//! [`LOST_AFTER`] here, not the spec's 40 s.
+//! [`LOST_AFTER`] here, not the spec's 20 s.
 
 use kriyon_remote::device_view::LinkState;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};

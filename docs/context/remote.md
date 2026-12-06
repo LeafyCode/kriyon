@@ -114,7 +114,7 @@ Part of the Kriyon glossary. The index and the naming rule are in [`CONTEXT.md`]
   and session streams, fans a session's screen out to every device that has it open, and passes
   input to the [Session gate]. _Avoid_: server (the relay and push sender are servers).
 - **Link state** — what a [Remote device] shows about its [Remote link] to a [Host]: connecting,
-  connected, lost (no heartbeat for 40 s; typing off, reconnecting) or removed (refused as not
+  connected, lost (no heartbeat for 20 s; typing off, reconnecting) or removed (refused as not
   paired; it stops retrying). _Avoid_: online/offline.
 - **Remote start** — a new [Session] started from a [Remote device] in one of the [Host]'s
   projects, answered once per request id, so a resend never starts two. It joins the desktop's
