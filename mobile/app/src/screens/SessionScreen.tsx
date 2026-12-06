@@ -4,8 +4,8 @@
  * terminal's size), shown first, and the real terminal. A session with no
  * entries to read shows its terminal, saying why; Readable tries again.
  */
-import { useEffect, useLayoutEffect, useState } from "react";
-import { Pressable, Text, View } from "react-native";
+import { memo, useCallback, useEffect, useLayoutEffect, useState } from "react";
+import { Pressable, StyleSheet, Text, View } from "react-native";
 import type { SessionSummary } from "../../../../src/remote/hostSummary.ts";
 import { Button, Icon, Pill, Segmented, TopBar, useLook } from "../kit.tsx";
 import { kindOf, type Tone, unreachableLine } from "../state/home.ts";
@@ -14,6 +14,12 @@ import { wordsOf } from "../state/words.ts";
 import { fonts } from "../theme.ts";
 import { ReadableView } from "./ReadableView.tsx";
 import { TerminalView } from "./TerminalView.tsx";
+
+// Drawn again only when what they show changes, never because the other
+// view was chosen: a long conversation is hundreds of entries, and drawing
+// them all on each switch held the tap up for most of a second.
+const ReadableShown = memo(ReadableView);
+const TerminalShown = memo(TerminalView);
 
 type View_ = "readable" | "terminal";
 
@@ -109,6 +115,31 @@ function Unreachable({ hostId }: { hostId: string }) {
   );
 }
 
+/**
+ * One of the session's views, filling the space; when not `shown`, still
+ * laid out but out of sight, out of reach of touch and of screen readers.
+ * Their order never changes (no zIndex): Android re-attaches a view whose
+ * order changes, and the terminal's web view then draws itself again.
+ */
+function Layer({
+  children,
+  shown,
+}: {
+  children: React.ReactNode;
+  shown: boolean;
+}) {
+  return (
+    <View
+      accessibilityElementsHidden={!shown}
+      importantForAccessibility={shown ? "auto" : "no-hide-descendants"}
+      pointerEvents={shown ? "auto" : "none"}
+      style={[StyleSheet.absoluteFill, { opacity: shown ? 1 : 0 }]}
+    >
+      {children}
+    </View>
+  );
+}
+
 export function SessionScreen({
   hostId,
   sessionId,
@@ -166,6 +197,7 @@ export function SessionScreen({
     () => () => usePhone.getState().forgetReadable(hostId, sessionId),
     [hostId, sessionId]
   );
+  const toTerminal = useCallback(() => setView("terminal"), []);
   const word = headerWord(session);
   return (
     <View style={{ backgroundColor: t.bg, flex: 1 }}>
@@ -211,30 +243,34 @@ export function SessionScreen({
         </View>
       </View>
       <Unreachable hostId={hostId} />
-      {/* Both views stay made once shown, the hidden one out of sight:
-          made again, each would wait on the computer from the start. */}
-      <View style={{ display: readable ? "flex" : "none", flex: 1 }}>
-        <ReadableView
-          hostId={hostId}
-          note={note}
-          onTerminal={() => setView("terminal")}
-          sessionId={sessionId}
-        />
-      </View>
-      {terminalMade || !readable ? (
-        <View style={{ display: readable ? "none" : "flex", flex: 1 }}>
-          {view === "readable" && unavailable ? (
-            <Text style={[text.caption, { color: t.ink2, padding: 16 }]}>
-              {unavailable}
-            </Text>
-          ) : null}
-          <TerminalView
+      {/* Both views stay made and laid out once shown, the one not chosen
+          only out of sight: made again, each would wait on the computer from
+          the start, and laid out again (display: none), a long conversation
+          held the switch up for most of a second. */}
+      <View style={{ flex: 1 }}>
+        <Layer shown={readable}>
+          <ReadableShown
             hostId={hostId}
+            note={note}
+            onTerminal={toTerminal}
             sessionId={sessionId}
-            shown={!readable}
           />
-        </View>
-      ) : null}
+        </Layer>
+        {terminalMade || !readable ? (
+          <Layer shown={!readable}>
+            {view === "readable" && unavailable ? (
+              <Text style={[text.caption, { color: t.ink2, padding: 16 }]}>
+                {unavailable}
+              </Text>
+            ) : null}
+            <TerminalShown
+              hostId={hostId}
+              sessionId={sessionId}
+              shown={!readable}
+            />
+          </Layer>
+        ) : null}
+      </View>
     </View>
   );
 }
