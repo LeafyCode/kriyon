@@ -311,6 +311,28 @@ test("a note from the stream shows in the desktop's words", async () => {
   ).toBeOnTheScreen();
 });
 
+test("a receipt for this phone's typing goes once it may no longer type", async () => {
+  // Seen on a real phone: made a Viewer, it still said its typing had
+  // reached the computer, under "This phone may only watch."
+  usePhone.setState({ states: { [MAC]: state({}, "you") } });
+  await render(<TerminalView hostId={MAC} sessionId="s1" />);
+  await act(() =>
+    pageProps.onMessage({
+      nativeEvent: {
+        data: '{"type":"note","note":{"kind":"receipt","written":true}}',
+      },
+    })
+  );
+  expect(
+    screen.getByText("Your typing reached the computer.")
+  ).toBeOnTheScreen();
+  await act(() =>
+    usePhone.setState({ states: { [MAC]: state({ role: "viewer" }, "you") } })
+  );
+  expect(screen.getByText("This phone may only watch.")).toBeOnTheScreen();
+  expect(screen.queryByText("Your typing reached the computer.")).toBeNull();
+});
+
 test("a Viewer may only watch", async () => {
   usePhone.setState({ states: { [MAC]: state({ role: "viewer" }, "host") } });
   await render(<TerminalView hostId={MAC} sessionId="s1" />);

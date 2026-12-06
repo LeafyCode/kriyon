@@ -12,6 +12,7 @@ import { useEffect, useRef, useState } from "react";
 import { Pressable, Text, TextInput, View } from "react-native";
 import type { Typing } from "../../../../src/remote/hostSummary.ts";
 import {
+  askLine,
   linkLine,
   noteLine,
   typedLastLine,
@@ -129,6 +130,13 @@ export function TerminalView({
   const tailAsked = useRef(false);
   const cols = size?.cols;
   const rows = size?.rows;
+  // How this phone's typing went means nothing once it may no longer type
+  // (made a Viewer, the link down): the line under the screen goes.
+  useEffect(() => {
+    if (!mayType) {
+      setNote(null);
+    }
+  }, [mayType]);
   useEffect(() => {
     if (!mayType) {
       told.current = null;
@@ -379,9 +387,7 @@ export function TerminalView({
             padding: 12,
           }}
         >
-          <Text style={text.body}>
-            {session?.question?.text ?? "Claude asks."}
-          </Text>
+          <Text style={text.body}>{askLine(session?.question?.text)}</Text>
           <Answers
             hostId={hostId}
             onAnswered={({ line }) => setNote(line)}

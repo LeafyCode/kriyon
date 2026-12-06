@@ -97,9 +97,24 @@ export function applyScreenFrame(
   }
 }
 
-/** An honest receipt: the bytes reached the session, or that isn't known. */
+/**
+ * An honest receipt for this device's own typing: it reached the session,
+ * or that isn't known. Said as "your typing" so it never reads as someone
+ * else typing there.
+ */
 export function receiptLine(written: boolean): string {
-  return written ? "Typed on the other computer." : "Not sure it arrived.";
+  return written
+    ? "Your typing reached the computer."
+    : "Not sure your typing arrived.";
+}
+
+/**
+ * What a question asks, as its card shows it: its own words, or where to
+ * read it when they aren't known (a permission prompt like Claude's folder
+ * trust has no readable text).
+ */
+export function askLine(text: string | null | undefined): string {
+  return text?.trim() ? text : "The question is in the terminal.";
 }
 
 /** One way to answer Claude's question: the key it sends, and its label. */

@@ -10,6 +10,7 @@ import { tokens } from "../theme/tokens.ts";
 import {
   answerKeys,
   applyScreenFrame,
+  askLine,
   decodeScreenFrame,
   linkLine,
   noteLine,
@@ -40,6 +41,13 @@ export function RemoteTerminal({
   const typing = mayType && !asking;
   const lost = link?.link === "lost";
   const error = useRemoteHosts((state) => state.error);
+  // How this computer's typing went means nothing once it may no longer
+  // type (made a Viewer, the link down): the line under the screen goes.
+  useEffect(() => {
+    if (!mayType) {
+      setNote(null);
+    }
+  }, [mayType]);
 
   useEffect(() => {
     const container = containerRef.current;
@@ -121,9 +129,7 @@ export function RemoteTerminal({
       </div>
       {asking ? (
         <div style={answerStyle}>
-          <span style={titleStyle}>
-            {session?.question?.text ?? "Claude asks."}
-          </span>
+          <span style={titleStyle}>{askLine(session?.question?.text)}</span>
           {answerKeys(session?.question).map((choice) => (
             <button
               className="kr-hover-surface"

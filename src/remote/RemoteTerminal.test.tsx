@@ -213,7 +213,20 @@ test("a refusal and a receipt are said in plain words", async () => {
     screen.getByText("You don't have control of this session.")
   ).toBeTruthy();
   act(() => frames()(new Uint8Array([2, 0])));
-  expect(screen.getByText("Not sure it arrived.")).toBeTruthy();
+  expect(screen.getByText("Not sure your typing arrived.")).toBeTruthy();
+});
+
+test("a receipt for this computer's typing goes once it may no longer type", async () => {
+  useRemoteHosts.getState().linkChanged(link({}, true));
+  render(<RemoteTerminal hostId={HOST} sessionId="s1" />);
+  await act(() => Promise.resolve());
+  act(() => frames()(new Uint8Array([2, 1])));
+  expect(screen.getByText("Your typing reached the computer.")).toBeTruthy();
+  act(() =>
+    useRemoteHosts.getState().linkChanged(link({ role: "viewer" }, true, false))
+  );
+  expect(screen.getByText(ONLY_WATCH)).toBeTruthy();
+  expect(screen.queryByText("Your typing reached the computer.")).toBeNull();
 });
 
 test("a failure to show the screen or take control says why", async () => {

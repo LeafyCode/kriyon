@@ -2,6 +2,7 @@ import { expect, test, vi } from "vitest";
 import {
   answerKeys,
   applyScreenFrame,
+  askLine,
   decodeScreenFrame,
   linkLine,
   noteLine,
@@ -65,9 +66,19 @@ test("receipts and refusals draw nothing and come back as notes", () => {
   expect(term.write).not.toHaveBeenCalled();
 });
 
-test("receipts say only what is known", () => {
-  expect(receiptLine(true)).toBe("Typed on the other computer.");
-  expect(receiptLine(false)).toBe("Not sure it arrived.");
+test("receipts say only what is known, about this device's own typing", () => {
+  // Seen on a real phone: "Typed on the other computer." read as if
+  // someone else had typed, when it meant the phone's keys arrived.
+  expect(receiptLine(true)).toBe("Your typing reached the computer.");
+  expect(receiptLine(false)).toBe("Not sure your typing arrived.");
+});
+
+test("a question says what it asks, or where to read it when that isn't known", () => {
+  expect(askLine("Wait for the token?")).toBe("Wait for the token?");
+  // Claude's folder-trust prompt has no readable text: "Claude asks."
+  // under a "Claude asks" heading said nothing.
+  expect(askLine(undefined)).toBe("The question is in the terminal.");
+  expect(askLine("  ")).toBe("The question is in the terminal.");
 });
 
 test("a refusal says why in Rust's words, or plainly when it has none", () => {

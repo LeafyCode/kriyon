@@ -21,6 +21,7 @@ import type {
   ShownEntry,
   ShownKind,
 } from "../../../../src/remote/readableSummary.ts";
+import { askLine } from "../../../../src/remote/remoteScreen.ts";
 import {
   Button,
   Icon,
@@ -481,7 +482,7 @@ function questionShowing(
   if (last?.kind === "asking") {
     return { key: `${last.seq}:${last.question}`, read: last };
   }
-  const question = session.question?.text ?? "Claude asks.";
+  const question = askLine(session.question?.text);
   return {
     key: `-1:${question}`,
     unread: {

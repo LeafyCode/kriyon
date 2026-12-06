@@ -599,7 +599,10 @@ test("a question with nothing to read (a permission prompt) still gets its card,
       unavailable: null,
     })
   );
-  expect(screen.getByText("Claude asks.")).toBeOnTheScreen();
+  expect(
+    screen.getByText("The question is in the terminal.")
+  ).toBeOnTheScreen();
+  expect(screen.queryByText("Claude asks.")).toBeNull();
   expect(screen.queryByRole("button", { name: "↓" })).toBeNull();
   await fireEvent.press(
     screen.getByRole("button", { name: "Answer in the terminal" })
