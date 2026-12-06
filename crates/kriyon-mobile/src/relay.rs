@@ -106,6 +106,9 @@ pub struct RelayAccountDevice {
     pub device_key: String,
     pub name: String,
     pub platform: String,
+    /// When it last fetched a pass, as the API gives it; none: never. Tells
+    /// two devices of one name apart.
+    pub last_pass_at: Option<String>,
     /// This phone.
     pub this_phone: bool,
 }
@@ -342,6 +345,7 @@ impl MobileDevice {
                     device_id: device.device_id,
                     name: device.name,
                     platform: device.platform,
+                    last_pass_at: device.last_pass_at,
                 })
                 .collect(),
             device_limit: status.device_limit,
@@ -511,7 +515,7 @@ mod tests {
         let device = phone(&store, Some(&base));
         let me = device.id();
         let status = format!(
-            r#"{{"data":{{"subscription":null,"devices":[{{"deviceId":"d1","deviceKey":"{me}","name":"Test phone","platform":"ios"}},{{"deviceId":"d2","deviceKey":"other","name":"Mac","platform":"macos"}}],"deviceLimit":10,"blocked":false}},"meta":{{}}}}"#
+            r#"{{"data":{{"subscription":null,"devices":[{{"deviceId":"d1","deviceKey":"{me}","name":"Test phone","platform":"ios"}},{{"deviceId":"d2","deviceKey":"other","name":"Mac","platform":"macos","lastPassAt":"2026-12-06T14:00:00.000Z"}}],"deviceLimit":10,"blocked":false}},"meta":{{}}}}"#
         );
         let (base, _) = fake_api(move |line, _| match line {
             "GET /api/v1/kriyon-relay/status" => (200, status.clone()),
@@ -538,6 +542,15 @@ mod tests {
                 .map(|one| (one.name.as_str(), one.this_phone))
                 .collect::<Vec<_>>(),
             [("Test phone", true), ("Mac", false)]
+        );
+        // When each last used the relay tells two of one name apart.
+        assert_eq!(
+            account
+                .devices
+                .iter()
+                .map(|one| one.last_pass_at.as_deref())
+                .collect::<Vec<_>>(),
+            [None, Some("2026-12-06T14:00:00.000Z")]
         );
     }
 }

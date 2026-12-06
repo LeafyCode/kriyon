@@ -6,7 +6,10 @@
  */
 import { useEffect } from "react";
 import { Linking, Switch, Text, View } from "react-native";
-import { subscriptionWords } from "../../../../src/remote/relayWords.ts";
+import {
+  sameNameNote,
+  subscriptionWords,
+} from "../../../../src/remote/relayWords.ts";
 import { Button, useLook } from "../kit.tsx";
 import { usePhone } from "../state/phone.ts";
 import { useRelay } from "../state/relay.ts";
@@ -272,6 +275,9 @@ function AccountComputers() {
   if (unpaired.length === 0) {
     return null;
   }
+  // Two of one name (an old install on the same computer) say when each
+  // last used the relay, so the right one is picked.
+  const now = Date.now();
   return (
     <View style={{ gap: 8 }}>
       <Text style={text.caption}>
@@ -281,7 +287,12 @@ function AccountComputers() {
         <Button
           key={computer.deviceId}
           kind="soft"
-          label={`Pair with ${computer.name}`}
+          label={[
+            `Pair with ${computer.name}`,
+            sameNameNote(computer, unpaired, now),
+          ]
+            .filter(Boolean)
+            .join(", ")}
           onPress={() => {
             pairByAccount(computer.deviceKey).catch(() => undefined);
           }}

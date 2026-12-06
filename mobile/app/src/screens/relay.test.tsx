@@ -296,6 +296,7 @@ test("a computer on the relay account that isn't paired here can be paired witho
       {
         deviceId: "d1",
         deviceKey: MAC,
+        lastPassAt: null,
         name: "Studio",
         platform: "macos",
         thisPhone: false,
@@ -303,6 +304,7 @@ test("a computer on the relay account that isn't paired here can be paired witho
       {
         deviceId: "d2",
         deviceKey: "ef".repeat(32),
+        lastPassAt: null,
         name: "This phone",
         platform: "ios",
         thisPhone: true,
@@ -333,6 +335,50 @@ test("a computer on the relay account that isn't paired here can be paired witho
   ).toBeNull();
 });
 
+test("two computers of one name on the account say when each last used the relay", async () => {
+  // Seen on a real phone: "Pair with DESKTOP-MC19178" twice (an old
+  // install on the same PC), and nothing to tell which was which.
+  jest.useFakeTimers({ now: Date.parse("2026-12-06T15:00:00.000Z") });
+  native.relay.mockResolvedValue(view({ on: true, signedIn: true }));
+  native.relayAccount.mockResolvedValue({
+    blocked: false,
+    deviceLimit: 10,
+    devices: [
+      {
+        deviceId: "d1",
+        deviceKey: MAC,
+        lastPassAt: "2026-12-04T15:00:00.000Z",
+        name: "Studio",
+        platform: "windows",
+        thisPhone: false,
+      },
+      {
+        deviceId: "d2",
+        deviceKey: "cd".repeat(32),
+        lastPassAt: "2026-12-06T14:55:00.000Z",
+        name: "Studio",
+        platform: "windows",
+        thisPhone: false,
+      },
+    ],
+    paidUntil: null,
+    state: "active",
+  });
+  try {
+    await render(<RelaySection />);
+    expect(
+      await screen.findByRole("button", {
+        name: "Pair with Studio, used 2 days ago",
+      })
+    ).toBeOnTheScreen();
+    expect(
+      screen.getByRole("button", { name: "Pair with Studio, used 5m ago" })
+    ).toBeOnTheScreen();
+  } finally {
+    jest.useRealTimers();
+  }
+});
+
 test("a computer already paired here isn't offered again", async () => {
   connectedTo("controller");
   native.relay.mockResolvedValue(view({ on: true, signedIn: true }));
@@ -343,6 +389,7 @@ test("a computer already paired here isn't offered again", async () => {
       {
         deviceId: "d1",
         deviceKey: MAC,
+        lastPassAt: null,
         name: "Studio",
         platform: "macos",
         thisPhone: false,

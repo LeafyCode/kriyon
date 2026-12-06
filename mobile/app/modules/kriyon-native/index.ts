@@ -50,6 +50,8 @@ export interface RelayAccount {
     deviceId: string;
     /** Its endpoint id (64 hex). */
     deviceKey: string;
+    /** When it last used the relay; null: never. */
+    lastPassAt: string | null;
     name: string;
     platform: string;
     thisPhone: boolean;

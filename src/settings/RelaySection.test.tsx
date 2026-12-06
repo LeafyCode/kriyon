@@ -163,6 +163,49 @@ test("signed in, it shows the subscription, the devices and this computer", asyn
   expect(relayOpenSubscriptions).toHaveBeenCalled();
 });
 
+test("two devices of one name say when each last used the relay", async () => {
+  // Seen on a real PC: two "DESKTOP-MC19178" rows (an old install on the
+  // same PC), and nothing to tell which was which.
+  vi.useFakeTimers({
+    now: Date.parse("2026-12-06T15:00:00.000Z"),
+    shouldAdvanceTime: true,
+  });
+  try {
+    vi.mocked(relayView).mockResolvedValue(view({ signedIn: true }));
+    vi.mocked(relayAccount).mockResolvedValue({
+      ...account,
+      devices: [
+        {
+          deviceId: "d1",
+          deviceKey: MINE,
+          lastPassAt: "2026-12-06T14:55:00.000Z",
+          name: "Studio",
+          platform: "windows",
+        },
+        {
+          deviceId: "d3",
+          deviceKey: "cd".repeat(32),
+          lastPassAt: "2026-12-04T15:00:00.000Z",
+          name: "Studio",
+          platform: "windows",
+        },
+      ],
+    });
+    render(<RelaySection />);
+    expect(
+      await screen.findByText("Studio (this computer), windows, used 5m ago.")
+    ).toBeInTheDocument();
+    expect(
+      screen.getByText("Studio, windows, used 2 days ago.")
+    ).toBeInTheDocument();
+    expect(
+      screen.getByRole("button", { name: "Remove Studio, used 2 days ago" })
+    ).toBeInTheDocument();
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
 test("removing a device asks first", async () => {
   vi.mocked(relayView).mockResolvedValue(view({ signedIn: true }));
   vi.mocked(relayRemoveDevice).mockResolvedValue();

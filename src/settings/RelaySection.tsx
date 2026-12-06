@@ -6,6 +6,7 @@
  */
 import { type CSSProperties, useEffect, useState } from "react";
 import { onRelayChanged, type RelayDevice } from "../ipc/bridge.ts";
+import { sameNameNote } from "../remote/relayWords.ts";
 import {
   paid,
   RECHECK_EVERY_MS,
@@ -168,26 +169,32 @@ function RelayDevices() {
   if (!account) {
     return null;
   }
+  // Two of one name (an old install on the same computer) say when each
+  // last used the relay, so the right one is removed.
+  const now = Date.now();
   return (
     <>
-      {account.devices.map((device) => (
-        <SettingRow
-          control={
-            <button
-              aria-label={`Remove ${device.name}`}
-              className="kr-hover-surface"
-              onClick={() => setRemoving(device)}
-              style={button("ghost", "sm")}
-              type="button"
-            >
-              Remove
-            </button>
-          }
-          hint={`${device.name}${device.deviceKey === mine ? " (this computer)" : ""}, ${device.platform}.`}
-          key={device.deviceId}
-          label="Relay device"
-        />
-      ))}
+      {account.devices.map((device) => {
+        const note = sameNameNote(device, account.devices, now);
+        return (
+          <SettingRow
+            control={
+              <button
+                aria-label={`Remove ${device.name}${note ? `, ${note}` : ""}`}
+                className="kr-hover-surface"
+                onClick={() => setRemoving(device)}
+                style={button("ghost", "sm")}
+                type="button"
+              >
+                Remove
+              </button>
+            }
+            hint={`${device.name}${device.deviceKey === mine ? " (this computer)" : ""}, ${device.platform}${note ? `, ${note}` : ""}.`}
+            key={device.deviceId}
+            label="Relay device"
+          />
+        );
+      })}
       <SettingRow
         control={null}
         hint={`${account.devices.length} of ${account.deviceLimit} devices.`}
