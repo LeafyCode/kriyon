@@ -198,6 +198,22 @@ test("a computer not reached for 30 s says so, not Connecting… forever", () =>
   expect(linkWords(host({}), NOW, NOW - 60_000)).toBe("Connected · Controller");
 });
 
+test("a computer gone for 5 minutes says it can't be reached, not Reconnecting forever", () => {
+  // Seen on a real phone: "Reconnecting · last seen 14m ago" for a PC
+  // whose app had long been closed.
+  const gone = (minutes: number) =>
+    host({ lastSeenMs: NOW - minutes * 60_000, link: "lost" });
+  expect(linkWords(gone(4), NOW)).toBe(
+    "Reconnecting · last seen 4m ago · Controller"
+  );
+  expect(linkWords(gone(5), NOW)).toBe(
+    "Can't reach it now · last seen 5m ago · Controller"
+  );
+  expect(
+    linkWords(host({ lastSeenMs: NOW - 14 * 60_000, link: "connecting" }), NOW)
+  ).toBe("Can't reach it now · last seen 14m ago · Controller");
+});
+
 test("a new session's projects say how many sessions each has open, or parked", () => {
   const summary = host({
     projects: [

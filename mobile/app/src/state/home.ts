@@ -159,6 +159,30 @@ export function roleWord(role: "controller" | "viewer" | null): string | null {
 const DIAL_PATIENCE_MS = 30_000;
 
 /**
+ * How long a computer heard from before may be gone before it says it can't
+ * be reached: a dropped link comes back well within it, a closed app never.
+ */
+const GONE_PATIENCE_MS = 5 * 60_000;
+
+/**
+ * A computer heard from before and away now: reconnecting while a dropped
+ * link may still come back, then that it can't be reached; with when it
+ * was last seen, when known.
+ */
+function lostWords(lastSeenMs: number | null | undefined, nowMs: number) {
+  if (!lastSeenMs) {
+    return ["Reconnecting"];
+  }
+  const gone = nowMs - lastSeenMs >= GONE_PATIENCE_MS;
+  const words = [gone ? "Can't reach it now" : "Reconnecting"];
+  const seen = ageText(lastSeenMs, nowMs);
+  if (seen) {
+    words.push(seen === "now" ? "last seen just now" : `last seen ${seen} ago`);
+  }
+  return words;
+}
+
+/**
  * A computer's line under its name: its link, path and this phone's role.
  * `dialingSinceMs` is when dialing it began without an answer (the store's
  * `dialingSince`): a computer that is off, or no longer has Kriyon, says it
@@ -193,18 +217,9 @@ export function linkWords(
         parts.push("through the relay");
       }
       break;
-    case "lost": {
-      parts.push("Reconnecting");
-      const seen = summary.lastSeenMs
-        ? ageText(summary.lastSeenMs, nowMs)
-        : null;
-      if (seen) {
-        parts.push(
-          seen === "now" ? "last seen just now" : `last seen ${seen} ago`
-        );
-      }
+    case "lost":
+      parts.push(...lostWords(summary.lastSeenMs, nowMs));
       break;
-    }
     case "removed":
       return "Removed from that computer · pair again to use it";
     default:
