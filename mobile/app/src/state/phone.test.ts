@@ -204,6 +204,18 @@ test("each computer's state is kept as Rust last said", () => {
   expect(usePhone.getState().states[MAC]?.link).toBe("lost");
 });
 
+test("how long each computer has been dialed without an answer is kept", () => {
+  const clock = jest.spyOn(Date, "now").mockReturnValue(1000);
+  usePhone.getState().hostChanged(host({ link: "connecting" }));
+  clock.mockReturnValue(5000);
+  // Rust says it again while dialing: the wait started at the first.
+  usePhone.getState().hostChanged(host({ link: "connecting" }));
+  expect(usePhone.getState().dialingSince[MAC]).toBe(1000);
+  usePhone.getState().hostChanged(host({ link: "connected" }));
+  expect(usePhone.getState().dialingSince[MAC]).toBeUndefined();
+  clock.mockRestore();
+});
+
 test("forgetting a computer drops it and its state, and leaves its screen", async () => {
   native.forget.mockResolvedValue();
   usePhone.setState({

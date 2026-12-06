@@ -155,11 +155,26 @@ export function roleWord(role: "controller" | "viewer" | null): string | null {
   return role ? ROLE_WORDS[role] : null;
 }
 
-/** A computer's line under its name: its link, path and this phone's role. */
+/** How long a computer is dialed without an answer before it says so. */
+const DIAL_PATIENCE_MS = 30_000;
+
+/**
+ * A computer's line under its name: its link, path and this phone's role.
+ * `dialingSinceMs` is when dialing it began without an answer (the store's
+ * `dialingSince`): a computer that is off, or no longer has Kriyon, says it
+ * can't be reached instead of "Connecting…" forever.
+ */
 export function linkWords(
   summary: HostSummary | undefined,
-  nowMs: number
+  nowMs: number,
+  dialingSinceMs?: number
 ): string {
+  const waitedTooLong =
+    dialingSinceMs !== undefined && nowMs - dialingSinceMs >= DIAL_PATIENCE_MS;
+  const dialing = summary === undefined || summary.link === "connecting";
+  if (dialing && !summary?.lastSeenMs && waitedTooLong) {
+    return "Can't reach it now · still trying";
+  }
   if (!summary) {
     return "Connecting…";
   }

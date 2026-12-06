@@ -92,6 +92,7 @@ function Computer({
   const [details, setDetails] = useState(false);
   const large = useLargeText();
   const mayBrowse = usePhone((state) => !state.noFolderPicker[host.hostId]);
+  const dialingSince = usePhone((state) => state.dialingSince[host.hostId]);
   const { browseFolders, forget, show } = usePhone.getState();
   const connected = summary?.link === "connected";
   const name = summary?.hostName || host.name;
@@ -122,7 +123,7 @@ function Computer({
           <View style={{ alignItems: "center", flexDirection: "row", gap: 6 }}>
             {connected ? <Dot color={t.green} size={6} /> : null}
             <Text style={[text.caption, { color: t.ink2 }]}>
-              {linkWords(summary, now)}
+              {linkWords(summary, now, dialingSince)}
             </Text>
           </View>
         </View>

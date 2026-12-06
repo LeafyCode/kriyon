@@ -185,6 +185,19 @@ test("a computer's line says how it is linked, by which path, and its role", () 
   expect(linkWords(undefined, NOW)).toBe("Connecting…");
 });
 
+test("a computer not reached for 30 s says so, not Connecting… forever", () => {
+  const dialing = host({ link: "connecting", role: null });
+  expect(linkWords(dialing, NOW, NOW - 29_000)).toBe("Connecting…");
+  expect(linkWords(dialing, NOW, NOW - 30_000)).toBe(
+    "Can't reach it now · still trying"
+  );
+  expect(linkWords(undefined, NOW, NOW - 60_000)).toBe(
+    "Can't reach it now · still trying"
+  );
+  // Once it answers, the wait no longer counts.
+  expect(linkWords(host({}), NOW, NOW - 60_000)).toBe("Connected · Controller");
+});
+
 test("a new session's projects say how many sessions each has open, or parked", () => {
   const summary = host({
     projects: [

@@ -164,6 +164,11 @@ interface PhoneStore {
   continueUnlocked: () => void;
   deviceId: string | null;
   /**
+   * When dialing each computer began without an answer (Unix ms), while it
+   * still hasn't: how long its card has said "Connecting…".
+   */
+  dialingSince: Record<string, number>;
+  /**
    * A session's earlier output while it shows: what scrolled past in its
    * terminal (raw bytes as base64, drawn `cols` wide), or why it didn't
    * come. Both `null` while it is coming. Kept only while shown.
@@ -452,9 +457,11 @@ export const usePhone = create<PhoneStore>((set, get) => ({
     await KriyonNative.forget(hostId);
     set((state) => {
       const { [hostId]: _gone, ...states } = state.states;
+      const { [hostId]: _wait, ...dialingSince } = state.dialingSince;
       const showing =
         state.screen.kind === "session" && state.screen.hostId === hostId;
       return {
+        dialingSince,
         hosts: state.hosts.filter((one) => one.hostId !== hostId),
         screen: showing ? { kind: "home" } : state.screen,
         states,
@@ -468,9 +475,16 @@ export const usePhone = create<PhoneStore>((set, get) => ({
     });
   },
   hostChanged: (hostState) => {
-    set((state) => ({
-      states: { ...state.states, [hostState.hostId]: hostState },
-    }));
+    set((state) => {
+      const { [hostState.hostId]: since, ...others } = state.dialingSince;
+      const dialing = hostState.link === "connecting";
+      return {
+        dialingSince: dialing
+          ? { ...others, [hostState.hostId]: since ?? Date.now() }
+          : others,
+        states: { ...state.states, [hostState.hostId]: hostState },
+      };
+    });
     // A computer made this phone a Controller: the lock is on from now,
     // kept, so the next start locks before the role is heard again.
     const { appLock, setAppLock } = get();
@@ -694,6 +708,7 @@ export const usePhone = create<PhoneStore>((set, get) => ({
     }
   },
   startError: null,
+  dialingSince: {},
   states: {},
   alertsOn: true,
   alertsError: null,

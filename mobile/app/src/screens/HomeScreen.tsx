@@ -385,13 +385,16 @@ function Away({
 }) {
   const { t, text } = useLook();
   const [one] = hosts;
+  const dialingSince = usePhone((state) =>
+    one ? state.dialingSince[one.hostId] : undefined
+  );
   const title =
     hosts.length === 1
       ? states[one.hostId]?.hostName || one.name
       : `${hosts.length} computers not connected`;
   const line =
     hosts.length === 1
-      ? linkWords(states[one.hostId], now)
+      ? linkWords(states[one.hostId], now, dialingSince)
       : "Kriyon keeps trying. Pull down to try now.";
   return (
     <Pressable
