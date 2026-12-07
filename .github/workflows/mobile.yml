@@ -17,9 +17,10 @@ on:
       - crates/kriyon-push-seal/**
       - Cargo.toml
       - Cargo.lock
-      # The desktop files the phone app reads: the screen stream and themes.
-      - src/remote/remoteScreen.ts
-      - src/remote/hostSummary.ts
+      # The desktop files the phone app reads: what a paired computer sends
+      # (and the types those files import) and themes.
+      - src/remote/**
+      - src/types.ts
       - scripts/mobile/build-android.sh
       - src/theme/**
       - package.json
@@ -39,9 +40,10 @@ on:
       - crates/kriyon-push-seal/**
       - Cargo.toml
       - Cargo.lock
-      # The desktop files the phone app reads: the screen stream and themes.
-      - src/remote/remoteScreen.ts
-      - src/remote/hostSummary.ts
+      # The desktop files the phone app reads: what a paired computer sends
+      # (and the types those files import) and themes.
+      - src/remote/**
+      - src/types.ts
       - scripts/mobile/build-android.sh
       - src/theme/**
       - package.json
