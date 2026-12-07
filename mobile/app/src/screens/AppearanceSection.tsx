@@ -4,9 +4,11 @@
  * of the phone in that theme: its background, a card, a line of text and
  * its accent, so the person sees it before choosing.
  */
+import { useState } from "react";
 import { Pressable, Text, View } from "react-native";
 import { Icon, useLook } from "../kit.tsx";
 import { usePhone } from "../state/phone.ts";
+import { wordsOf } from "../state/words.ts";
 import {
   fonts,
   LOOKS,
@@ -134,9 +136,11 @@ function Choice({
 }
 
 export function AppearanceSection() {
-  const { text } = useLook();
+  const { t, text } = useLook();
   const look = usePhone((state) => state.look);
   const { setLook } = usePhone.getState();
+  // Why the last pick wasn't kept, in the store's own words.
+  const [problem, setProblem] = useState<string | null>(null);
   return (
     <View style={{ gap: 8 }}>
       <Text
@@ -161,11 +165,22 @@ export function AppearanceSection() {
             key={choice.id ?? "phone"}
             on={choice.id === look}
             onPress={() => {
-              setLook(choice.id).catch(() => undefined);
+              setProblem(null);
+              setLook(choice.id).catch((error: unknown) =>
+                setProblem(wordsOf(error))
+              );
             }}
           />
         ))}
       </View>
+      {problem ? (
+        <Text
+          accessibilityRole="alert"
+          style={[text.caption, { color: t.red, paddingHorizontal: 4 }]}
+        >
+          {problem}
+        </Text>
+      ) : null}
       <Text style={[text.caption, { paddingHorizontal: 4 }]}>
         The same themes as Kriyon on your computer. Match phone follows the
         phone's light or dark setting.

@@ -104,6 +104,17 @@ test("the phone's theme starts as the person left it, and a new one is kept", as
   expect(native.setLook).toHaveBeenLastCalledWith("nord");
 });
 
+test("a theme the phone couldn't keep goes back to the one before", async () => {
+  native.start.mockResolvedValue("ef".repeat(32));
+  native.hosts.mockResolvedValue([]);
+  native.look.mockReturnValue("dracula");
+  await usePhone.getState().start("Test phone");
+  native.setLook.mockRejectedValueOnce(new Error("store"));
+  await expect(usePhone.getState().setLook("nord")).rejects.toThrow("store");
+  // Shown as picked only while it was being kept.
+  expect(usePhone.getState().look).toBe("dracula");
+});
+
 test("alerts follow a push token renewed later: one that didn't reach Rust is said", async () => {
   native.start.mockResolvedValue(MAC);
   native.hosts.mockResolvedValue([]);

@@ -44,6 +44,7 @@ const ASKING = /^Asking/;
 const MAC = "ab".repeat(32);
 const SCANNED = /scan/i;
 const MAC_HEADER = /^Mac/;
+const NO_COMPUTERS = /^No computers yet/;
 
 const paired: PairedHost = {
   addrs: [],
@@ -110,7 +111,16 @@ const session = (
   ...over,
 });
 
+test("before the phone has read its computers, nothing says there are none", async () => {
+  // Not started yet: `hosts` is empty because nobody has read it.
+  await render(<HomeScreen />);
+  expect(screen.queryByText("No computers yet.")).toBeNull();
+  await render(<ComputersScreen />);
+  expect(screen.queryByText(NO_COMPUTERS)).toBeNull();
+});
+
 test("with no computer yet, home offers pairing", async () => {
+  usePhone.setState({ deviceId: "a09aa5f47a67beef" });
   await render(<HomeScreen />);
   expect(screen.getByText("No computers yet.")).toBeOnTheScreen();
   await fireEvent.press(
@@ -437,6 +447,32 @@ test("a computer is forgotten from its details on Computers", async () => {
   await fireEvent.press(screen.getByRole("button", { name: "Forget Mac" }));
   expect(native.forget).toHaveBeenCalledWith(MAC);
   expect(usePhone.getState().hosts).toEqual([]);
+});
+
+test("a Forget that fails says why, and the computer stays", async () => {
+  native.forget.mockRejectedValueOnce(
+    new Error("Kriyon couldn't read or save its data on this phone.")
+  );
+  usePhone.setState({ hosts: [paired], states: { [MAC]: connected } });
+  await render(<ComputersScreen />);
+  await fireEvent.press(screen.getByRole("button", { name: MAC_HEADER }));
+  await fireEvent.press(screen.getByRole("button", { name: "Forget Mac" }));
+  expect(
+    screen.getByText("Kriyon couldn't read or save its data on this phone.")
+  ).toBeOnTheScreen();
+  expect(usePhone.getState().hosts).toEqual([paired]);
+});
+
+test("a theme that couldn't be kept goes back, and says why", async () => {
+  native.setLook.mockRejectedValueOnce(
+    new Error("Kriyon couldn't read or save its data on this phone.")
+  );
+  await render(<SettingsScreen />);
+  await fireEvent.press(screen.getByRole("radio", { name: "Dracula" }));
+  expect(screen.getByRole("radio", { name: "Match phone" })).toBeChecked();
+  expect(
+    screen.getByText("Kriyon couldn't read or save its data on this phone.")
+  ).toBeOnTheScreen();
 });
 
 // The computer's own words, from the fixture Rust writes and checks.

@@ -481,6 +481,18 @@ async function runPairing(
 }
 
 /**
+ * Whether the phone has no paired computer: only once it has started and
+ * read them. Before that `hosts` is empty because nobody has looked, and
+ * saying "No computers yet" would be wrong for someone who has some.
+ */
+export function noComputers(state: {
+  deviceId: string | null;
+  hosts: readonly unknown[];
+}): boolean {
+  return state.deviceId !== null && state.hosts.length === 0;
+}
+
+/**
  * The phone app's copy of what Rust reports: this phone's id, its paired
  * computers and each one's latest state, the pairing in progress, and which
  * screen shows. Rust keeps the computers and decides; this keeps what it
@@ -880,8 +892,18 @@ export const usePhone = create<PhoneStore>((set, get) => ({
   setTerminalFit: (on) => set({ terminalFit: on }),
   look: null,
   setLook: async (id) => {
+    const before = get().look;
     set({ look: id });
-    await KriyonNative.setLook(id ?? "");
+    try {
+      await KriyonNative.setLook(id ?? "");
+    } catch (error) {
+      // Not kept: it would be gone at the next start, so it goes back now
+      // (unless another was picked meanwhile) and the caller says why.
+      if (get().look === id) {
+        set({ look: before });
+      }
+      throw error;
+    }
   },
 }));
 

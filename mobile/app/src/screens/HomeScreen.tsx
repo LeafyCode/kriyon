@@ -39,7 +39,7 @@ import {
   pillFor,
   startHost,
 } from "../state/home.ts";
-import { usePhone } from "../state/phone.ts";
+import { noComputers, usePhone } from "../state/phone.ts";
 import { fonts } from "../theme.ts";
 import { Answers } from "./Answers.tsx";
 
@@ -432,6 +432,7 @@ function Away({
 
 export function HomeScreen() {
   const hosts = usePhone((state) => state.hosts);
+  const none = usePhone(noComputers);
   const states = usePhone((state) => state.states);
   const { refresh, show } = usePhone.getState();
   const { t, text } = useLook();
@@ -495,7 +496,7 @@ export function HomeScreen() {
           title="Sessions"
         />
 
-        {hosts.length === 0 ? (
+        {none ? (
           <Card style={{ alignItems: "flex-start" }}>
             <Text style={text.title}>No computers yet.</Text>
             <Text style={text.bodyMuted}>

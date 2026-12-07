@@ -24,7 +24,8 @@ import {
   useNow,
 } from "../kit.tsx";
 import { linkWords, projectChoices, roleWord } from "../state/home.ts";
-import { usePhone } from "../state/phone.ts";
+import { noComputers, usePhone } from "../state/phone.ts";
+import { wordsOf } from "../state/words.ts";
 import { fonts } from "../theme.ts";
 
 /** "13 Nov": when a computer was paired. */
@@ -90,6 +91,8 @@ function Computer({
 }) {
   const { t, text } = useLook();
   const [details, setDetails] = useState(false);
+  // Why Forget didn't happen, in the store's own words.
+  const [problem, setProblem] = useState<string | null>(null);
   const large = useLargeText();
   const mayBrowse = usePhone((state) => !state.noFolderPicker[host.hostId]);
   const dialingSince = usePhone((state) => state.dialingSince[host.hostId]);
@@ -154,9 +157,20 @@ function Computer({
             kind="danger"
             label="Forget"
             onPress={() => {
-              forget(host.hostId).catch(() => undefined);
+              setProblem(null);
+              forget(host.hostId).catch((error: unknown) =>
+                setProblem(wordsOf(error))
+              );
             }}
           />
+          {problem ? (
+            <Text
+              accessibilityRole="alert"
+              style={[text.caption, { color: t.red, width: "100%" }]}
+            >
+              {problem}
+            </Text>
+          ) : null}
         </View>
       ) : null}
 
@@ -231,6 +245,7 @@ function Computer({
 
 export function ComputersScreen() {
   const hosts = usePhone((state) => state.hosts);
+  const none = usePhone(noComputers);
   const states = usePhone((state) => state.states);
   const { show } = usePhone.getState();
   const { t, text } = useLook();
@@ -263,7 +278,7 @@ export function ComputersScreen() {
           }
           title="Computers"
         />
-        {hosts.length === 0 ? (
+        {none ? (
           <Text style={[text.bodyMuted, { paddingHorizontal: 4 }]}>
             No computers yet. On the computer, open Settings › Remote access ›
             Pair a device, then tap Pair.
