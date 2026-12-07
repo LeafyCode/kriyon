@@ -187,11 +187,21 @@ impl RemoteRuntime {
     /// # Errors
     /// When remote access is off.
     pub async fn start_pairing(&self, role: Role) -> Result<PairingInvite, String> {
+        self.start_pairing_from(role, std::time::Instant::now())
+            .await
+    }
+
+    /// [`Self::start_pairing`], its five minutes counted from `started`.
+    async fn start_pairing_from(
+        &self,
+        role: Role,
+        started: std::time::Instant,
+    ) -> Result<PairingInvite, String> {
         let running = self.running.lock().await;
         let running = running.as_ref().ok_or("remote access is off")?;
         // A fresh secret each time, kept in memory only.
         let secret = crate::endpoint::generate_secret_key();
-        running.host.start_pairing(secret, role);
+        running.host.start_pairing_from(secret, role, started);
         *running.pairing.lock().await = Pairing {
             role: Some(role),
             attempt: None,
@@ -413,6 +423,7 @@ async fn accept_loop(
                 });
             }
             Accepted::Pair(link) => {
+                let host = Arc::clone(&host);
                 let pairing = Arc::clone(&pairing);
                 let on_code_wanted = Arc::clone(&on_code_wanted);
                 let audit = Arc::clone(&audit);
@@ -422,8 +433,9 @@ async fn accept_loop(
                         return;
                     };
                     let name = attempt.name().to_string();
+                    let device = attempt.device();
                     audit(AuditEvent::PairingAsked {
-                        device: attempt.device(),
+                        device,
                         name: name.clone(),
                         by_account: attempt.by_account(),
                     });
@@ -436,9 +448,31 @@ async fn accept_loop(
                         pairing.attempt = Some(attempt);
                     }
                     on_code_wanted(name);
+                    expire_unanswered(&host, &pairing, device).await;
                 });
             }
         }
+    }
+}
+
+/// Wait out the pairing `device` took. If its code was never typed, tell
+/// the device and close its connection: nothing else would, and it would
+/// wait on, holding one of the few pairing links. An attempt that was
+/// answered, stopped or replaced meanwhile is no longer held, or not over.
+async fn expire_unanswered(host: &Host, pairing: &Mutex<Pairing>, device: EndpointId) {
+    tokio::time::sleep(host.pairing_time_left().unwrap_or_default()).await;
+    let unanswered = {
+        let mut pairing = pairing.lock().await;
+        match &pairing.attempt {
+            Some(attempt) if attempt.device() == device && attempt.is_over() => {
+                pairing.attempt.take()
+            }
+            _ => None,
+        }
+    };
+    if let Some(attempt) = unanswered {
+        // A device that can't be told has gone already.
+        let _ = attempt.expire().await;
     }
 }
 
@@ -1225,6 +1259,58 @@ mod tests {
             assert_eq!(rt.pairing_status_after(valid).await, PairingStatus::Expired);
             rt.stop_pairing().await;
             assert_eq!(rt.pairing_status().await, PairingStatus::Idle);
+        });
+    }
+
+    /// A device took the pairing and the person never typed its code: when
+    /// the pairing's time is up the device is told and its connection
+    /// closed, instead of being left waiting on a link nothing will answer.
+    #[test]
+    fn a_device_whose_code_was_never_typed_is_refused_when_the_pairing_expires() {
+        run(async {
+            let rt = Arc::new(RemoteRuntime::default());
+            let store = Arc::new(Store::default());
+            let names = Arc::new(StdMutex::new(Vec::new()));
+            rt.turn_on(setup(&store, &names).await).await.expect("on");
+            // A pairing with half a second left of its five minutes.
+            let nearly_over = kriyon_remote::link_policy::PAIRING_VALID_FOR
+                .saturating_sub(std::time::Duration::from_millis(500));
+            let started = std::time::Instant::now()
+                .checked_sub(nearly_over)
+                .expect("a clock five minutes old");
+            let qr = rt
+                .start_pairing_from(Role::Viewer, started)
+                .await
+                .expect("pairing")
+                .to_qr_text();
+            let scanned = PairingInvite::from_qr_text(&qr).expect("reads");
+            let phone = Device::bind(&LinkConfig {
+                bind: loopback(),
+                ..LinkConfig::new([2; 32])
+            })
+            .await
+            .expect("binds");
+            let pairing = phone
+                .pair(
+                    host_addr(&scanned).expect("addr"),
+                    &scanned.secret,
+                    "Test phone",
+                )
+                .await
+                .expect("proof accepted");
+            let told = tokio::time::timeout(std::time::Duration::from_secs(5), pairing.finish())
+                .await
+                .expect("told when the time is up, not left waiting");
+            assert_eq!(
+                told,
+                Err(crate::LinkError::Refused(RefuseReason::NotPaired))
+            );
+            // The attempt is let go (its place among the pairing links
+            // with it); the person still sees that it expired.
+            assert_eq!(rt.pairing_status().await, PairingStatus::Expired);
+            let running = rt.running.lock().await;
+            let running = running.as_ref().expect("on");
+            assert!(running.pairing.lock().await.attempt.is_none());
         });
     }
 

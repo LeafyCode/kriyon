@@ -276,6 +276,11 @@ impl Host {
     /// secret and role until it is used, burned, expired or stopped. A new
     /// pairing replaces one still pending.
     pub fn start_pairing(&self, secret: PairingSecret, role: Role) {
+        self.start_pairing_from(secret, role, Instant::now());
+    }
+
+    /// [`Self::start_pairing`], its time counted from `started`.
+    pub(crate) fn start_pairing_from(&self, secret: PairingSecret, role: Role, started: Instant) {
         if !self
             .shared
             .accepting
@@ -283,7 +288,7 @@ impl Host {
         {
             return;
         }
-        *lock(&self.shared.pairing) = Some(PendingPairing::new(secret, role, Instant::now()));
+        *lock(&self.shared.pairing) = Some(PendingPairing::new(secret, role, started));
         self.shared.offer();
     }
 
@@ -822,6 +827,36 @@ impl PairAttempt {
     #[must_use]
     pub fn by_account(&self) -> bool {
         self.by_account
+    }
+
+    /// Whether this attempt's pairing is over: out of time or burned, or
+    /// stopped or replaced by a newer one.
+    #[must_use]
+    pub fn is_over(&self) -> bool {
+        match lock(&self.shared.pairing).as_ref() {
+            Some(pending) if pending.secret() == &self.secret => {
+                pending.time_left(Instant::now()).is_zero()
+            }
+            _ => true,
+        }
+    }
+
+    /// The pairing ran out with no code typed: tell the device `Refused` and
+    /// close its connection, as a burned pairing does.
+    ///
+    /// # Errors
+    /// A [`LinkError`] if the device can't be told.
+    pub async fn expire(mut self) -> Result<(), LinkError> {
+        let refused = PairToDevice::Refused {
+            reason: RefuseReason::NotPaired,
+        };
+        farewell(
+            &self.connection,
+            &mut self.writer,
+            &refused,
+            CloseCode::NotPaired,
+        )
+        .await
     }
 
     /// The person typed `entered`. On the right code, `store` saves the
