@@ -10,6 +10,8 @@ import {
   onSessionScreen,
   reportDrained,
   resizePty,
+  type SessionScreen,
+  sessionScreen,
   writeStdin,
 } from "../ipc/bridge.ts";
 import { useLayout } from "../state/layout.ts";
@@ -539,11 +541,9 @@ export function Terminal({
     // person types here, Rust puts the window's size back and it fits again.
     let deviceSize = false;
     let screenClosed = false;
+    let screenHeard = false;
     let stopScreen: (() => void) | undefined;
-    onSessionScreen((screen) => {
-      if (screen.sessionId !== sessionId) {
-        return;
-      }
+    const takeScreen = (screen: Omit<SessionScreen, "sessionId">): void => {
       const wasDeviceSize = deviceSize;
       ({ deviceSize } = screen);
       keepBottomInSight(container, deviceSize);
@@ -554,6 +554,13 @@ export function Terminal({
         // size, which tells it back, so fitting on every telling loops.
         syncSize();
       }
+    };
+    onSessionScreen((screen) => {
+      if (screen.sessionId !== sessionId) {
+        return;
+      }
+      screenHeard = true;
+      takeScreen(screen);
     })
       .then((stop) => {
         if (screenClosed) {
@@ -562,6 +569,17 @@ export function Terminal({
           stopScreen = stop;
         }
       })
+      .catch(() => undefined);
+    // Rust tells a size only when it changes, so a terminal that mounts
+    // while a device's size already stands (a session a phone started, an
+    // app restart) asks for it once. A change heard meanwhile is newer.
+    sessionScreen(sessionId)
+      .then((screen) => {
+        if (!(screenHeard || screenClosed)) {
+          takeScreen(screen);
+        }
+      })
+      // No such session yet: it has the window's size, as assumed.
       .catch(() => undefined);
 
     // Registered (not chained on this call's promise) so a pty revived by a

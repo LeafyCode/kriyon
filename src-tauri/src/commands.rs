@@ -1014,6 +1014,26 @@ pub fn resize_pty(
         .host_resize(&id, engine.as_ref(), (cols, rows))
 }
 
+/// Session `id`'s screen size as its own view here takes it now: what the
+/// `session-screen` event last told, for a terminal that mounts after it (a
+/// device's size may already stand, and the event comes only on a change).
+///
+/// # Errors
+/// Returns an error string if the session is unknown.
+// Signature is dictated by Tauri's command macro (State + by-value args).
+#[allow(clippy::needless_pass_by_value)]
+#[tauri::command]
+pub fn session_screen(
+    state: tauri::State<'_, AppState>,
+    id: String,
+) -> Result<crate::session_writer::HostScreen, String> {
+    let id = SessionId(id);
+    // Only a session this run holds: asking after any other id would make a
+    // gate for it.
+    engine_of(&state, &id)?;
+    Ok(state.writers.screen_of(&id))
+}
+
 /// Close the session, removing it from state and [Tree stop]ping its daemon —
 /// whether or not this run ever attached to it.
 ///

@@ -261,9 +261,13 @@ pub(crate) fn refresh_needs_you_badge<R: tauri::Runtime>(handle: &tauri::AppHand
 /// How often the background ticker runs. Everything slower is expressed as a
 /// multiple of this, in [`SAMPLE_EVERY_N_TICKS`].
 const TICK_INTERVAL: std::time::Duration = std::time::Duration::from_secs(2);
-/// Remote heartbeats every 7 s (`kriyon_remote::link_policy::HEARTBEAT_EVERY`)
-/// on the 2 s tick: every 6 s, so a beat is never late.
-const REMOTE_HEARTBEAT_EVERY_N_TICKS: u64 = 3;
+/// How many ticks between remote heartbeats: as many whole ticks as fit in
+/// `kriyon_remote::link_policy::HEARTBEAT_EVERY`, so a beat is never late
+/// (7 s on the 2 s tick: every 6 s). Worked out from the two, never by hand.
+const REMOTE_HEARTBEAT_EVERY_N_TICKS: u64 =
+    kriyon_remote::link_policy::HEARTBEAT_EVERY.as_secs() / TICK_INTERVAL.as_secs();
+// A tick longer than the heartbeat would make this 0, and no beat would go.
+const _: () = assert!(REMOTE_HEARTBEAT_EVERY_N_TICKS >= 1);
 
 /// How many ticks between [Session footprint] samples and [Sleeping session]
 /// passes — 6s: fresh enough for a sidebar chip, cheap enough to never matter
@@ -489,12 +493,10 @@ pub fn run() {
                 let screen = shower.state::<AppState>().writers.screen_of(id);
                 let _ = shower.emit(
                     "session-screen",
-                    serde_json::json!({
-                        "sessionId": id.0,
-                        "cols": screen.cols,
-                        "rows": screen.rows,
-                        "deviceSize": screen.device_size,
-                    }),
+                    session_writer::SessionScreenEvent {
+                        session_id: &id.0,
+                        screen,
+                    },
                 );
             });
             app.state::<kriyon_remote_link::host_runtime::RemoteRuntime>()
@@ -610,6 +612,7 @@ pub fn run() {
             commands::create_session,
             commands::write_stdin,
             commands::resize_pty,
+            commands::session_screen,
             commands::request_repaint,
             commands::close_session,
             commands::sleep_idle_sessions,

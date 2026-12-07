@@ -7,6 +7,7 @@ import {
   openPath,
   resizePty,
   revealPath,
+  sessionScreen,
   writeStdin,
 } from "../ipc/bridge.ts";
 import { attachTerminal, ensureSession } from "./sessionHost.ts";
@@ -135,6 +136,9 @@ vi.mock("../ipc/bridge", () => ({
   writeStdin: vi.fn(),
   resizePty: vi.fn(),
   reportDrained: vi.fn(),
+  sessionScreen: vi.fn(() =>
+    Promise.resolve({ cols: 100, deviceSize: false, rows: 30 })
+  ),
   onSessionScreen: vi.fn((cb: (screen: SessionScreen) => void) => {
     screenHolder.current = cb;
     return Promise.resolve(() => {
@@ -577,6 +581,52 @@ test("while a device's size stands, the view takes it; then fits its window agai
   });
   expect(fitHolder.current).toHaveBeenCalled();
   expect(pane.style.justifyContent).toBe("");
+});
+
+// A phone typed last, then this session's terminal mounts (opened here for
+// the first time, or after a restart): no size change comes to tell it.
+test("a terminal that mounts while a device's size stands takes that size", async () => {
+  vi.mocked(sessionScreen).mockResolvedValueOnce({
+    cols: 60,
+    deviceSize: true,
+    rows: 20,
+  });
+  render(<Terminal active cwd="/work" sessionId="sess-uuid" />);
+  await waitFor(() => expect(sizeSyncHolder.current).toBeDefined());
+  const term = termHolder.current as unknown as {
+    resize: ReturnType<typeof vi.fn>;
+  };
+  await waitFor(() => expect(term.resize).toHaveBeenCalledWith(60, 20));
+  expect(sessionScreen).toHaveBeenCalledWith("sess-uuid");
+  // The window's size is told, and the view stays at the device's.
+  fitHolder.current?.mockClear();
+  sizeSyncHolder.current?.();
+  expect(fitHolder.current).not.toHaveBeenCalled();
+});
+
+test("a size heard meanwhile wins over the one asked for at mount", async () => {
+  let answer: (screen: Omit<SessionScreen, "sessionId">) => void = () =>
+    undefined;
+  vi.mocked(sessionScreen).mockReturnValueOnce(
+    new Promise((resolve) => {
+      answer = resolve;
+    })
+  );
+  render(<Terminal active cwd="/work" sessionId="sess-uuid" />);
+  await waitFor(() => expect(screenHolder.current).toBeDefined());
+  const term = termHolder.current as unknown as {
+    resize: ReturnType<typeof vi.fn>;
+  };
+  screenHolder.current?.({
+    cols: 100,
+    deviceSize: false,
+    rows: 30,
+    sessionId: "sess-uuid",
+  });
+  // The older answer, from before the person typed here, arrives late.
+  answer({ cols: 60, deviceSize: true, rows: 20 });
+  await Promise.resolve();
+  expect(term.resize).not.toHaveBeenCalled();
 });
 
 test("does not fit or push a PTY size while the pane is hidden", async () => {

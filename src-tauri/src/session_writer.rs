@@ -58,13 +58,26 @@ type OnResize = Arc<dyn Fn(&SessionId) + Send + Sync>;
 
 /// A session's screen size as the desktop's own view of it takes it: a
 /// device's size while it stands (so its lines don't wrap there), else the
-/// window's. Sent as the `session-screen` event.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// window's. Sent as the `session-screen` event, and given by the
+/// `session_screen` command.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct HostScreen {
     pub cols: u16,
     pub rows: u16,
     /// The size is a device's, not this window's.
     pub device_size: bool,
+}
+
+/// The `session-screen` event: a [`HostScreen`] and the session it is of,
+/// as the window reads it (`SessionScreen` in `src/ipc/bridge.ts`). The
+/// screen's own fields are the command's, so the two can't drift apart.
+#[derive(Clone, Copy, Debug, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SessionScreenEvent<'a> {
+    pub session_id: &'a str,
+    #[serde(flatten)]
+    pub screen: HostScreen,
 }
 
 /// One session's gate as the host's one check sees it, copied out from under
@@ -745,6 +758,29 @@ mod tests {
         // The person types: control and the window's size come back.
         writers.host_write(&id, &engine, b"x").expect("typed");
         assert_eq!(*heard.lock(), 2, "the window's size put back");
+    }
+
+    /// The window reads one shape for a screen's size, told as an event or
+    /// asked for: the event is the command's answer with the session's id.
+    #[test]
+    fn the_screen_event_is_the_screen_with_its_session() {
+        let screen = HostScreen {
+            cols: 60,
+            rows: 20,
+            device_size: true,
+        };
+        assert_eq!(
+            serde_json::to_value(screen).expect("json"),
+            serde_json::json!({ "cols": 60, "rows": 20, "deviceSize": true })
+        );
+        assert_eq!(
+            serde_json::to_value(SessionScreenEvent {
+                session_id: "s1",
+                screen,
+            })
+            .expect("json"),
+            serde_json::json!({ "sessionId": "s1", "cols": 60, "rows": 20, "deviceSize": true })
+        );
     }
 
     /// The desktop's own view of a session takes a device's size while it
