@@ -747,20 +747,29 @@ impl Store {
             .optional()?)
     }
 
-    /// Mark `device`'s start `request_id` failed: a resend within the day is
-    /// refused the same way, and never starts a session nobody waits for.
+    /// `device`'s start `request_id` failed before `session_id`'s shell
+    /// opened: mark it failed (a resend within the day is refused the same
+    /// way, and never starts a session nobody waits for) and drop the
+    /// session's row.
     ///
     /// # Errors
-    /// Returns [`StoreError::Sqlite`] if the statement fails.
+    /// Returns [`StoreError::Sqlite`] if either statement fails; then
+    /// neither is done.
     pub fn fail_remote_start(
         &self,
         device: &[u8; 32],
         request_id: &[u8; 16],
+        session_id: &str,
     ) -> Result<(), StoreError> {
-        self.conn.execute(
+        // One transaction: a record still saying "made" keeps naming a
+        // session that is there, and one marked failed leaves no row.
+        let failing = self.conn.unchecked_transaction()?;
+        failing.execute(
             "UPDATE remote_starts SET failed = 1 WHERE device_id = ?1 AND request_id = ?2",
             rusqlite::params![hex(device), hex(request_id)],
         )?;
+        failing.execute("DELETE FROM sessions WHERE id = ?1", [session_id])?;
+        failing.commit()?;
         Ok(())
     }
 
@@ -1365,12 +1374,70 @@ mod tests {
             );
         }
 
+        /// A start as it stands when its shell failed to open: recorded, and
+        /// its session's row written.
+        fn a_start_under_way(s: &Store) -> String {
+            let session = super::sample_session();
+            s.upsert_project(&super::sample_project()).expect("project");
+            s.upsert_session(&session).expect("session");
+            s.record_remote_start(&PHONE, &[5; 16], &session.id, 0)
+                .expect("records");
+            session.id
+        }
+
+        #[test]
+        fn a_failed_start_loses_its_row_and_is_marked_failed_together() {
+            let s = store();
+            let id = a_start_under_way(&s);
+            s.fail_remote_start(&PHONE, &[5; 16], &id).expect("marks");
+            assert_eq!(
+                s.remote_start(&PHONE, &[5; 16], 1).expect("reads"),
+                Some(RemoteStartRecord::Failed)
+            );
+            assert_eq!(s.session_row(&id).expect("reads"), None);
+        }
+
+        /// A record left saying "made" must keep naming a session that is
+        /// there, or a resend is given a session nobody can open.
+        #[test]
+        fn a_start_that_cant_be_marked_failed_keeps_its_session_row() {
+            let s = store();
+            let id = a_start_under_way(&s);
+            // The mark can't be written.
+            s.conn
+                .execute_batch(
+                    "CREATE TRIGGER no_mark BEFORE UPDATE ON remote_starts
+                     BEGIN SELECT RAISE(ABORT, 'disk full'); END;",
+                )
+                .expect("trigger");
+            assert!(s.fail_remote_start(&PHONE, &[5; 16], &id).is_err());
+            assert!(s.session_row(&id).expect("reads").is_some());
+        }
+
+        #[test]
+        fn a_row_that_cant_go_leaves_the_start_as_it_was() {
+            let s = store();
+            let id = a_start_under_way(&s);
+            s.conn
+                .execute_batch(
+                    "CREATE TRIGGER no_delete BEFORE DELETE ON sessions
+                     BEGIN SELECT RAISE(ABORT, 'disk full'); END;",
+                )
+                .expect("trigger");
+            assert!(s.fail_remote_start(&PHONE, &[5; 16], &id).is_err());
+            assert_eq!(
+                s.remote_start(&PHONE, &[5; 16], 1).expect("reads"),
+                Some(RemoteStartRecord::Made(id)),
+                "never half done: marked failed with its row still there"
+            );
+        }
+
         #[test]
         fn a_start_that_failed_stays_failed_for_a_day() {
             let s = store();
             s.record_remote_start(&PHONE, &[5; 16], "s1", 0)
                 .expect("records");
-            s.fail_remote_start(&PHONE, &[5; 16]).expect("marks");
+            s.fail_remote_start(&PHONE, &[5; 16], "s1").expect("marks");
             assert_eq!(
                 s.remote_start(&PHONE, &[5; 16], DAY_MS - 1).expect("reads"),
                 Some(RemoteStartRecord::Failed),

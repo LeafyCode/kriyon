@@ -96,10 +96,12 @@ pub fn record(
 }
 
 /// The start failed: the request stays failed for the day, so a resend is
-/// refused the same way, and the session's row goes.
+/// refused the same way, and the session's row goes. Both or neither: when
+/// the store can't be written the start stays as recorded, its row with it.
 pub fn fail(store: &Store, device: &EndpointId, request_id: &[u8; 16], session_id: &str) {
-    let _ = store.fail_remote_start(device, request_id);
-    let _ = store.delete_session(session_id);
+    if let Err(why) = store.fail_remote_start(device, request_id, session_id) {
+        eprintln!("kriyon: a failed remote start couldn't be marked failed: {why}");
+    }
 }
 
 #[cfg(test)]
