@@ -43,6 +43,10 @@ export interface SessionSummary {
   projectId: string;
   /** The open question while `dialogOpen`. */
   question?: SessionQuestion | null;
+  /** When that question was asked (the computer's time, as text): tells
+   *  it from another that reads the same. `null` with no question, or from
+   *  a computer that doesn't say. */
+  questionAskedAt?: string | null;
   /** When the running turn began (Unix ms), while running. */
   runningSinceMs?: number | null;
   standing: StandingState;

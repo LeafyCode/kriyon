@@ -61,7 +61,8 @@ export function questionShowing(
   }
   const question = askLine(session?.question?.text);
   return {
-    key: `-1:${question}`,
+    // When it was asked too: two prompts that read alike are two questions.
+    key: `-1:${session?.questionAskedAt ?? ""}:${question}`,
     unread: {
       header: "",
       kind: "asking",
@@ -72,23 +73,70 @@ export function questionShowing(
   };
 }
 
+/** How an answer went, held to the question (its key) the line is about. */
+export interface AnswerLine extends Answered {
+  about: string | null;
+}
+
+/**
+ * The line for how an answer went, held to its question: the one showing
+ * when it was tapped (`tapped`, its key), or, for an answer not sent
+ * because the question changed, the one showing instead (`instead`).
+ */
+export function answerLine(
+  how: Answered,
+  tapped: string | null,
+  instead: string | null
+): AnswerLine {
+  return { ...how, about: how.changedTo === undefined ? tapped : instead };
+}
+
+/**
+ * `line`, while it belongs under the question showing (`showing`, its
+ * key): how an answer went shows until another question does.
+ */
+export function lineUnder(
+  line: AnswerLine | null,
+  showing: string | null
+): AnswerLine | null {
+  return line && (!showing || line.about === showing) ? line : null;
+}
+
+/**
+ * The key of the question a session shows on Home now, where nothing is
+ * read: from the computer's summary alone, as the store has it.
+ */
+export function homeQuestionKey(
+  hostId: string,
+  sessionId: string
+): string | null {
+  const session = usePhone
+    .getState()
+    .states[hostId]?.sessions.find((one) => one.id === sessionId);
+  return questionShowing(undefined, session).key;
+}
+
 /** The question a session shows now, as the store has it. */
 function showingNow(
   hostId: string,
   sessionId: string
 ): {
+  /** When the computer says it was asked, when it says. */
+  askedAt: string | null;
   key: string | null;
   question: SessionQuestion | null;
   /** The entry it was read from, when it was read. */
   seq: number | null;
 } {
   const { readable, states } = usePhone.getState();
+  const session = states[hostId]?.sessions.find((one) => one.id === sessionId);
   const { key, read, unread } = questionShowing(
     readable[readableKey(hostId, sessionId)]?.entries,
-    states[hostId]?.sessions.find((one) => one.id === sessionId)
+    session
   );
   const showing = read ?? unread;
   return {
+    askedAt: session?.questionAskedAt ?? null,
     key,
     question:
       showing?.kind === "asking"
@@ -115,22 +163,36 @@ function sameQuestion(
 }
 
 /**
+ * Which question the person saw, beyond its words: the entry it was read
+ * from (the readable view), and when the computer says it was asked (Home,
+ * where nothing is read).
+ */
+export interface SeenAs {
+  askedAt?: string | null;
+  seq?: number | null;
+}
+
+/** Whether both are known and not the same. */
+function differ<T>(one: T | null | undefined, other: T | null): boolean {
+  return one !== null && one !== undefined && other !== null && one !== other;
+}
+
+/**
  * Answer `tapped`, the question the person saw, with `answer`: show the
  * session's screen, send the key once the screen has come and the question
  * is still that one, hear the computer's word on it, then give the screen
  * up again.
  *
- * `tappedSeq` is the entry the question was read from, when it was read
- * (the readable view): two prompts that read alike are then told apart by
- * it. From Home, where nothing is read, only the words and choices can
- * tell them apart.
+ * `seen` tells two prompts that read alike apart. With neither of its
+ * parts known (a computer whose Kriyon doesn't say when a question was
+ * asked), only the words and choices can.
  */
 export function answerSeen(
   hostId: string,
   sessionId: string,
   answer: AnswerKey,
   tapped: SessionQuestion,
-  tappedSeq: number | null = null
+  seen: SeenAs = {}
 ): Promise<Answered> {
   const { hideScreen, showScreen } = usePhone.getState();
   return new Promise((resolve) => {
@@ -149,9 +211,10 @@ export function answerSeen(
     /** The screen came: send the key, if the question is still the one. */
     const send = () => {
       const now = showingNow(hostId, sessionId);
-      // Another entry asks now: another question, whatever its words.
+      // Another entry asks now, or one asked at another time: another
+      // question, whatever its words.
       const another =
-        tappedSeq !== null && now.seq !== null && tappedSeq !== now.seq;
+        differ(seen.seq, now.seq) || differ(seen.askedAt, now.askedAt);
       if (another || !sameQuestion(tapped, now.question)) {
         finish({
           changedTo: now.key,

@@ -255,6 +255,12 @@ never waits on a network write. A full session queue means [Skip ahead]
     (else the [Work report]'s summary) in at most 2 lines and 200 bytes.
   - `diff: Option<Diff { files, added, removed }>`: what the main agent's
     file changes in that turn came to; `None` when nothing changed.
+  - `question_asked_at: Option<String>`: when the question showing was
+    asked (the hook's time, as text, at most 40 bytes). It tells the
+    question from another that reads the same, so a device holds an answer
+    tapped on one back from the other. `None` with no question, when the
+    hook gave no time, or from a host that doesn't send it: a device then
+    goes by the question's text and options.
 
   Built only from what the host holds cheaply: the hooks' pending question
   and current tool, the [Activity log]'s last turn and the companion's last

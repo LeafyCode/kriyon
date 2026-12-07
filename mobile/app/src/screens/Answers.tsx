@@ -103,6 +103,8 @@ function ChoiceRow({
 type Seen =
   | { question: SessionQuestion | null | undefined; screenOn: true }
   | {
+      /** When the computer says the question was asked, when it says. */
+      askedAt?: string | null;
       question: SessionQuestion;
       screenOn: false;
       /** The entry the question was read from, when it was read. */
@@ -133,7 +135,10 @@ export function Answers({
     }
     // One answer at a time while the screen comes for it.
     setAnswering(true);
-    answerSeen(hostId, sessionId, answer, seen.question, seen.seq ?? null)
+    answerSeen(hostId, sessionId, answer, seen.question, {
+      askedAt: seen.askedAt,
+      seq: seen.seq,
+    })
       .then(onAnswered)
       .finally(() => setAnswering(false));
   };

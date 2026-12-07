@@ -30,7 +30,13 @@ import {
   useLook,
   useNow,
 } from "../kit.tsx";
-import type { Answered } from "../state/answer.ts";
+import {
+  type AnswerLine,
+  answerLine,
+  homeQuestionKey,
+  lineUnder,
+  questionShowing,
+} from "../state/answer.ts";
 import {
   homeLists,
   linkWords,
@@ -165,7 +171,11 @@ function AskingCard({
 }) {
   const { t, text } = useLook();
   const { question } = session;
-  const [answered, setAnswered] = useState<Answered | null>(null);
+  const [answered, setAnswered] = useState<AnswerLine | null>(null);
+  const showingKey = questionShowing(undefined, session).key;
+  // The card stays when Claude asks again at once: the line is not about
+  // that question.
+  const line = lineUnder(answered, showingKey);
   const here =
     summary?.role === "controller" && (question?.options.length ?? 0) > 0;
   const shown = question?.options.slice(0, 2) ?? [];
@@ -182,8 +192,17 @@ function AskingCard({
       {question ? <Text style={text.body}>{question.text}</Text> : null}
       {here && question ? (
         <Answers
+          askedAt={session.questionAskedAt}
           hostId={host.hostId}
-          onAnswered={setAnswered}
+          onAnswered={(how) =>
+            setAnswered(
+              answerLine(
+                how,
+                showingKey,
+                homeQuestionKey(host.hostId, session.id)
+              )
+            )
+          }
           question={question}
           screenOn={false}
           sessionId={session.id}
@@ -219,12 +238,12 @@ function AskingCard({
           />
         </>
       )}
-      {answered ? (
+      {line ? (
         <Text
           accessibilityLiveRegion="polite"
-          style={[text.caption, { color: answered.ok ? t.ink2 : t.red }]}
+          style={[text.caption, { color: line.ok ? t.ink2 : t.red }]}
         >
-          {answered.line}
+          {line.line}
         </Text>
       ) : null}
     </Card>

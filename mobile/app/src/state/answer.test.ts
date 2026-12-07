@@ -119,7 +119,7 @@ test("the key is held back when another question with the same words took its pl
     },
   });
   usePhone.setState({ states: { [MAC]: asking(tapped) }, ...read(5) });
-  const answered = answerSeen(MAC, "s1", YES, tapped, 5);
+  const answered = answerSeen(MAC, "s1", YES, tapped, { seq: 5 });
   // Answered at the computer; the next prompt asks the same.
   usePhone.setState(read(9));
   screenFrame(SCREEN);
@@ -129,6 +129,48 @@ test("the key is held back when another question with the same words took its pl
     ok: false,
   });
   expect(native.input).not.toHaveBeenCalled();
+});
+
+test("an answer tapped on Home is held back when a later question with the same words took its place", async () => {
+  // Nothing is read on Home: when each was asked tells the two apart.
+  const tapped = { options: ["Yes", "No"], text: "Allow Bash?" };
+  const askedAt = (at: string): { states: Record<string, HostSummary> } => {
+    const summary = asking(tapped);
+    return {
+      states: {
+        [MAC]: {
+          ...summary,
+          sessions: summary.sessions.map((one) => ({
+            ...one,
+            questionAskedAt: at,
+          })),
+        },
+      },
+    };
+  };
+  usePhone.setState(askedAt("2026-07-02T10:00:00Z"));
+  const answered = answerSeen(MAC, "s1", YES, tapped, {
+    askedAt: "2026-07-02T10:00:00Z",
+  });
+  // Answered at the computer; the next prompt asks the same.
+  usePhone.setState(askedAt("2026-07-02T10:00:09Z"));
+  screenFrame(SCREEN);
+  expect(await answered).toEqual({
+    changedTo: "-1:2026-07-02T10:00:09Z:Allow Bash?",
+    line: "The question changed, so your answer wasn't sent.",
+    ok: false,
+  });
+  expect(native.input).not.toHaveBeenCalled();
+});
+
+test("a computer that doesn't say when a question was asked still gets the answer", async () => {
+  // An older Kriyon on the computer: only the words can tell.
+  const question = { options: ["Yes", "No"], text: "Allow Bash?" };
+  usePhone.setState({ states: { [MAC]: asking(question) } });
+  const answered = answerSeen(MAC, "s1", YES, question, { askedAt: null });
+  screenFrame(SCREEN);
+  screenFrame(WRITTEN);
+  expect(await answered).toEqual({ line: "Answered.", ok: true });
 });
 
 test("a question with no words is still the same question", async () => {
@@ -150,7 +192,7 @@ test("the key is held back when the choices changed, even under the same words",
     .hostChanged(asking({ options: ["No", "Yes"], text: "Go on?" }));
   screenFrame(SCREEN);
   expect(await answered).toEqual({
-    changedTo: "-1:Go on?",
+    changedTo: "-1::Go on?",
     line: "The question changed, so your answer wasn't sent.",
     ok: false,
   });

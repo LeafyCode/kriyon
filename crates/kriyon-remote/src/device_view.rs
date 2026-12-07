@@ -507,6 +507,9 @@ pub struct SessionSummary {
     pub running_since_ms: Option<i64>,
     pub turn_summary: Option<String>,
     pub diff: Option<crate::message::Diff>,
+    /// When the question showing was asked, as the host sent it: `None`
+    /// with no question, or from a host that doesn't say.
+    pub question_asked_at: Option<String>,
 }
 
 /// A host's [Plan limits] as Home shows them: the window nearest its limit.
@@ -645,6 +648,7 @@ pub fn host_summary(
                     running_since_ms: session.running_since_ms,
                     turn_summary: session.turn_summary.clone(),
                     diff: session.diff,
+                    question_asked_at: session.question_asked_at.clone(),
                 }
             })
             .collect(),
@@ -1442,6 +1446,7 @@ mod tests {
             activity: None,
             running_since_ms: None,
             turn_summary: None,
+            question_asked_at: None,
             diff: None,
         }
     }
@@ -1829,6 +1834,7 @@ mod tests {
             activity: Some("Bash · pnpm test".into()),
             running_since_ms: Some(4),
             turn_summary: None,
+            question_asked_at: None,
             diff: None,
         };
         HostView {
@@ -1844,6 +1850,7 @@ mod tests {
                         text: "Which db?".into(),
                         options: vec!["Postgres".into(), "SQLite".into()],
                     }),
+                    question_asked_at: Some("2026-07-02T10:00:00Z".into()),
                     activity: None,
                     running_since_ms: None,
                     turn_summary: Some("Fixed it.".into()),

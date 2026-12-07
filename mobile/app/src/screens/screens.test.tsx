@@ -8,6 +8,7 @@ import type { HostSummary } from "../../../../src/remote/hostSummary.ts";
 import {
   KriyonNative,
   type PairedHost,
+  type ScreenFrameEvent,
 } from "../../modules/kriyon-native/index.ts";
 import { usePhone } from "../state/phone.ts";
 import { ComputersScreen } from "./ComputersScreen.tsx";
@@ -171,6 +172,84 @@ test("a Controller answers Claude's question on home itself", async () => {
     "onScreenFrame",
     expect.any(Function)
   );
+});
+
+test("how an answer went on home doesn't stay under the next question", async () => {
+  // Claude asks again at once, in the same words: the card stays, and
+  // "Answered." under it would say the new question was dealt with.
+  const question = { options: ["Yes", "No"], text: "Allow Bash?" };
+  const asked = (questionAskedAt: string) => ({
+    hosts: [paired],
+    states: {
+      [MAC]: {
+        ...connected,
+        sessions: [
+          {
+            ...connected.sessions[0],
+            mayType: true,
+            question,
+            questionAskedAt,
+          },
+        ],
+      } as HostSummary,
+    },
+  });
+  usePhone.setState(asked("2026-07-02T10:00:00Z"));
+  await render(<HomeScreen />);
+  await fireEvent.press(screen.getByRole("button", { name: "1. Yes" }));
+  const heard = native.addListener.mock.calls.find(
+    ([name]) => name === "onScreenFrame"
+  )?.[1] as unknown as (event: ScreenFrameEvent) => void;
+  const frame = (bytes: number[]) =>
+    act(() =>
+      heard({ frame: new Uint8Array(bytes), hostId: MAC, sessionId: "s1" })
+    );
+  // The screen comes, the key goes, and the computer says it arrived.
+  await frame([1, 0, 80, 0, 24, 0]);
+  await frame([2, 1]);
+  expect(await screen.findByText("Answered.")).toBeOnTheScreen();
+  await act(() => usePhone.setState(asked("2026-07-02T10:00:09Z")));
+  expect(screen.getByText("Allow Bash?")).toBeOnTheScreen();
+  expect(screen.queryByText("Answered.")).toBeNull();
+});
+
+test("an answer held back on home says so under the question that took its place", async () => {
+  const question = { options: ["Yes", "No"], text: "Allow Bash?" };
+  const asked = (questionAskedAt: string) => ({
+    hosts: [paired],
+    states: {
+      [MAC]: {
+        ...connected,
+        sessions: [
+          {
+            ...connected.sessions[0],
+            mayType: true,
+            question,
+            questionAskedAt,
+          },
+        ],
+      } as HostSummary,
+    },
+  });
+  usePhone.setState(asked("2026-07-02T10:00:00Z"));
+  await render(<HomeScreen />);
+  await fireEvent.press(screen.getByRole("button", { name: "1. Yes" }));
+  const heard = native.addListener.mock.calls.find(
+    ([name]) => name === "onScreenFrame"
+  )?.[1] as unknown as (event: ScreenFrameEvent) => void;
+  // Answered at the computer; the next prompt asks the same.
+  await act(() => usePhone.setState(asked("2026-07-02T10:00:09Z")));
+  await act(() =>
+    heard({
+      frame: new Uint8Array([1, 0, 80, 0, 24, 0]),
+      hostId: MAC,
+      sessionId: "s1",
+    })
+  );
+  expect(native.input).not.toHaveBeenCalled();
+  expect(
+    await screen.findByText("The question changed, so your answer wasn't sent.")
+  ).toBeOnTheScreen();
 });
 
 test("a Viewer's question opens where it is answered, with its first two options shown", async () => {

@@ -34,6 +34,7 @@
           "options": ["Postgres", "SQLite"],
           "text": "Which db?"
         },
+        "questionAskedAt": "2026-07-02T10:00:00Z",
         "runningSinceMs": null,
         "standing": "awaiting_input",
         "status": "waiting",
@@ -52,6 +53,7 @@
         "needsYou": false,
         "projectId": "p1",
         "question": null,
+        "questionAskedAt": null,
         "runningSinceMs": 4,
         "standing": "running",
         "status": "running",

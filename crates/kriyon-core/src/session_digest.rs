@@ -20,6 +20,8 @@ pub const QUESTION_MAX: usize = 300;
 pub const SUMMARY_MAX: usize = 200;
 /// The most lines of a finished turn's summary.
 const SUMMARY_LINES: usize = 2;
+/// The most characters of a question's time: a timestamp, with room.
+const ASKED_AT_MAX: usize = 40;
 
 /// Claude's question while its dialog shows: its text and options, in order.
 /// Inside a nested record and not nested itself, so it can't grow (spec §3).
@@ -84,6 +86,10 @@ pub struct SessionDigest {
     pub turn_summary: Option<String>,
     /// What the last turn changed, once it ended; `None` when nothing.
     pub diff: Option<Diff>,
+    /// When the question showing was asked (the hook's time): tells it from
+    /// another that reads the same. `None` with no question, or when the
+    /// hook gave no time.
+    pub question_asked_at: Option<String>,
 }
 
 /// The [Session digest] of `facts`.
@@ -109,6 +115,12 @@ pub fn digest(facts: &DigestFacts<'_>) -> SessionDigest {
                 .filter(|line| !line.is_empty())
         }),
         diff: ended.and_then(|turn| diff_of(&turn.changes)),
+        // A time, from the hook: redacted and cut as every text a device
+        // is sent.
+        question_asked_at: facts
+            .asking
+            .and_then(|ask| ask.asked_at.as_deref())
+            .map(|at| cut(&redact(at), ASKED_AT_MAX)),
     }
 }
 
@@ -224,6 +236,33 @@ mod tests {
         );
         assert_eq!(question.options, vec!["Postgres", "SQLite"]);
         assert_eq!(digest(&facts(SessionStatus::Waiting)).question, None);
+    }
+
+    #[test]
+    fn two_questions_that_read_the_same_are_told_apart_by_when_they_were_asked() {
+        let asked = |at: &str| AskShown {
+            header: String::new(),
+            question: "Allow Bash?".into(),
+            options: vec!["Yes".into(), "No".into()],
+            asked_at: Some(at.into()),
+        };
+        let (first, second) = (asked("2026-07-02T10:00:00Z"), asked("2026-07-02T10:00:09Z"));
+        let shown = |ask: &AskShown| {
+            digest(&DigestFacts {
+                asking: Some(ask),
+                ..facts(SessionStatus::Waiting)
+            })
+        };
+        assert_eq!(shown(&first).question, shown(&second).question);
+        assert_eq!(
+            shown(&first).question_asked_at.as_deref(),
+            Some("2026-07-02T10:00:00Z")
+        );
+        assert_ne!(shown(&first), shown(&second));
+        assert_eq!(
+            digest(&facts(SessionStatus::Waiting)).question_asked_at,
+            None
+        );
     }
 
     #[test]

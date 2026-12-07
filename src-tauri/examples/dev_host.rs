@@ -445,6 +445,7 @@ impl ServeHost for DevApp {
                 activity: None,
                 running_since_ms: None,
                 turn_summary: None,
+                question_asked_at: None,
                 diff: None,
             }
         };

@@ -2537,6 +2537,7 @@ mod tests {
                 activity: None,
                 running_since_ms: None,
                 turn_summary: None,
+                question_asked_at: None,
                 diff: None,
             };
             // The first device hears no sessions; one starts before the
@@ -2577,6 +2578,7 @@ mod tests {
                 activity: None,
                 running_since_ms: None,
                 turn_summary: None,
+                question_asked_at: None,
                 diff: None,
             };
             let ids = |list: &[SessionInfo]| -> Vec<String> {

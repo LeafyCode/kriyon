@@ -103,6 +103,11 @@ pub struct SessionInfo {
     pub turn_summary: Option<String>,
     /// What the last turn changed.
     pub diff: Option<Diff>,
+    /// When the question showing was asked: tells it from another that
+    /// reads the same, so an answer tapped on one never lands on the other.
+    /// `None` with no question, or from a host that doesn't say (appended
+    /// later: an older host's record reads as `None`).
+    pub question_asked_at: Option<String>,
 }
 
 impl From<SessionListEntry> for SessionInfo {
@@ -124,6 +129,7 @@ impl From<SessionListEntry> for SessionInfo {
             running_since_ms,
             turn_summary,
             diff,
+            question_asked_at,
         } = digest;
         Self {
             id,
@@ -144,6 +150,7 @@ impl From<SessionListEntry> for SessionInfo {
             running_since_ms,
             turn_summary,
             diff,
+            question_asked_at,
         }
     }
 }
@@ -778,6 +785,7 @@ mod tests {
             activity: None,
             running_since_ms: None,
             turn_summary: None,
+            question_asked_at: None,
             diff: None,
         }
     }
@@ -830,6 +838,7 @@ mod tests {
                 activity: Some("Bash · pnpm test".into()),
                 running_since_ms: Some(1_699_999_999_000),
                 turn_summary: Some("Fixed it.".into()),
+                question_asked_at: Some("2026-07-02T10:00:00Z".into()),
                 diff: Some(Diff {
                     files: 2,
                     added: 10,
@@ -856,6 +865,7 @@ mod tests {
                 activity: Some("Bash · pnpm test".into()),
                 running_since_ms: Some(1_699_999_999_000),
                 turn_summary: Some("Fixed it.".into()),
+                question_asked_at: Some("2026-07-02T10:00:00Z".into()),
                 diff: Some(Diff {
                     files: 2,
                     added: 10,
@@ -1276,6 +1286,19 @@ mod tests {
         for (outcome, expected) in outcomes.into_iter().zip(0..) {
             assert_eq!(tag(&outcome), expected, "{outcome:?}");
         }
+    }
+
+    /// A host from before a question's time was sent: its record ends one
+    /// field sooner, and reads as a question with no time.
+    #[test]
+    fn a_session_from_a_host_that_sends_no_question_time_reads_without_one() {
+        let mut record = postcard::to_allocvec(&info()).expect("encodes");
+        // The last field, `None`: one zero byte.
+        assert_eq!(record.pop(), Some(0));
+        let mut bytes = vec![3, u8::try_from(record.len()).expect("small")];
+        bytes.extend_from_slice(&record);
+        let read: ToDevice = postcard::from_bytes(&bytes).expect("decodes");
+        assert_eq!(read, ToDevice::SessionStatus { session: info() });
     }
 
     /// Session entries and readable-view entries are nested records (spec
