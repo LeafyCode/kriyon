@@ -196,8 +196,13 @@ pub struct DevicePairingStart {
     pub finish: crate::device::DevicePairing,
 }
 
+/// How long a link's last word is waited on before the link closes anyway:
+/// a host that just went away never takes it.
+const LAST_WORD_WAIT: Duration = Duration::from_secs(2);
+
 /// How long the device waits on the host's heartbeat, and how often it
-/// looks: the spec's timing, shortened only by tests.
+/// looks: the spec's timing, shortened only by tests
+/// (`DeviceRuntime::with_timing`, behind `test-support`).
 #[derive(Clone, Copy, Debug)]
 pub struct Timing {
     /// Quiet this long and the host counts as lost.
@@ -370,9 +375,11 @@ struct OpenSession {
     reader: JoinHandle<()>,
 }
 
-/// Where the host's answer to a write goes: whether it reached the PTY, or
-/// why it was refused.
-type AnswerSlot = Arc<std::sync::Mutex<Option<(u32, AnswerTo)>>>;
+/// Where the host's answers to composes go, by write id: whether each
+/// reached the PTY, or why it was refused. Every compose still waiting has
+/// its own place, so a second one sent before the first is answered doesn't
+/// take the first's.
+type AnswerSlot = Arc<std::sync::Mutex<HashMap<u32, AnswerTo>>>;
 
 /// Told how a write went.
 type AnswerTo = tokio::sync::oneshot::Sender<Result<bool, RefuseReason>>;
@@ -399,9 +406,14 @@ fn fresh_write_id() -> u32 {
 
 /// The answer slot, locked: poison is only another thread's panic, and the
 /// slot is a plain value.
-fn waiter(slot: &AnswerSlot) -> std::sync::MutexGuard<'_, Option<(u32, AnswerTo)>> {
+fn waiter(slot: &AnswerSlot) -> std::sync::MutexGuard<'_, HashMap<u32, AnswerTo>> {
     slot.lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+/// Have `to` told how write `write_id` went, when the host says.
+fn wait_for_answer(slot: &AnswerSlot, write_id: u32, to: AnswerTo) {
+    waiter(slot).insert(write_id, to);
 }
 
 /// How long a compose waits for the host's answer: it types the text, then
@@ -427,9 +439,11 @@ impl OpenSession {
     }
 }
 
+#[cfg(any(test, feature = "test-support"))]
 impl DeviceRuntime {
     /// A device side that counts a host lost on other than the spec's
-    /// timing: for tests that can't wait 20 s.
+    /// timing: for tests that can't wait 20 s. Only with `test-support`:
+    /// an app always runs on the spec's timing, [`Timing::default`].
     #[must_use]
     pub fn with_timing(timing: Timing) -> Self {
         Self {
@@ -437,7 +451,9 @@ impl DeviceRuntime {
             ..Self::default()
         }
     }
+}
 
+impl DeviceRuntime {
     /// Dial from this device's one endpoint, which may also host. An
     /// endpoint rebuilt with the same key (a new relay pass) replaces the
     /// closed one it follows.
@@ -654,6 +670,26 @@ impl DeviceRuntime {
         if let Some(old) = old {
             old.abort();
         }
+    }
+
+    /// This device forgets `host`: while still linked, the host is told to
+    /// forget this device's push token as the link's last word (it would go
+    /// on waking a device that no longer lists it), then the link ends as
+    /// [`Self::disconnect`]. A host that isn't linked now can't be told: its
+    /// token runs out by itself, or goes when the device is removed there.
+    pub async fn forget_host(&self, host: &EndpointId) {
+        let control = match self.host(host).await {
+            Ok(conn) => conn.conn.lock().await.control.clone(),
+            Err(_) => None,
+        };
+        if let Some(control) = control {
+            let mut control = control.lock().await;
+            if control.send(&FromDevice::ForgetPushToken).await.is_ok() {
+                // Closing at once could drop it: wait for the host to have it.
+                let _ = tokio::time::timeout(LAST_WORD_WAIT, control.delivered()).await;
+            }
+        }
+        self.disconnect(host).await;
     }
 
     /// Stop staying connected to `host`.
@@ -1126,15 +1162,23 @@ impl DeviceRuntime {
             let open = c.sessions.get(session).ok_or(DeviceError::NotOpen)?;
             Arc::clone(&open.answer)
         };
-        // One waits at a time: a newer compose takes the answer. Only its
-        // own answer counts, never one to typing in the terminal.
+        // Only its own answer counts: never one to typing in the terminal,
+        // nor another compose's.
         let write_id = fresh_write_id();
-        *waiter(&slot) = Some((write_id, told));
-        self.write(host, session, |screen, epoch| {
-            screen.compose(epoch, text, write_id)
-        })
-        .await?;
-        match tokio::time::timeout(COMPOSE_ANSWER_WAIT, answer).await {
+        wait_for_answer(&slot, write_id, told);
+        let sent = self
+            .write(host, session, |screen, epoch| {
+                screen.compose(epoch, text, write_id)
+            })
+            .await;
+        if let Err(why) = sent {
+            waiter(&slot).remove(&write_id);
+            return Err(why);
+        }
+        let heard = tokio::time::timeout(COMPOSE_ANSWER_WAIT, answer).await;
+        // Answered or not, it waits no longer.
+        waiter(&slot).remove(&write_id);
+        match heard {
             Ok(Ok(Ok(true))) => Ok(()),
             Ok(Ok(Ok(false))) => Err(DeviceError::Link(
                 "It didn't reach that computer's terminal.".into(),
@@ -1888,9 +1932,6 @@ async fn read_session(
     }
 }
 
-/// Tell the compose waiting in `answer` how its write went, if one of
-/// `events` is its own answer: another write's (typing in the terminal)
-/// never is.
 /// A part of the earlier output: joined to what came before it, and handed
 /// to whoever waits once the last is in (or when the parts don't join up).
 fn take_history(history: &HistorySlot, message: &ToDevice) {
@@ -1907,6 +1948,9 @@ fn take_history(history: &HistorySlot, message: &ToDevice) {
     }
 }
 
+/// Tell each compose waiting in `answer` how its write went, when one of
+/// `events` is its own answer: another write's (typing in the terminal)
+/// never is.
 fn tell_answer(answer: &AnswerSlot, events: &[ScreenEvent]) {
     for event in events {
         let told = match event {
@@ -1916,11 +1960,8 @@ fn tell_answer(answer: &AnswerSlot, events: &[ScreenEvent]) {
             ScreenEvent::WriteRefused { write_id, reason } => (*write_id, Err(*reason)),
             _ => continue,
         };
-        let mut waiting = waiter(answer);
-        if waiting.as_ref().is_some_and(|(id, _)| *id == told.0) {
-            if let Some((_, to)) = waiting.take() {
-                let _ = to.send(told.1);
-            }
+        if let Some(to) = waiter(answer).remove(&told.0) {
+            let _ = to.send(told.1);
         }
     }
 }
@@ -2201,7 +2242,7 @@ mod tests {
     fn a_compose_hears_only_its_own_answer() {
         let answer: AnswerSlot = Arc::default();
         let (to, mut told) = tokio::sync::oneshot::channel();
-        *waiter(&answer) = Some((5, to));
+        wait_for_answer(&answer, 5, to);
         // Typing in the terminal answered first: not the compose's.
         tell_answer(
             &answer,
@@ -2220,6 +2261,41 @@ mod tests {
             }],
         );
         assert_eq!(told.try_recv(), Ok(Err(RefuseReason::DialogOpen)));
+    }
+
+    #[test]
+    fn two_composes_each_hear_their_own_answer() {
+        // A second message sent before the first is answered: both wait,
+        // and neither takes the other's place.
+        let answer: AnswerSlot = Arc::default();
+        let (first, mut first_told) = tokio::sync::oneshot::channel();
+        let (second, mut second_told) = tokio::sync::oneshot::channel();
+        wait_for_answer(&answer, 5, first);
+        wait_for_answer(&answer, 6, second);
+        tell_answer(
+            &answer,
+            &[ScreenEvent::InputAck {
+                epoch: EPOCH,
+                written: true,
+                write_id: 5,
+            }],
+        );
+        assert_eq!(
+            first_told.try_recv(),
+            Ok(Ok(true)),
+            "the first heard its own"
+        );
+        assert!(second_told.try_recv().is_err(), "the second still waits");
+        tell_answer(
+            &answer,
+            &[ScreenEvent::InputAck {
+                epoch: EPOCH,
+                written: true,
+                write_id: 6,
+            }],
+        );
+        assert_eq!(second_told.try_recv(), Ok(Ok(true)));
+        assert!(waiter(&answer).is_empty(), "nothing is kept once answered");
     }
 
     #[test]

@@ -9,31 +9,11 @@ use std::sync::Arc;
 
 use kriyon_relay_client::runtime::{RelayView, SignInView};
 use kriyon_remote::message::SignInAnswer;
-use kriyon_remote_link::keys::SecretVault;
 
-use crate::device::{json, MobileDevice, MobileError, PhoneStore};
+use crate::device::{json, MobileDevice, MobileError};
 
 /// The store key of the relay's sign-in, switch and pass.
 pub const RELAY_KEY: &str = "relay";
-
-/// The relay's item in the phone's store, as the relay client keeps it.
-pub(crate) struct StoreSecret(pub(crate) Arc<dyn PhoneStore>);
-
-impl SecretVault for StoreSecret {
-    fn read(&self) -> Result<Option<Vec<u8>>, String> {
-        self.0.read(RELAY_KEY.into()).map_err(|e| e.to_string())
-    }
-
-    fn write(&self, secret: &[u8]) -> Result<(), String> {
-        self.0
-            .write(RELAY_KEY.into(), secret.to_vec())
-            .map_err(|e| e.to_string())
-    }
-
-    fn remove(&self) -> Result<(), String> {
-        self.0.remove(RELAY_KEY.into()).map_err(|e| e.to_string())
-    }
-}
 
 /// A device sign-in in progress: show the code; the page opens in the
 /// phone's browser.
@@ -387,6 +367,7 @@ mod tests {
 
     use super::*;
     use crate::device::tests::{loopback, run, Memory, Seen};
+    use crate::device::PhoneStore;
 
     fn phone(store: &Arc<Memory>, api: Option<&str>) -> Arc<MobileDevice> {
         MobileDevice::start_with(

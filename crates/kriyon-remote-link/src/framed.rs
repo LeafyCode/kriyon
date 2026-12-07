@@ -102,4 +102,14 @@ impl<M: Wire> MessageWriter<M> {
         // Already finished or reset: nothing more would be sent anyway.
         let _ = self.send.finish();
     }
+
+    /// Finish the stream and wait until the other side has all of it (or
+    /// stopped reading): for a last message before the connection closes,
+    /// which closing at once could drop. Bound the wait: a peer that went
+    /// away never answers.
+    pub async fn delivered(&mut self) {
+        self.finish();
+        // Stopped by the peer or the connection gone: nothing more to wait for.
+        let _ = self.send.stopped().await;
+    }
 }

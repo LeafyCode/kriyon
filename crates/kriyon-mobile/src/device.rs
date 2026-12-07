@@ -252,22 +252,38 @@ fn store_error(error: &StoreError) -> MobileError {
     }
 }
 
-/// The device key, kept in the phone's store.
-struct StoreVault<'a>(&'a dyn PhoneStore);
+/// One item of the phone's store, by its key, as a vault: the device key
+/// ([`DEVICE_KEY`]), and the relay's sign-in, switch and pass
+/// (`relay::RELAY_KEY`).
+struct StoreItem {
+    store: Arc<dyn PhoneStore>,
+    key: &'static str,
+}
 
-impl SecretVault for StoreVault<'_> {
+impl StoreItem {
+    fn new(store: &Arc<dyn PhoneStore>, key: &'static str) -> Self {
+        Self {
+            store: Arc::clone(store),
+            key,
+        }
+    }
+}
+
+impl SecretVault for StoreItem {
     fn read(&self) -> Result<Option<Vec<u8>>, String> {
-        self.0.read(DEVICE_KEY.into()).map_err(|e| e.to_string())
+        self.store.read(self.key.into()).map_err(|e| e.to_string())
     }
 
     fn write(&self, secret: &[u8]) -> Result<(), String> {
-        self.0
-            .write(DEVICE_KEY.into(), secret.to_vec())
+        self.store
+            .write(self.key.into(), secret.to_vec())
             .map_err(|e| e.to_string())
     }
 
     fn remove(&self) -> Result<(), String> {
-        self.0.remove(DEVICE_KEY.into()).map_err(|e| e.to_string())
+        self.store
+            .remove(self.key.into())
+            .map_err(|e| e.to_string())
     }
 }
 
@@ -512,12 +528,17 @@ impl Shared {
 
     /// Give `host` the push token, sealed for it to the push sender's
     /// newest key (fetched each time, so a rotated key is taken up on the
-    /// next link). Nothing to give, or no sender: done.
+    /// next link). Nothing to give, or no sender: done. While alerts are
+    /// off the computer is told to forget the token instead: one that was
+    /// away when they were turned off still holds it.
     async fn send_push(&self, host: EndpointId) -> Result<(), MobileError> {
-        if self.alerts_off.load(std::sync::atomic::Ordering::SeqCst) {
+        let Some(url) = self.push_url.clone() else {
             return Ok(());
+        };
+        if self.alerts_off.load(std::sync::atomic::Ordering::SeqCst) {
+            return Ok(self.device.forget_push_token(&host).await?);
         }
-        let (Some(push), Some(url)) = (locked(&self.push).clone(), self.push_url.clone()) else {
+        let Some(push) = locked(&self.push).clone() else {
             return Ok(());
         };
         let key = crate::push::fetch_sender_key(&url)
@@ -824,7 +845,7 @@ impl MobileDevice {
         relay_api: Option<&str>,
     ) -> Result<Arc<Self>, MobileError> {
         let secret = load_or_create(
-            &StoreVault(store.as_ref()),
+            &StoreItem::new(&store, DEVICE_KEY),
             kriyon_remote_link::endpoint::generate_secret_key,
         )
         .map_err(|e| MobileError::Store {
@@ -842,7 +863,7 @@ impl MobileDevice {
         let relay = RelaySetup::mobile(relay_api).map(|setup| {
             Arc::new(RelayRuntime::new(
                 Some(setup),
-                Box::new(crate::relay::StoreSecret(Arc::clone(&store))),
+                Box::new(StoreItem::new(&store, crate::relay::RELAY_KEY)),
             ))
         });
         let this = ThisDevice {
@@ -1030,8 +1051,10 @@ impl MobileDevice {
         }))
     }
 
-    /// Forget a paired computer: its link ends and it is removed from the
-    /// store. It stays paired on the computer until removed there.
+    /// Forget a paired computer: it is removed from the store and its link
+    /// ends, the computer told first to forget this phone's push token, so
+    /// it sends no more alerts here. It stays paired on the computer until
+    /// removed there.
     ///
     /// # Errors
     /// An id that isn't one, or the store failed.
@@ -1042,7 +1065,7 @@ impl MobileDevice {
             .update_hosts(|hosts| without_host(hosts, &host_id))?;
         let device = Arc::clone(&self.shared.device);
         self.shared
-            .on_runtime(async move { device.disconnect(&id).await })
+            .on_runtime(async move { device.forget_host(&id).await })
             .await
     }
 
@@ -2203,6 +2226,125 @@ pub(crate) mod tests {
             })
             .collect();
         assert_eq!(kinds, ["token", "forget", "token"]);
+    }
+
+    /// A paired computer's side of a link just made: welcomed, its control
+    /// stream ready to read what the phone says next.
+    async fn welcomed(
+        host: &Host,
+    ) -> (
+        kriyon_remote_link::framed::MessageWriter<kriyon_remote::message::ToDevice>,
+        kriyon_remote_link::framed::MessageReader<kriyon_remote::message::FromDevice>,
+    ) {
+        let Accepted::Remote(link) = tokio::time::timeout(WAIT, host.accept())
+            .await
+            .expect("in time")
+            .expect("open")
+        else {
+            panic!("the paired phone");
+        };
+        let (mut out, mut control) = link.accept_stream().await.expect("control");
+        let _hello = control.next().await;
+        out.send(&kriyon_remote::message::ToDevice::Welcome {
+            host_name: "Test Mac".into(),
+            protocol_minor: 0,
+            role: Role::Controller,
+            sessions: vec![],
+        })
+        .await
+        .expect("welcome");
+        (out, control)
+    }
+
+    /// Whether the phone's next word on its push token is to forget it.
+    async fn told_to_forget(
+        control: &mut kriyon_remote_link::framed::MessageReader<kriyon_remote::message::FromDevice>,
+    ) -> bool {
+        use kriyon_remote::codec::Decoded;
+        use kriyon_remote::message::FromDevice;
+        loop {
+            match tokio::time::timeout(WAIT, control.next())
+                .await
+                .expect("in time")
+            {
+                Ok(Some(Decoded::Message(FromDevice::ForgetPushToken))) => return true,
+                Ok(Some(Decoded::Message(FromDevice::PushToken { .. }))) => return false,
+                Ok(Some(_)) => {}
+                other => panic!("the link ended with no word on the token: {other:?}"),
+            }
+        }
+    }
+
+    /// A computer that was away when alerts were turned off still holds the
+    /// token: it is told to forget it when it next links, not left to send
+    /// alerts to a phone whose Alerts switch says Off.
+    #[test]
+    fn a_computer_that_links_while_alerts_are_off_is_told_to_forget_the_token() {
+        let store = Arc::new(Memory::default());
+        store
+            .write(ALERTS_OFF_KEY.into(), vec![1])
+            .expect("alerts off, from an earlier run");
+        let device = MobileDevice::start_with(
+            Arc::clone(&store) as Arc<dyn PhoneStore>,
+            Arc::new(Seen::default()),
+            "Test phone".into(),
+            loopback(),
+            Some(crate::push::tests::fake_sender_replies(vec![])),
+            None,
+        )
+        .expect("starts");
+        let roles = Arc::new(Roles::default());
+        let forgot = run(async move {
+            let host = paired_host(&device, &roles).await;
+            let (_out, mut control) = welcomed(&host).await;
+            told_to_forget(&mut control).await
+        });
+        assert!(forgot);
+    }
+
+    /// Forgetting a computer has it forget the push token first: it would
+    /// go on alerting this phone about a computer it no longer lists.
+    #[test]
+    fn forgetting_a_computer_has_it_forget_the_push_token() {
+        use kriyon_remote::push::push_public_key;
+        let key = (
+            200,
+            format!(
+                r#"{{"key_id":3,"public_key":"{}"}}"#,
+                kriyon_remote::message::hex(&push_public_key(&[9; 32]))
+            ),
+        );
+        let store = Arc::new(Memory::default());
+        let device = MobileDevice::start_with(
+            Arc::clone(&store) as Arc<dyn PhoneStore>,
+            Arc::new(Seen::default()),
+            "Test phone".into(),
+            loopback(),
+            Some(crate::push::tests::fake_sender_replies(vec![key])),
+            None,
+        )
+        .expect("starts");
+        let roles = Arc::new(Roles::default());
+        let (given, forgot) = run({
+            let device = Arc::clone(&device);
+            async move {
+                device
+                    .set_push_token("apns-token".into(), "apns".into())
+                    .await
+                    .expect("kept");
+                let host = paired_host(&device, &roles).await;
+                let (_out, mut control) = welcomed(&host).await;
+                let given = !told_to_forget(&mut control).await;
+                let host_id = kriyon_remote::message::hex(&host.id());
+                // The computer reads as the phone hangs up, as a real one does.
+                let (forgotten, forgot) =
+                    tokio::join!(device.forget(host_id), told_to_forget(&mut control));
+                forgotten.expect("forgotten");
+                (given, forgot)
+            }
+        });
+        assert!(given, "the token was given on the link");
+        assert!(forgot, "and taken back before the link ended");
     }
 
     #[test]
