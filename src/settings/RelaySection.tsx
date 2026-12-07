@@ -11,7 +11,6 @@ import {
   paid,
   RECHECK_EVERY_MS,
   SAME_ACCOUNT_NOTE,
-  SIGN_IN_EXPIRED,
   subscribeLabel,
   subscriptionLine,
   useRelay,
@@ -24,6 +23,7 @@ import { Switch } from "../ui/Switch.tsx";
 import {
   errorTextStyle,
   rowHintStyle,
+  rowStyle,
   SettingGroup,
   SettingRow,
 } from "./SettingParts.tsx";
@@ -32,7 +32,8 @@ const blockStyle: CSSProperties = {
   display: "flex",
   flexDirection: "column",
   gap: tokens.space.md,
-  padding: "14px 18px",
+  // A settings row's own padding: the block sits in the same card.
+  padding: rowStyle.padding,
 };
 
 const actionsStyle: CSSProperties = {
@@ -57,7 +58,9 @@ const monoStyle: CSSProperties = {
  * or the code while the browser waits for the person. */
 function SignInBlock() {
   const signIn = useRelay((state) => state.view?.signIn ?? null);
-  const expired = useRelay((state) => state.view?.problem === SIGN_IN_EXPIRED);
+  const expired = useRelay(
+    (state) => state.view?.problemKind === "signInExpired"
+  );
   const { cancelSignIn, openSignInPage, signIn: start } = useRelay.getState();
   if (signIn) {
     return (

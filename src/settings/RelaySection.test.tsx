@@ -43,6 +43,7 @@ const view = (over: Partial<RelayView> = {}): RelayView => ({
   on: false,
   passExpiresAt: null,
   problem: null,
+  problemKind: null,
   signedIn: false,
   signIn: null,
   ...over,
@@ -117,7 +118,11 @@ test("signed out, it offers the device sign-in and says the same-account rule", 
 
 test("a code that ran out offers a new one", async () => {
   vi.mocked(relayView).mockResolvedValue(
-    view({ problem: "The sign-in code ran out. Start again" })
+    // Rust says the code ran out; the words beside it are free to change.
+    view({
+      problem: "The code is no longer good",
+      problemKind: "signInExpired",
+    })
   );
   vi.mocked(relaySignIn).mockResolvedValue({
     userCode: "NEWCODE1",

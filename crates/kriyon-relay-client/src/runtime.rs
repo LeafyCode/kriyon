@@ -141,7 +141,30 @@ pub enum RelayProblem {
     SignInExpired,
 }
 
+/// Which kind of thing went wrong: what the settings decide by (after
+/// `SignInExpired` a new code is the way on), never the words of
+/// `problem`, which are for reading only.
+#[derive(Clone, Copy, Debug, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub enum ProblemKind {
+    Api,
+    Relay,
+    SignInDenied,
+    SignInExpired,
+}
+
 impl RelayProblem {
+    /// Its kind, for the settings to decide by.
+    #[must_use]
+    pub fn kind(self) -> ProblemKind {
+        match self {
+            Self::Api(_) => ProblemKind::Api,
+            Self::Relay(_) => ProblemKind::Relay,
+            Self::SignInDenied => ProblemKind::SignInDenied,
+            Self::SignInExpired => ProblemKind::SignInExpired,
+        }
+    }
+
     /// The message the person sees.
     #[must_use]
     pub fn message(self) -> String {
@@ -204,6 +227,8 @@ pub struct RelayView {
     pub on: bool,
     pub sign_in: Option<SignInView>,
     pub problem: Option<String>,
+    /// The kind of `problem`: what the settings decide by, never its words.
+    pub problem_kind: Option<ProblemKind>,
     /// When the pass in hand expires (Unix seconds).
     pub pass_expires_at: Option<u64>,
 }
@@ -395,6 +420,7 @@ impl RelayRuntime {
             on: saved.on,
             sign_in: state.sign_in.clone(),
             problem: state.problem.map(RelayProblem::message),
+            problem_kind: state.problem.map(RelayProblem::kind),
             pass_expires_at: saved.pass.and_then(|pass| parse_utc(&pass.expires_at)),
         }
     }
@@ -782,6 +808,30 @@ mod tests {
             .write(&serde_json::to_vec(&saved).expect("json"))
             .expect("write");
         RelayRuntime::new(Some(setup(api)), Box::new(vault.clone())).polling_fast()
+    }
+
+    #[test]
+    fn the_view_says_when_the_sign_in_code_ran_out_apart_from_its_words() {
+        // The settings offer "Get a new code" on this, never by reading
+        // the problem's wording.
+        let relay = RelayRuntime::new(None, Box::new(Memory::default()));
+        run(async {
+            assert_eq!(relay.view().await.problem_kind, None);
+            relay.set_problem(Some(RelayProblem::SignInExpired)).await;
+            let view = relay.view().await;
+            assert_eq!(view.problem_kind, Some(ProblemKind::SignInExpired));
+            assert!(view.problem.is_some(), "the words still show");
+            assert_eq!(
+                serde_json::to_value(&view).expect("json")["problemKind"],
+                "signInExpired",
+                "as the settings read it"
+            );
+            relay.set_problem(Some(RelayProblem::SignInDenied)).await;
+            assert_eq!(
+                relay.view().await.problem_kind,
+                Some(ProblemKind::SignInDenied)
+            );
+        });
     }
 
     #[test]

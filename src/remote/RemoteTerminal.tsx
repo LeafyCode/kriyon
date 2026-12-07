@@ -7,6 +7,7 @@ import { button } from "../theme/recipes.ts";
 import { terminalTheme } from "../theme/terminalTheme.ts";
 import { themeById } from "../theme/themes/index.ts";
 import { tokens } from "../theme/tokens.ts";
+import { mayAnswer } from "./hostSummary.ts";
 import {
   answerKeys,
   applyScreenFrame,
@@ -37,10 +38,11 @@ export function RemoteTerminal({
   const session = link?.sessions.find((one) => one.id === sessionId);
   const mayType = Boolean(session?.mayType);
   // Free typing is off while Claude asks: its choices answer it instead.
-  const asking = mayType && Boolean(session?.dialogOpen);
+  const asking = mayAnswer(session);
   const typing = mayType && !asking;
   const lost = link?.link === "lost";
-  const error = useRemoteHosts((state) => state.error);
+  // Only what went wrong with this computer: another's failure isn't said here.
+  const error = useRemoteHosts((state) => state.errors[hostId]);
   // How this computer's typing went means nothing once it may no longer
   // type (made a Viewer, the link down): the line under the screen goes.
   useEffect(() => {

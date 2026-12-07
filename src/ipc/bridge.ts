@@ -676,6 +676,16 @@ export interface SessionScreen {
 
 export const onSessionScreen = subscribe<SessionScreen>("session-screen");
 
+/**
+ * Session `id`'s screen size as it stands now (Rust `HostScreen`): what
+ * `session-screen` last told, for a view that wasn't there to hear it.
+ */
+export function sessionScreen(
+  id: string
+): Promise<Omit<SessionScreen, "sessionId">> {
+  return invoke("session_screen", { id });
+}
+
 /** A Claude-session-id update emitted by the backend (learned from hooks). */
 export interface ClaudeIdUpdate {
   claudeSessionId: string;
@@ -1964,6 +1974,11 @@ export interface RelayView {
   passExpiresAt: number | null;
   /** What went wrong last, in the relay contract's words. */
   problem: string | null;
+  /**
+   * The kind of `problem` (Rust `ProblemKind`): what the settings decide
+   * by, never its words. After `signInExpired` a new code is the way on.
+   */
+  problemKind: "api" | "relay" | "signInDenied" | "signInExpired" | null;
   signedIn: boolean;
   signIn: RelaySignIn | null;
 }
@@ -2003,6 +2018,7 @@ const NO_RELAY: RelayView = {
   on: false,
   passExpiresAt: null,
   problem: null,
+  problemKind: null,
   signedIn: false,
   signIn: null,
 };

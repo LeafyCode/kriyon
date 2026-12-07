@@ -27,6 +27,7 @@ import {
   useRemote,
 } from "../state/remote.ts";
 import { useRemoteHosts } from "../state/remoteHosts.ts";
+import { Toast } from "../ui/Toast.tsx";
 import { RemoteSection } from "./RemoteSection.tsx";
 
 vi.mock("../ipc/bridge.ts", async (importOriginal) => ({
@@ -90,6 +91,7 @@ const noRelay: RelayView = {
   on: false,
   passExpiresAt: null,
   problem: null,
+  problemKind: null,
   signedIn: false,
   signIn: null,
 };
@@ -389,6 +391,20 @@ test("a paired computer is listed and can be forgotten", async () => {
   );
 });
 
+test("a Forget that fails says why, beside that computer", async () => {
+  vi.mocked(remoteHosts).mockResolvedValue([
+    { hostId: "ab".repeat(32), name: "Studio", pairedAt: 0 },
+  ]);
+  vi.mocked(remoteHostForget).mockRejectedValue("The store couldn't be read.");
+  render(<RemoteSection />);
+  await useRemoteHosts.getState().load();
+  fireEvent.click(await screen.findByRole("button", { name: "Forget Studio" }));
+  expect((await screen.findByRole("alert")).textContent).toBe(
+    "The store couldn't be read."
+  );
+  expect(screen.getByRole("button", { name: "Forget Studio" })).toBeTruthy();
+});
+
 test("a pairing can be copied as text for a computer that can't scan", async () => {
   const writeText = vi.fn(() => Promise.resolve());
   Object.assign(navigator, { clipboard: { writeText } });
@@ -409,6 +425,35 @@ test("a pairing can be copied as text for a computer that can't scan", async () 
     await screen.findByRole("button", { name: "Copy pairing code" })
   );
   expect(writeText).toHaveBeenCalledWith("kriyon-pair:1:ab");
+});
+
+test("a pairing code that couldn't be copied says so", async () => {
+  const writeText = vi.fn(() => Promise.reject(new Error("denied")));
+  Object.assign(navigator, { clipboard: { writeText } });
+  vi.mocked(remoteStatus).mockResolvedValue({
+    ...on,
+    pairing: {
+      expiresAtMs: Date.now() + 300_000,
+      role: "viewer",
+      state: "waiting",
+    },
+  });
+  useRemote.setState({
+    qr: { dark: "1", size: 1 },
+    qrText: "kriyon-pair:1:ab",
+  });
+  render(
+    <>
+      <RemoteSection />
+      <Toast />
+    </>
+  );
+  fireEvent.click(
+    await screen.findByRole("button", { name: "Copy pairing code" })
+  );
+  expect(
+    await screen.findByText("Could not copy the pairing code")
+  ).toBeTruthy();
 });
 
 test("while on, it says which ways devices can reach it, and why the port isn't the chosen one", async () => {

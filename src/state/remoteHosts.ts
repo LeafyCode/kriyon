@@ -39,8 +39,11 @@ interface RemoteHostsStore {
   clearStartError: (hostId: string) => void;
   /** Stop showing a session here; it keeps running there. */
   close: (hostId: string, sessionId: string) => Promise<void>;
-  /** Why the last command failed, if it did. */
-  error: string | null;
+  /**
+   * Why each computer's last command failed, by host id: said where that
+   * computer shows, and gone once it next takes a command.
+   */
+  errors: Record<string, string>;
   forget: (hostId: string) => Promise<void>;
   /** Stop showing its screen; the session stays open. */
   hideScreen: (hostId: string, sessionId: string) => Promise<void>;
@@ -49,6 +52,8 @@ interface RemoteHostsStore {
   linkChanged: (link: HostSummary) => void;
   links: Record<string, HostSummary>;
   load: () => Promise<void>;
+  /** Why the paired computers couldn't be read, if they couldn't. */
+  loadError: string | null;
   /** Open a session here (its entries; its screen with `showScreen`); it
    *  stays open, whichever is shown, until `close`. */
   open: (hostId: string, sessionId: string) => Promise<void>;
@@ -152,14 +157,16 @@ export const useRemoteHosts = create<RemoteHostsStore>((set, get) => {
     if (change === null) {
       const { [key]: _gone, ...views } = get().views;
       set({ views });
-      return attempt(() => remoteHostSetView(hostId, sessionId, seq, null));
+      return attempt(hostId, () =>
+        remoteHostSetView(hostId, sessionId, seq, null)
+      );
     }
     const view = {
       ...(get().views[key] ?? { entries: false, onFrame: null }),
       ...change,
     };
     set((state) => ({ views: { ...state.views, [key]: view } }));
-    return attempt(() =>
+    return attempt(hostId, () =>
       remoteHostSetView(hostId, sessionId, seq, {
         onEntries: view.entries ? onEntries(hostId, sessionId) : null,
         screen: screenAsked(view.onFrame, change.onFrame),
@@ -175,12 +182,19 @@ export const useRemoteHosts = create<RemoteHostsStore>((set, get) => {
     }
   }
 
-  async function attempt(step: () => Promise<void>): Promise<void> {
+  /** Run a command for computer `hostId`; its failure is kept for it alone. */
+  async function attempt(
+    hostId: string,
+    step: () => Promise<void>
+  ): Promise<void> {
     try {
       await step();
-      set({ error: null });
+      if (hostId in get().errors) {
+        const { [hostId]: _gone, ...errors } = get().errors;
+        set({ errors });
+      }
     } catch (error) {
-      set({ error: failureMessage(error) });
+      set({ errors: { ...get().errors, [hostId]: failureMessage(error) } });
     }
   }
 
@@ -189,9 +203,9 @@ export const useRemoteHosts = create<RemoteHostsStore>((set, get) => {
       forgetReadable(hostId, sessionId);
       return setView(hostId, sessionId, null);
     },
-    error: null,
+    errors: {},
     forget: (hostId) =>
-      attempt(async () => {
+      attempt(hostId, async () => {
         await remoteHostForget(hostId);
         const { [hostId]: _gone, ...links } = get().links;
         // Its sessions' views go with it: nothing is shown from there now.
@@ -206,10 +220,14 @@ export const useRemoteHosts = create<RemoteHostsStore>((set, get) => {
     linkChanged: (link) =>
       set((state) => ({ links: { ...state.links, [link.hostId]: link } })),
     links: {},
-    load: () =>
-      attempt(async () => {
-        set({ hosts: await remoteHosts() });
-      }),
+    load: async () => {
+      try {
+        set({ hosts: await remoteHosts(), loadError: null });
+      } catch (error) {
+        set({ loadError: failureMessage(error) });
+      }
+    },
+    loadError: null,
     // A screen goes with its session: hiding one that just closed (the view
     // closes it as the terminal unmounts) asks nothing, and one Rust won't
     // take (its computer forgotten meanwhile) is no failure.
@@ -312,7 +330,7 @@ export const useRemoteHosts = create<RemoteHostsStore>((set, get) => {
       if (!session?.mayType) {
         return;
       }
-      await attempt(() => remoteHostInput(hostId, sessionId, text));
+      await attempt(hostId, () => remoteHostInput(hostId, sessionId, text));
     },
   };
 });

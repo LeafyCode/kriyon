@@ -193,13 +193,24 @@ export function reachableLine(routes: RemoteRoutes): string {
 }
 
 /**
+ * What a Controller can do, said on the consent screen and again where a
+ * device is made one.
+ */
+export const CONTROLLER_WARNING =
+  "A Controller can do anything you can do in a terminal: full shell access as you.";
+
+/** What a Viewer sees, with no full stop: each place ends the sentence. */
+export const VIEWER_SEES =
+  "A Viewer sees every session's screen, including any secret printed there";
+
+/**
  * What the consent screen says before remote access turns on: what changes,
  * in plain words, and only what is true today (ADR 0057).
  */
 export const CONSENT_LINES: readonly string[] = [
   "Devices you pair can see your sessions, and Controllers can type into them.",
-  "A Controller can do anything you can do in a terminal: full shell access as you.",
-  "A Viewer sees every session's screen, including any secret printed there.",
+  CONTROLLER_WARNING,
+  `${VIEWER_SEES}.`,
   "This computer starts accepting connections, from paired devices only.",
   "Devices reach this computer directly, on the same network or through your own Tailscale. Everything between them is end-to-end encrypted.",
   "A paired phone that's lost or stolen can still reach your sessions until you remove it here.",

@@ -21,11 +21,13 @@ import {
 } from "../ipc/bridge.ts";
 import { consentLines, useRelay } from "../state/relay.ts";
 import {
+  CONTROLLER_WARNING,
   codeResultLine,
   countdownText,
   DIRECT_BLOCKED_LINE,
   reachableLine,
   useRemote,
+  VIEWER_SEES,
 } from "../state/remote.ts";
 import { type HostPairing, useRemoteHosts } from "../state/remoteHosts.ts";
 import { button, inputBox } from "../theme/recipes.ts";
@@ -35,13 +37,14 @@ import {
   DialogPanel,
   dialogBodyStyle,
 } from "../ui/ConfirmDialog.tsx";
+import { copyText } from "../ui/copyText.ts";
 import { Segmented } from "../ui/Segmented.tsx";
 import { Switch } from "../ui/Switch.tsx";
-import { showToast } from "../ui/Toast.tsx";
 import { RelaySection } from "./RelaySection.tsx";
 import {
   errorTextStyle,
   rowHintStyle,
+  rowStyle,
   SectionPage,
   SettingGroup,
   SettingRow,
@@ -52,12 +55,8 @@ const ROLE_OPTIONS = [
   { label: "Controller", value: "controller" },
 ] as const;
 
-/** Said again where a Controller is chosen, not only on the consent screen. */
-const CONTROLLER_WARNING =
-  "A Controller can do anything you can do in a terminal: full shell access as you.";
-
-const VIEWER_NOTE =
-  "A Viewer sees every session's screen, including any secret printed there, but can't type.";
+/** Said again where a Viewer is chosen, with what it can't do. */
+const VIEWER_NOTE = `${VIEWER_SEES}, but can't type.`;
 
 /** Modules of light margin around a QR code, as scanners expect. */
 const QUIET_ZONE = 4;
@@ -67,7 +66,7 @@ const consentListStyle: CSSProperties = {
   display: "flex",
   flexDirection: "column",
   gap: tokens.space.sm,
-  paddingLeft: "18px",
+  paddingLeft: tokens.space.lg,
 };
 
 const pairingStyle: CSSProperties = {
@@ -75,7 +74,8 @@ const pairingStyle: CSSProperties = {
   display: "flex",
   flexWrap: "wrap",
   gap: tokens.space.xl,
-  padding: "14px 18px",
+  // A settings row's own padding: the block sits in the same card.
+  padding: rowStyle.padding,
 };
 
 const pairingTextStyle: CSSProperties = {
@@ -118,7 +118,6 @@ const codeInputStyle: CSSProperties = {
   fontFamily: tokens.font.mono,
   fontSize: "15px",
   letterSpacing: "0.2em",
-  padding: "6px 10px",
   width: "11ch",
 };
 
@@ -126,7 +125,13 @@ const nameInputStyle: CSSProperties = {
   ...inputBox(),
   color: tokens.color.ink.bright,
   fontSize: "13px",
-  padding: "4px 8px",
+  padding: `${tokens.space.xs} ${tokens.space.sm}`,
+};
+
+/** What went wrong with one paired computer, on its own line under its row's hint. */
+const rowProblemStyle: CSSProperties = {
+  color: tokens.color.status.error,
+  display: "block",
 };
 
 const DIGITS = /^\d+$/;
@@ -434,16 +439,13 @@ function PairingGroup({ pairing }: { pairing: RemotePairing }) {
               {qrText ? (
                 <button
                   className="kr-hover-surface"
-                  onClick={() => {
-                    navigator.clipboard
-                      .writeText(qrText)
-                      .then(() =>
-                        showToast(
-                          "Pairing code copied. Paste it on the other computer."
-                        )
-                      )
-                      .catch(() => undefined);
-                  }}
+                  onClick={() =>
+                    copyText(
+                      qrText,
+                      "pairing code",
+                      "Pairing code copied. Paste it on the other computer."
+                    )
+                  }
                   style={button("secondary")}
                   type="button"
                 >
@@ -625,6 +627,8 @@ function OtherComputersGroup() {
   const [invite, setInvite] = useState("");
   const pairing = useRemoteHosts((state) => state.pairing);
   const hosts = useRemoteHosts((state) => state.hosts);
+  const errors = useRemoteHosts((state) => state.errors);
+  const loadError = useRemoteHosts((state) => state.loadError);
   const { forget, pair } = useRemoteHosts.getState();
   const line = hostPairingLine(pairing);
   return (
@@ -682,11 +686,25 @@ function OtherComputersGroup() {
               Forget
             </button>
           }
-          hint={`${host.name}, paired ${new Date(host.pairedAt).toLocaleDateString()}.`}
+          hint={
+            <>
+              {`${host.name}, paired ${new Date(host.pairedAt).toLocaleDateString()}.`}
+              {errors[host.hostId] ? (
+                <span role="alert" style={rowProblemStyle}>
+                  {errors[host.hostId]}
+                </span>
+              ) : null}
+            </>
+          }
           key={host.hostId}
           label="Paired computer"
         />
       ))}
+      {loadError ? (
+        <span role="alert" style={errorTextStyle}>
+          {loadError}
+        </span>
+      ) : null}
     </SettingGroup>
   );
 }

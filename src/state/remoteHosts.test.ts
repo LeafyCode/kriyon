@@ -214,7 +214,7 @@ test("forgetting a computer forgets its sessions' views", async () => {
   // Its terminal goes as the computer does: nothing left to hide there.
   await store.hideScreen(HOST, "s1");
   expect(remoteHostSetView).not.toHaveBeenCalled();
-  expect(useRemoteHosts.getState().error).toBeNull();
+  expect(useRemoteHosts.getState().errors).toEqual({});
 });
 
 test("hiding a screen Rust won't take is no failure", async () => {
@@ -222,19 +222,45 @@ test("hiding a screen Rust won't take is no failure", async () => {
   await useRemoteHosts.getState().showScreen(HOST, "s1", vi.fn());
   vi.mocked(remoteHostSetView).mockRejectedValueOnce("not paired");
   await useRemoteHosts.getState().hideScreen(HOST, "s1");
-  expect(useRemoteHosts.getState().error).toBeNull();
+  expect(useRemoteHosts.getState().errors).toEqual({});
 });
 
 test("hiding the screen of a session already closed asks Rust nothing", async () => {
   await useRemoteHosts.getState().hideScreen(HOST, "s1");
   expect(remoteHostSetView).not.toHaveBeenCalled();
-  expect(useRemoteHosts.getState().error).toBeNull();
+  expect(useRemoteHosts.getState().errors).toEqual({});
 });
 
 test("a view Rust won't take says why", async () => {
   vi.mocked(remoteHostSetView).mockRejectedValue("not paired");
   await useRemoteHosts.getState().open(HOST, "s1");
-  expect(useRemoteHosts.getState().error).toBe("not paired");
+  expect(useRemoteHosts.getState().errors).toEqual({ [HOST]: "not paired" });
+});
+
+test("a failure is kept for its own computer, and goes when that computer next takes a command", async () => {
+  const other = "cd".repeat(32);
+  vi.mocked(remoteHostSetView).mockRejectedValueOnce("not paired");
+  await useRemoteHosts.getState().open(HOST, "s1");
+  vi.mocked(remoteHostSetView).mockResolvedValue();
+  // Another computer's command says nothing of this one's failure.
+  await useRemoteHosts.getState().open(other, "s9");
+  expect(useRemoteHosts.getState().errors).toEqual({ [HOST]: "not paired" });
+  await useRemoteHosts.getState().open(HOST, "s1");
+  expect(useRemoteHosts.getState().errors).toEqual({});
+});
+
+test("a Forget that fails is said for that computer, which stays", async () => {
+  vi.mocked(remoteHostForget).mockRejectedValue(
+    "The store couldn't be written."
+  );
+  useRemoteHosts.setState({
+    hosts: [{ hostId: HOST, name: "Studio", pairedAt: 0 }],
+  });
+  await useRemoteHosts.getState().forget(HOST);
+  expect(useRemoteHosts.getState().errors[HOST]).toBe(
+    "The store couldn't be written."
+  );
+  expect(useRemoteHosts.getState().hosts).toHaveLength(1);
 });
 
 test("only sessions on a connected, still-paired computer count as needing you", () => {

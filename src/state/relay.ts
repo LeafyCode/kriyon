@@ -167,9 +167,6 @@ export function consentLines(
   ];
 }
 
-/** Rust's words for a sign-in code that ran out (`RelayProblem::SignInExpired`). */
-export const SIGN_IN_EXPIRED = "The sign-in code ran out. Start again";
-
 /** Both computers need the same account, or the relay can't join them. */
 export const SAME_ACCOUNT_NOTE =
   "Sign in with the same account on both computers: our relay only joins devices of one account.";
