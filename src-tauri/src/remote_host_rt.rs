@@ -367,13 +367,17 @@ impl ServeHost for AppServeHost {
     }
 
     fn set_push_token(&self, device: &EndpointId, key_id: u32, sealed: Vec<u8>) {
-        // A token that couldn't be kept is given again on the next connect.
-        let _ = self
+        // A token that couldn't be kept is given again on the next connect;
+        // until then this computer can't wake that device, so say why.
+        if let Err(why) = self
             .0
             .state::<StoreState>()
             .0
             .lock()
-            .set_push_token(device, key_id, &sealed);
+            .set_push_token(device, key_id, &sealed)
+        {
+            eprintln!("kriyon: a device's push token couldn't be kept: {why}");
+        }
     }
 
     fn relay_sign_in_ask(
