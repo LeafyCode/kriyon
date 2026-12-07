@@ -21,7 +21,6 @@
 
 use std::path::Path;
 
-use kriyon_remote_link::keys::KeyVault;
 use kriyon_remote_link::keys::SecretVault;
 
 /// The app's secret `account`: the keychain item (macOS), the keyring item
@@ -67,7 +66,7 @@ pub fn app_vault(
 /// Where the host's [Device key] is kept (`local_data` as for
 /// [`app_vault`]), or `None` on a platform with no keychain support yet.
 #[must_use]
-pub fn key_vault(identifier: &str, local_data: Option<&Path>) -> Option<Box<dyn KeyVault>> {
+pub fn key_vault(identifier: &str, local_data: Option<&Path>) -> Option<Box<dyn SecretVault>> {
     #[cfg(target_os = "macos")]
     {
         let _ = local_data;

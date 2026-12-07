@@ -6,24 +6,9 @@
 #[cfg(windows)]
 pub mod windows;
 
-/// Where a device key is kept: any [`SecretVault`] is one (stores implement
-/// that one trait); [`load_or_create`] checks the key is 32 bytes.
-pub trait KeyVault {
-    /// The stored secret, or `None` when there is none yet.
-    ///
-    /// # Errors
-    /// Why the vault couldn't be read.
-    fn read(&self) -> Result<Option<Vec<u8>>, String>;
-
-    /// Keep `secret`.
-    ///
-    /// # Errors
-    /// Why the vault couldn't be written.
-    fn write(&self, secret: &[u8; 32]) -> Result<(), String>;
-}
-
-/// Where any other secret of the app is kept, by itself: bytes that can be
-/// replaced or removed.
+/// Where one secret of the app is kept, by itself: bytes that can be
+/// replaced or removed. The device key is kept in one too;
+/// [`load_or_create`] checks that it is 32 bytes.
 pub trait SecretVault: Send + Sync {
     /// The stored secret, or `None` when there is none.
     ///
@@ -42,16 +27,6 @@ pub trait SecretVault: Send + Sync {
     /// # Errors
     /// Why the vault couldn't be written.
     fn remove(&self) -> Result<(), String>;
-}
-
-impl<T: SecretVault + ?Sized> KeyVault for T {
-    fn read(&self) -> Result<Option<Vec<u8>>, String> {
-        SecretVault::read(self)
-    }
-
-    fn write(&self, secret: &[u8; 32]) -> Result<(), String> {
-        SecretVault::write(self, secret)
-    }
 }
 
 /// Why the device key couldn't be had.
@@ -80,7 +55,7 @@ impl std::error::Error for DeviceKeyError {}
 /// # Errors
 /// [`DeviceKeyError`].
 pub fn load_or_create(
-    vault: &dyn KeyVault,
+    vault: &dyn SecretVault,
     generate: impl FnOnce() -> [u8; 32],
 ) -> Result<[u8; 32], DeviceKeyError> {
     if let Some(stored) = vault.read().map_err(DeviceKeyError::Vault)? {
