@@ -411,6 +411,16 @@ async fn watch_remote(app: &tauri::AppHandle, id: &str) {
         eprintln!("kriyon: a session a device started can't be watched: no home folder");
         return;
     };
+    watch_remote_in(app, home, id).await;
+}
+
+/// [`watch_remote`] under `home`: apart so a test watches under its own
+/// folder, with no window.
+async fn watch_remote_in<R: tauri::Runtime>(
+    app: &tauri::AppHandle<R>,
+    home: std::path::PathBuf,
+    id: &str,
+) {
     let watching = (app.clone(), id.to_string());
     // Its seed reads the events file's tail: off the async runtime.
     let watched = tauri::async_runtime::spawn_blocking(move || {
@@ -563,13 +573,12 @@ mod tests {
         let events = kriyon_core::paths::events_file(home.path(), id);
         std::fs::create_dir_all(events.parent().expect("dir")).expect("mkdir");
         std::fs::write(&events, "").expect("events file");
-        crate::commands::start_watch(
+        // As a remote start watches it: no window, nothing to hear its events.
+        tauri::async_runtime::block_on(super::watch_remote_in(
             app.handle(),
-            home.path(),
-            kriyon_core::session::SessionId(id.into()),
-            |_| {},
-        )
-        .expect("watched");
+            home.path().to_path_buf(),
+            id,
+        ));
         let mut file = std::fs::OpenOptions::new()
             .append(true)
             .open(&events)
