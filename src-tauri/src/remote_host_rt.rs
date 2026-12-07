@@ -155,6 +155,51 @@ pub fn detach<R: tauri::Runtime>(app: &tauri::AppHandle<R>, id: &SessionId) {
     }
 }
 
+/// `device`'s role now, as [`ServeHost::role_now`] answers it. Its own
+/// function, for any runtime, so a remote start asks the same with or
+/// without a window (a test has none).
+pub(crate) fn role_now<R: tauri::Runtime>(
+    app: &tauri::AppHandle<R>,
+    device: &EndpointId,
+    connected: Role,
+) -> Option<Role> {
+    app.state::<AppState>()
+        .writers
+        .role_now(device, Some(connected))
+}
+
+/// The folder of project `project_id`, as [`ServeHost::project_folder`]
+/// answers it, for any runtime.
+pub(crate) fn project_folder<R: tauri::Runtime>(
+    app: &tauri::AppHandle<R>,
+    project_id: &str,
+) -> kriyon_remote::authorize::ProjectFolder {
+    use kriyon_remote::authorize::ProjectFolder;
+    match crate::folder_cmd::project_folder(&app.state::<StoreState>(), project_id) {
+        Ok(crate::folder_cmd::ProjectFolderCheck::Approved(_)) => ProjectFolder::Approved,
+        Ok(crate::folder_cmd::ProjectFolderCheck::NotAllowed(_)) => ProjectFolder::NotAllowed,
+        // A store that can't be read approves nothing.
+        Ok(crate::folder_cmd::ProjectFolderCheck::NoSuchProject) | Err(_) => {
+            ProjectFolder::NoSuchProject
+        }
+    }
+}
+
+/// What `device`'s start `request_id` was answered, as
+/// [`ServeHost::started`] answers it, for any runtime.
+pub(crate) fn started<R: tauri::Runtime>(
+    app: &tauri::AppHandle<R>,
+    device: &EndpointId,
+    request_id: &[u8; 16],
+) -> Option<Result<String, RefuseReason>> {
+    crate::remote_starts::answered(
+        &app.state::<StoreState>().0.lock(),
+        device,
+        request_id,
+        kriyon_remote_link::host_runtime::now_ms(),
+    )
+}
+
 /// [`ServeHost`] over the running app.
 pub struct AppServeHost(pub tauri::AppHandle);
 
@@ -274,10 +319,7 @@ impl ServeHost for AppServeHost {
     }
 
     fn role_now(&self, device: &EndpointId, connected: Role) -> Option<Role> {
-        self.0
-            .state::<AppState>()
-            .writers
-            .role_now(device, Some(connected))
+        role_now(&self.0, device, connected)
     }
 
     fn release(&self, device: &EndpointId) {
@@ -329,15 +371,7 @@ impl ServeHost for AppServeHost {
     }
 
     fn project_folder(&self, project_id: &str) -> kriyon_remote::authorize::ProjectFolder {
-        use kriyon_remote::authorize::ProjectFolder;
-        match crate::folder_cmd::project_folder(&self.0.state::<StoreState>(), project_id) {
-            Ok(crate::folder_cmd::ProjectFolderCheck::Approved(_)) => ProjectFolder::Approved,
-            Ok(crate::folder_cmd::ProjectFolderCheck::NotAllowed(_)) => ProjectFolder::NotAllowed,
-            // A store that can't be read approves nothing.
-            Ok(crate::folder_cmd::ProjectFolderCheck::NoSuchProject) | Err(_) => {
-                ProjectFolder::NoSuchProject
-            }
-        }
+        project_folder(&self.0, project_id)
     }
 
     fn started(
@@ -345,12 +379,7 @@ impl ServeHost for AppServeHost {
         device: &EndpointId,
         request_id: &[u8; 16],
     ) -> Option<Result<String, RefuseReason>> {
-        crate::remote_starts::answered(
-            &self.0.state::<StoreState>().0.lock(),
-            device,
-            request_id,
-            kriyon_remote_link::host_runtime::now_ms(),
-        )
+        started(&self.0, device, request_id)
     }
 
     fn start_session(

@@ -283,9 +283,12 @@ pub async fn start_remote(
 ) -> Result<String, kriyon_remote::message::RefuseReason> {
     use tauri::Manager as _;
     let key = (device, request.request_id);
+    let home = crate::commands::resolve_home(&app).ok();
+    // No window shows it yet: its output goes nowhere until one opens it.
+    let open = |session| start(&app, None, session, true, Arc::new(NoViewer));
     app.state::<crate::AppState>()
         .remote_starts
-        .once(key, start_remote_once(&app, device, request))
+        .once(key, start_remote_once(&app, home, device, request, open))
         .await
 }
 
@@ -302,15 +305,25 @@ fn still_may_start(
     }
 }
 
-async fn start_remote_once(
-    app: &tauri::AppHandle,
+/// One remote start, alone for its request ([`start_remote`]). `open` saves
+/// the session's row and opens its shell (the app's is [`start`]), and
+/// `home` is where the session is watched: both given, and any runtime
+/// taken, so a test runs the whole start with no window and no shell.
+async fn start_remote_once<R, Opening>(
+    app: &tauri::AppHandle<R>,
+    home: Option<std::path::PathBuf>,
     device: kriyon_remote::message::EndpointId,
     request: kriyon_remote_link::host_runtime::RemoteStart,
-) -> Result<String, kriyon_remote::message::RefuseReason> {
+    open: impl FnOnce(crate::store::SessionRow) -> Opening,
+) -> Result<String, kriyon_remote::message::RefuseReason>
+where
+    R: tauri::Runtime,
+    Opening: std::future::Future<Output = Result<Started, String>>,
+{
+    use crate::remote_host_rt as host;
     use kriyon_remote::message::{RefuseReason, Role};
-    use kriyon_remote_link::host_runtime::ServeHost as _;
     use tauri::{Emitter as _, Manager as _};
-    fn store(app: &tauri::AppHandle) -> tauri::State<'_, crate::StoreState> {
+    fn store<R: tauri::Runtime>(app: &tauri::AppHandle<R>) -> tauri::State<'_, crate::StoreState> {
         app.state::<crate::StoreState>()
     }
     let now = kriyon_remote_link::host_runtime::now_ms();
@@ -319,14 +332,13 @@ async fn start_remote_once(
     let looking = (app.clone(), request.project_id.clone());
     let (made, project) = tauri::async_runtime::spawn_blocking(move || {
         let (app, project_id) = looking;
-        let host = crate::remote_host_rt::AppServeHost(app.clone());
         // Checked again here: the device may have been removed or made a
         // Viewer since the check, and the project may have changed.
-        still_may_start(host.role_now(&device, Role::Controller))?;
-        if let Some(made) = host.started(&device, &request_id) {
+        still_may_start(host::role_now(&app, &device, Role::Controller))?;
+        if let Some(made) = host::started(&app, &device, &request_id) {
             return Ok((Some(made), None));
         }
-        host.project_folder(&project_id).allows()?;
+        host::project_folder(&app, &project_id).allows()?;
         let project = app
             .state::<crate::StoreState>()
             .0
@@ -358,7 +370,7 @@ async fn start_remote_once(
     .await
     .map_err(|_| RefuseReason::StartFailed)?
     .map_err(|_| RefuseReason::StartFailed)?;
-    let started = match start(app, None, session.clone(), true, Arc::new(NoViewer)).await {
+    let started = match open(session.clone()).await {
         Ok(started) => started,
         Err(why) => {
             eprintln!("kriyon: a remote start failed: {why}");
@@ -377,7 +389,10 @@ async fn start_remote_once(
     // Watched from now, window or not: its status, the Needs-you list and
     // its phone alerts, its saved claude id and its readable view need it.
     // Before claude starts, so its first hooks are heard.
-    watch_remote(app, &id).await;
+    match home {
+        Some(home) => watch_remote(app, home, &id).await,
+        None => eprintln!("kriyon: a session a device started can't be watched: no home folder"),
+    }
     launch_remote_claude(app, &id).await;
     // The baseline as kept now: one that came after the start's wait may be
     // saved by now, its own event sent before the window knew the session.
@@ -403,20 +418,10 @@ async fn start_remote_once(
     Ok(id)
 }
 
-/// Watch session `id`, a device started, as the desktop watches what it
-/// shows: with no window, its transcript events go nowhere. Opening it on the
-/// desktop later watches it again, for the window.
-async fn watch_remote(app: &tauri::AppHandle, id: &str) {
-    let Ok(home) = crate::commands::resolve_home(app) else {
-        eprintln!("kriyon: a session a device started can't be watched: no home folder");
-        return;
-    };
-    watch_remote_in(app, home, id).await;
-}
-
-/// [`watch_remote`] under `home`: apart so a test watches under its own
-/// folder, with no window.
-async fn watch_remote_in<R: tauri::Runtime>(
+/// Watch session `id`, a device started, under `home`, as the desktop
+/// watches what it shows: with no window, its transcript events go nowhere.
+/// Opening it on the desktop later watches it again, for the window.
+async fn watch_remote<R: tauri::Runtime>(
     app: &tauri::AppHandle<R>,
     home: std::path::PathBuf,
     id: &str,
@@ -437,7 +442,7 @@ async fn watch_remote_in<R: tauri::Runtime>(
 /// if the shell didn't take the command; if it still doesn't, the session
 /// stands as a shell, and opening it on the desktop launches `claude` then
 /// (the launch claim was given back).
-async fn launch_remote_claude(app: &tauri::AppHandle, id: &str) {
+async fn launch_remote_claude<R: tauri::Runtime>(app: &tauri::AppHandle<R>, id: &str) {
     use crate::commands::LaunchOutcome;
     use tauri::Manager as _;
     for _ in 0..2 {
@@ -523,63 +528,87 @@ mod tests {
         });
     }
 
-    /// A session a device started is watched with no window showing it:
-    /// its hooks move its status, so it is on the Needs-you list the push
-    /// wake reads, before the desktop ever opens it.
-    #[test]
-    fn a_session_nobody_opened_on_the_desktop_is_watched_and_can_need_you() {
-        use std::io::Write as _;
+    /// An app with no window: its state, and project `p1` saved in a folder
+    /// of its own (kept by the caller while the test runs).
+    fn app_with_a_project() -> (tauri::App<tauri::test::MockRuntime>, tempfile::TempDir) {
+        use kriyon_core::paths::Canonical as _;
         use tauri::Manager as _;
-        let home = tempfile::tempdir().expect("tempdir");
+        let folder = tempfile::tempdir().expect("tempdir");
         let app = tauri::test::mock_app();
         app.manage(crate::AppState::default());
         app.manage(crate::StoreState(parking_lot::Mutex::new(
             crate::store::Store::open_in_memory().expect("in-memory store"),
         )));
-        let id = "started-from-a-phone";
-        {
-            let store = app.state::<crate::StoreState>();
-            let store = store.0.lock();
-            store
-                .upsert_project(&crate::store::ProjectRow {
-                    id: "p1".into(),
-                    name: "demo".into(),
-                    path: "/x".into(),
-                    color: None,
-                    setup_command: None,
-                    pinned_at: None,
-                    folder_id: None,
-                })
-                .expect("project");
-            store
-                .upsert_session(&crate::store::SessionRow {
-                    id: id.into(),
-                    project_id: "p1".into(),
-                    title: "From the phone".into(),
-                    cwd: "/x".into(),
-                    worktree_path: None,
-                    created_at: 1,
-                    claude_session_id: None,
-                    archived_at: None,
+        let path = folder.path().canonical().expect("real path");
+        app.state::<crate::StoreState>()
+            .0
+            .lock()
+            .upsert_project(&crate::store::ProjectRow {
+                id: "p1".into(),
+                name: "demo".into(),
+                path: path.to_string_lossy().into_owned(),
+                color: None,
+                setup_command: None,
+                pinned_at: None,
+                folder_id: None,
+            })
+            .expect("project");
+        (app, folder)
+    }
+
+    /// A phone's ask to start a session in project `p1`.
+    fn a_start() -> (
+        kriyon_remote::message::EndpointId,
+        kriyon_remote_link::host_runtime::RemoteStart,
+    ) {
+        (
+            [7; 32],
+            kriyon_remote_link::host_runtime::RemoteStart {
+                request_id: [9; 16],
+                project_id: "p1".into(),
+                title: Some("From the phone".into()),
+            },
+        )
+    }
+
+    /// A session a device started is watched with no window showing it:
+    /// its hooks move its status, so it is on the Needs-you list the push
+    /// wake reads, before the desktop ever opens it. Through the remote
+    /// start itself, its shell alone stood in for.
+    #[test]
+    fn a_session_a_device_started_is_watched_and_can_need_you() {
+        use std::io::Write as _;
+        use tauri::Manager as _;
+        let home = tempfile::tempdir().expect("tempdir");
+        let (app, _folder) = app_with_a_project();
+        let (device, request) = a_start();
+        // The shell opened: its row saved, as the real start saves it.
+        let open = |session: crate::store::SessionRow| {
+            let saved = app
+                .state::<crate::StoreState>()
+                .0
+                .lock()
+                .upsert_session(&session)
+                .map_err(|why| why.to_string());
+            async move {
+                saved.map(|()| Started {
+                    reattached: false,
                     baseline_oid: None,
-                    title_locked: false,
-                    parent_session_id: None,
-                    nested_under: None,
-                    parked_at: None,
-                    pinned_at: None,
                 })
-                .expect("session");
-        }
-        let events = kriyon_core::paths::events_file(home.path(), id);
-        std::fs::create_dir_all(events.parent().expect("dir")).expect("mkdir");
-        std::fs::write(&events, "").expect("events file");
-        // As a remote start watches it: no window, nothing to hear its events.
-        tauri::async_runtime::block_on(super::watch_remote_in(
+            }
+        };
+        let id = tauri::async_runtime::block_on(start_remote_once(
             app.handle(),
-            home.path().to_path_buf(),
-            id,
-        ));
+            Some(home.path().to_path_buf()),
+            device,
+            request,
+            open,
+        ))
+        .expect("started");
+        let events = kriyon_core::paths::events_file(home.path(), &id);
+        std::fs::create_dir_all(events.parent().expect("dir")).expect("mkdir");
         let mut file = std::fs::OpenOptions::new()
+            .create(true)
             .append(true)
             .open(&events)
             .expect("open");
@@ -609,6 +638,53 @@ mod tests {
             );
             std::thread::sleep(std::time::Duration::from_millis(50));
         }
+    }
+
+    /// A start whose shell didn't open is refused, leaves no session behind,
+    /// and is refused the same when the phone sends it again.
+    #[test]
+    fn a_start_whose_shell_did_not_open_is_refused_and_leaves_no_session() {
+        use kriyon_remote::message::RefuseReason;
+        use tauri::Manager as _;
+        let home = tempfile::tempdir().expect("tempdir");
+        let (app, _folder) = app_with_a_project();
+        let (device, request) = a_start();
+        let saved = std::sync::Arc::new(parking_lot::Mutex::new(None));
+        let (keep, app_handle) = (std::sync::Arc::clone(&saved), app.handle().clone());
+        // Its row saved, then the shell fails.
+        let open = move |session: crate::store::SessionRow| {
+            let _ = app_handle
+                .state::<crate::StoreState>()
+                .0
+                .lock()
+                .upsert_session(&session);
+            *keep.lock() = Some(session.id);
+            async { Err::<Started, _>("no shell".to_string()) }
+        };
+        let refused = tauri::async_runtime::block_on(start_remote_once(
+            app.handle(),
+            Some(home.path().to_path_buf()),
+            device,
+            request.clone(),
+            open,
+        ));
+        assert_eq!(refused, Err(RefuseReason::StartFailed));
+        let id = saved.lock().clone().expect("the shell was asked for");
+        let row = app
+            .state::<crate::StoreState>()
+            .0
+            .lock()
+            .session_row(&id)
+            .expect("read");
+        assert!(row.is_none(), "its row is gone");
+        let again = tauri::async_runtime::block_on(start_remote_once(
+            app.handle(),
+            Some(home.path().to_path_buf()),
+            device,
+            request,
+            |_| async { panic!("a failed start is never started again") },
+        ));
+        assert_eq!(again, Err(RefuseReason::StartFailed));
     }
 
     use parking_lot::Mutex;
