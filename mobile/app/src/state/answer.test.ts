@@ -8,7 +8,7 @@ import {
   type ScreenFrameEvent,
 } from "../../modules/kriyon-native/index.ts";
 import { answerSeen } from "./answer.ts";
-import { usePhone } from "./phone.ts";
+import { readableKey, usePhone } from "./phone.ts";
 
 const frameListeners: ((event: ScreenFrameEvent) => void)[] = [];
 
@@ -96,6 +96,39 @@ test("an answer from Home opens the session to see the question, sends its key, 
   expect(await answered).toEqual({ line: "Answered.", ok: true });
   // Nothing else shows the session: it doesn't stay open behind Home.
   expect(viewsAsked().at(-1)).toEqual([false, "off"]);
+});
+
+test("the key is held back when another question with the same words took its place", async () => {
+  // Two permission prompts that read alike: the entry read tells them apart.
+  const tapped = { options: ["Yes", "No"], text: "Run the tests?" };
+  const entry = (seq: number) => ({
+    header: "",
+    kind: "asking" as const,
+    options: tapped.options,
+    question: tapped.text,
+    seq,
+  });
+  const read = (seq: number) => ({
+    readable: {
+      [readableKey(MAC, "s1")]: {
+        entries: [entry(seq)],
+        moreOlder: false,
+        older: [],
+        unavailable: null,
+      },
+    },
+  });
+  usePhone.setState({ states: { [MAC]: asking(tapped) }, ...read(5) });
+  const answered = answerSeen(MAC, "s1", YES, tapped, 5);
+  // Answered at the computer; the next prompt asks the same.
+  usePhone.setState(read(9));
+  screenFrame(SCREEN);
+  expect(await answered).toEqual({
+    changedTo: "9:Run the tests?",
+    line: "The question changed, so your answer wasn't sent.",
+    ok: false,
+  });
+  expect(native.input).not.toHaveBeenCalled();
 });
 
 test("a question with no words is still the same question", async () => {

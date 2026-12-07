@@ -27,6 +27,32 @@ export function kindOf(session: SessionSummary): Kind {
   return session.standing === "running" ? "running" : "idle";
 }
 
+/**
+ * Why a message can't go to `session` on `host` now, or `null` when it can.
+ * The computer's word decides (`mayCompose`); this only says which of its
+ * reasons it is, most telling first.
+ */
+export function composeLine(
+  host: HostSummary | undefined,
+  session: SessionSummary | undefined
+): string | null {
+  if (session?.mayCompose) {
+    return null;
+  }
+  if (host?.role !== "controller") {
+    return "This phone may only watch.";
+  }
+  // Away first: what the computer last said of the session no longer holds.
+  if (host.link !== "connected") {
+    return "Not connected to that computer: messages can't go now.";
+  }
+  if (!session) {
+    return "This session has ended.";
+  }
+  // A connected Controller composes unless a dialog shows.
+  return "Typing is off while Claude asks.";
+}
+
 /** The cards under Needs you, in each computer's order: asking or your turn. */
 export function needsYouCards<Host extends { hostId: string }>(
   hosts: Host[],
@@ -204,11 +230,9 @@ export function linkWords(
   }
   const role = roleWord(summary.role);
   const parts: string[] = [];
-  // A computer heard from before and connecting again (it went away and its
-  // link closed) is reconnecting, as one that went quiet is.
-  const link =
-    summary.link === "connecting" && summary.lastSeenMs ? "lost" : summary.link;
-  switch (link) {
+  // Rust says "lost" for one that went quiet and for one heard from before
+  // and dialed again alike: both are reconnecting.
+  switch (summary.link) {
     case "connected":
       parts.push("Connected");
       if (summary.path === "direct") {
@@ -270,10 +294,7 @@ export function unreachableLine(
   if (!summary) {
     return null;
   }
-  const lost =
-    summary.link === "lost" ||
-    (summary.link === "connecting" && Boolean(summary.lastSeenMs));
-  return lost
+  return summary.link === "lost"
     ? `Can't reach ${summary.hostName || "that computer"} right now. It may be asleep or offline; Kriyon keeps trying.`
     : null;
 }

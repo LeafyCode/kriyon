@@ -10,7 +10,7 @@
  */
 import { useEffect, useReducer, useRef, useState } from "react";
 import { Pressable, Text, TextInput, View } from "react-native";
-import type { Typing } from "../../../../src/remote/hostSummary.ts";
+import { mayAnswer, type Typing } from "../../../../src/remote/hostSummary.ts";
 import {
   askLine,
   decodeScreenFrame,
@@ -107,7 +107,7 @@ export function TerminalView({
   const session = host?.sessions.find((one) => one.id === sessionId);
   const mayType = Boolean(session?.mayType);
   // Free typing is off while Claude asks: its choices answer it instead.
-  const asking = mayType && Boolean(session?.dialogOpen);
+  const asking = mayAnswer(session);
   const typing = mayType && !asking;
   const connected = host?.link === "connected";
   const controller = host?.role === "controller";

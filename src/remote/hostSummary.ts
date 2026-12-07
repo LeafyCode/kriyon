@@ -1,10 +1,12 @@
 /**
  * A paired computer as a device's screens show it: the summary Rust makes
  * (`kriyon_remote::device_view::HostSummary`, field for field), and what
- * both apps derive from it. Imports only the desktop's plain types, so the
- * desktop's Other computers view and the phone app (mobile/app) share it.
+ * both apps derive from it. Imports only the desktop's plain types and the
+ * protocol's fixture, so the desktop's Other computers view and the phone
+ * app (mobile/app) share it.
  */
 import type { SessionStatus, StandingState } from "../types.ts";
+import protocol from "./fixtures/protocol.json" with { type: "json" };
 import type { LinkState } from "./remoteScreen.ts";
 
 /** Who types into a session now, seen from this device. */
@@ -118,6 +120,15 @@ export function needsYou<Host extends { hostId: string }>(
   });
 }
 
+/**
+ * Whether this device answers the dialog `session` shows: one shows, and the
+ * computer lets this device type. Its choices then take free typing's place
+ * (ADR-0063). The one rule for every screen, on the desktop and the phone.
+ */
+export function mayAnswer(session: SessionSummary | undefined): boolean {
+  return Boolean(session?.dialogOpen && session.mayType);
+}
+
 /** A standing's label, in the desktop's words. */
 export function standingLabel(standing: StandingState): string {
   switch (standing) {
@@ -157,8 +168,11 @@ export function needsYouCount<Host extends { hostId: string }>(
   return count;
 }
 
-/** How every Kriyon pairing code begins (Rust's `INVITE_PREFIX`). */
-export const PAIRING_CODE_PREFIX = "kriyon-pair:1:";
+/**
+ * How every Kriyon pairing code begins: Rust's `INVITE_PREFIX`, read from
+ * the fixture a Rust test keeps equal to it, never written out again here.
+ */
+export const PAIRING_CODE_PREFIX: string = protocol.invitePrefix;
 
 /** The pairing code in scanned or pasted text, or `null` if there is none. */
 export function pairingCodeFrom(text: string): string | null {

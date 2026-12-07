@@ -62,6 +62,7 @@ const ENTRY = /^entry-/;
 const FIX_IT = /Yes, fix it/;
 const YES = /Yes$/;
 const TYPING_OFF = /Typing is off/;
+const NOT_CONNECTED = /Not connected/;
 
 const host = (needsYou: boolean): HostSummary => ({
   hostId: MAC,
@@ -582,6 +583,19 @@ test("while the computer can't be reached, the bar says so, not that Claude asks
     screen.getByText("Not connected to that computer: messages can't go now.")
   ).toBeOnTheScreen();
   expect(screen.queryByText(TYPING_OFF)).toBeNull();
+});
+
+test("when the session ends on the computer, the bar says so, not that it isn't connected", async () => {
+  usePhone.setState({ states: { [MAC]: controlled(true) } });
+  await render(<SessionScreen hostId={MAC} sessionId="s1" />);
+  // Still connected, still a Controller: only the session is gone.
+  await act(() =>
+    usePhone.setState({
+      states: { [MAC]: { ...controlled(true), sessions: [] } },
+    })
+  );
+  expect(screen.getByText("This session has ended.")).toBeOnTheScreen();
+  expect(screen.queryByText(NOT_CONNECTED)).toBeNull();
 });
 
 test("a question with nothing to read (a permission prompt) still gets its card, answered in the terminal", async () => {

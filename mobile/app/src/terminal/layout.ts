@@ -3,6 +3,9 @@
  * and its width. Shared by the page (page.ts) and the script that builds it
  * (scripts/terminal-page.mjs), so both say the same.
  */
+import protocol from "../../../../src/remote/fixtures/protocol.json" with {
+  type: "json",
+};
 
 /**
  * The fallback font for the symbols no font on an Android phone has (Claude
@@ -31,8 +34,12 @@ export function boxWidth(screenWidth: number, viewWidth: number): string {
   return screenWidth > viewWidth ? `${Math.ceil(screenWidth)}px` : "100%";
 }
 
-/** The fewest columns a computer takes for a session (ADR-0063). */
-export const LEAST_COLS = 80;
+/**
+ * The fewest columns a computer takes for a session (ADR-0063): Rust's
+ * `MIN_REMOTE_COLS`, read from the fixture a Rust test keeps equal to it,
+ * never written out again here.
+ */
+export const LEAST_COLS: number = protocol.minRemoteCols;
 
 /**
  * This phone's own terminal size: the cells that fit its view, in columns

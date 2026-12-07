@@ -9,9 +9,10 @@
  * question it was tapped on. So it is sent only while that question still
  * shows: if another took its place meanwhile, nothing is sent.
  */
-import type {
-  SessionQuestion,
-  SessionSummary,
+import {
+  mayAnswer,
+  type SessionQuestion,
+  type SessionSummary,
 } from "../../../../src/remote/hostSummary.ts";
 import type { ShownEntry } from "../../../../src/remote/readableSummary.ts";
 import {
@@ -51,20 +52,20 @@ export function questionShowing(
   entries: ShownEntry[] | undefined,
   session: SessionSummary | undefined
 ): { key: string | null; read?: ShownEntry; unread?: ShownEntry } {
-  if (!(session?.dialogOpen && session.mayType)) {
+  if (!mayAnswer(session)) {
     return { key: null };
   }
   const last = entries?.at(-1);
   if (last?.kind === "asking") {
     return { key: `${last.seq}:${last.question}`, read: last };
   }
-  const question = askLine(session.question?.text);
+  const question = askLine(session?.question?.text);
   return {
     key: `-1:${question}`,
     unread: {
       header: "",
       kind: "asking",
-      options: session.question?.options ?? [],
+      options: session?.question?.options ?? [],
       question,
       seq: -1,
     },
@@ -75,7 +76,12 @@ export function questionShowing(
 function showingNow(
   hostId: string,
   sessionId: string
-): { key: string | null; question: SessionQuestion | null } {
+): {
+  key: string | null;
+  question: SessionQuestion | null;
+  /** The entry it was read from, when it was read. */
+  seq: number | null;
+} {
   const { readable, states } = usePhone.getState();
   const { key, read, unread } = questionShowing(
     readable[readableKey(hostId, sessionId)]?.entries,
@@ -88,6 +94,7 @@ function showingNow(
       showing?.kind === "asking"
         ? { options: showing.options, text: showing.question }
         : null,
+    seq: read ? read.seq : null,
   };
 }
 
@@ -112,12 +119,18 @@ function sameQuestion(
  * session's screen, send the key once the screen has come and the question
  * is still that one, hear the computer's word on it, then give the screen
  * up again.
+ *
+ * `tappedSeq` is the entry the question was read from, when it was read
+ * (the readable view): two prompts that read alike are then told apart by
+ * it. From Home, where nothing is read, only the words and choices can
+ * tell them apart.
  */
 export function answerSeen(
   hostId: string,
   sessionId: string,
   answer: AnswerKey,
-  tapped: SessionQuestion
+  tapped: SessionQuestion,
+  tappedSeq: number | null = null
 ): Promise<Answered> {
   const { hideScreen, showScreen } = usePhone.getState();
   return new Promise((resolve) => {
@@ -136,7 +149,10 @@ export function answerSeen(
     /** The screen came: send the key, if the question is still the one. */
     const send = () => {
       const now = showingNow(hostId, sessionId);
-      if (!sameQuestion(tapped, now.question)) {
+      // Another entry asks now: another question, whatever its words.
+      const another =
+        tappedSeq !== null && now.seq !== null && tappedSeq !== now.seq;
+      if (another || !sameQuestion(tapped, now.question)) {
         finish({
           changedTo: now.key,
           line: "The question changed, so your answer wasn't sent.",

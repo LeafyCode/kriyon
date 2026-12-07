@@ -168,12 +168,13 @@ test("a computer's line says how it is linked, by which path, and its role", () 
   expect(linkWords(host({ link: "connecting", role: null }), NOW)).toBe(
     "Connecting…"
   );
-  // Heard from before (it went away, its link closed): it reconnects.
+  // Heard from before and dialed again (it went away, its link closed):
+  // Rust says "lost" for it too, so it reconnects.
   expect(
     linkWords(
       host({
         lastSeenMs: NOW - 2 * 60_000,
-        link: "connecting",
+        link: "lost",
         role: "controller",
       }),
       NOW
@@ -209,9 +210,9 @@ test("a computer gone for 5 minutes says it can't be reached, not Reconnecting f
   expect(linkWords(gone(5), NOW)).toBe(
     "Can't reach it now · last seen 5m ago · Controller"
   );
-  expect(
-    linkWords(host({ lastSeenMs: NOW - 14 * 60_000, link: "connecting" }), NOW)
-  ).toBe("Can't reach it now · last seen 14m ago · Controller");
+  expect(linkWords(gone(14), NOW)).toBe(
+    "Can't reach it now · last seen 14m ago · Controller"
+  );
 });
 
 test("a new session's projects say how many sessions each has open, or parked", () => {

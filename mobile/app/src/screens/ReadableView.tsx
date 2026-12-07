@@ -29,6 +29,7 @@ import {
   Waiting,
 } from "../kit.tsx";
 import { type Answered, questionShowing } from "../state/answer.ts";
+import { composeLine } from "../state/home.ts";
 import { marksOf } from "../state/marks.ts";
 import { readableKey, usePhone } from "../state/phone.ts";
 import { wordsOf } from "../state/words.ts";
@@ -329,6 +330,9 @@ function AnswerSheet({
           onAnswered={answering.onAnswered}
           question={{ options: entry.options, text: entry.question }}
           screenOn={false}
+          // Read from an entry (`seq` 0 and up); a prompt with nothing to
+          // read has none.
+          seq={entry.seq >= 0 ? entry.seq : undefined}
           sessionId={answering.sessionId}
           stacked
         />
@@ -345,36 +349,8 @@ function AnswerSheet({
   );
 }
 
-/** Why the message bar can't send now, or `null` when it can. */
-function composeLine(
-  asking: boolean,
-  controller: boolean,
-  mayType: boolean,
-  connected: boolean
-): string | null {
-  if (!controller) {
-    return "This phone may only watch.";
-  }
-  // Away first: what the computer last said of a question no longer holds.
-  if (!connected) {
-    return "Not connected to that computer: messages can't go now.";
-  }
-  if (asking) {
-    return "Typing is off while Claude asks.";
-  }
-  return mayType ? null : "Not connected: messages can't go now.";
-}
-
 /** The bar below: a message to Claude, from a Controller. */
-function Compose({
-  asking,
-  hostId,
-  sessionId,
-}: {
-  asking: boolean;
-  hostId: string;
-  sessionId: string;
-}) {
+function Compose({ hostId, sessionId }: { hostId: string; sessionId: string }) {
   const { t, text } = useLook();
   const [message, setMessage] = useState("");
   const [problem, setProblem] = useState<string | null>(null);
@@ -383,14 +359,7 @@ function Compose({
   // The computer's word: this phone controls it and no question shows.
   const mayType = Boolean(session?.mayCompose);
   // Why it can't send, only when it can't: the computer's word decides.
-  const line = mayType
-    ? null
-    : composeLine(
-        asking,
-        summary?.role === "controller",
-        Boolean(session?.mayType),
-        summary?.link === "connected"
-      );
+  const line = composeLine(summary, session);
   const send = () => {
     if (!(mayType && message.trim())) {
       return;
@@ -507,7 +476,6 @@ export function ReadableView({
   const session = usePhone((state) =>
     state.states[hostId]?.sessions.find((one) => one.id === sessionId)
   );
-  const dialogOpen = session?.dialogOpen;
   // What came of the last answer (how it went, or the computer's refusal),
   // and which question it answered.
   const [answered, setAnswered] = useState<
@@ -528,8 +496,6 @@ export function ReadableView({
   // Following the newest entry, until the person scrolls up to read.
   const following = useRef(true);
 
-  const asking =
-    Boolean(dialogOpen) || summary?.entries.at(-1)?.kind === "asking";
   const {
     key: showingKey,
     read,
@@ -620,7 +586,7 @@ export function ReadableView({
       {showing?.kind === "asking" ? (
         <AnswerSheet answering={answering} entry={showing} line={answerLine} />
       ) : (
-        <Compose asking={asking} hostId={hostId} sessionId={sessionId} />
+        <Compose hostId={hostId} sessionId={sessionId} />
       )}
     </View>
   );

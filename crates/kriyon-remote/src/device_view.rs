@@ -602,10 +602,17 @@ pub fn host_summary(
 ) -> HostSummary {
     let connected = link.state == LinkState::Connected;
     let controller = view.role == Some(Role::Controller);
+    // A host heard from before and dialed again (it went away and its link
+    // closed) is lost, as one that went quiet is: decided here, once, for
+    // the desktop and the phone.
+    let state = match link.state {
+        LinkState::Connecting if link.last_seen_ms.is_some() => LinkState::Lost,
+        state => state,
+    };
     HostSummary {
         host_id: crate::message::hex(host),
         host_name: view.host_name.clone(),
-        link: link.state,
+        link: state,
         role: view.role.map(|role| match role {
             Role::Viewer => "viewer",
             Role::Controller => "controller",
@@ -1778,6 +1785,24 @@ mod tests {
         assert_eq!(down.path, None, "no path while the link is down");
     }
 
+    #[test]
+    fn a_host_heard_from_before_and_dialed_again_is_lost_not_connecting() {
+        // It went away and its link closed: both apps say "reconnecting",
+        // as for one that went quiet, never "connecting" as on a first dial.
+        let me = [2; 32];
+        let view = home_view(me);
+        let redialing = LinkFacts {
+            state: LinkState::Connecting,
+            path: None,
+            last_seen_ms: Some(1_000),
+        };
+        let summary = host_summary(&[0xab; 32], &me, &redialing, &view);
+        assert_eq!(summary.link, LinkState::Lost);
+        let first_dial = LinkFacts::new(LinkState::Connecting);
+        let summary = host_summary(&[0xab; 32], &me, &first_dial, &view);
+        assert_eq!(summary.link, LinkState::Connecting);
+    }
+
     /// A host as the fixture has it: a question asked, a session running.
     fn home_view(me: crate::message::EndpointId) -> HostView {
         let mut control = HashMap::new();
@@ -1941,6 +1966,34 @@ mod tests {
             fixture,
             "src/remote/fixtures/summaries.json is out of date: run this test \
              with KRIYON_WRITE_FIXTURES=1 and update the TypeScript types"
+        );
+    }
+
+    /// The protocol's own values that the apps' TypeScript needs (what a
+    /// pairing code starts with, the narrowest screen a host takes) are read
+    /// from this fixture there, never written out again: this test is what
+    /// keeps the fixture equal to the constants.
+    #[test]
+    fn the_protocol_values_the_apps_read_match_their_fixture() {
+        let fixture = serde_json::json!({
+            "invitePrefix": crate::pairing::INVITE_PREFIX,
+            "minRemoteCols": crate::authorize::MIN_REMOTE_COLS,
+        });
+        let text = format!(
+            "{}\n",
+            serde_json::to_string_pretty(&fixture).expect("json")
+        );
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../src/remote/fixtures/protocol.json");
+        if std::env::var_os("KRIYON_WRITE_FIXTURES").is_some() {
+            std::fs::write(&path, &text).expect("written");
+        }
+        let kept = std::fs::read_to_string(&path).expect("the fixture is checked in");
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(&kept).expect("json"),
+            fixture,
+            "src/remote/fixtures/protocol.json is out of date: run this test \
+             with KRIYON_WRITE_FIXTURES=1"
         );
     }
 
