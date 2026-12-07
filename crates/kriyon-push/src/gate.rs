@@ -99,6 +99,11 @@ impl Refusal {
 pub struct Caps {
     /// Alerts sent a minute, by everyone.
     pub alerts_per_minute: usize,
+    /// Of those, the most for tokens no push service has yet taken an alert
+    /// for from this sender. Such tokens cost nothing to make, one new host
+    /// each, so alone they could use up every alert a minute and leave real
+    /// phones refused; a phone alerted before keeps the rest.
+    pub unproven_per_minute: usize,
     /// Request ids, hosts and tokens remembered, each. Full, the host or
     /// token heard from longest ago makes room for a new one.
     pub remembered: usize,
@@ -108,6 +113,7 @@ impl Default for Caps {
     fn default() -> Self {
         Self {
             alerts_per_minute: 600,
+            unproven_per_minute: 300,
             remembered: 100_000,
         }
     }
@@ -124,6 +130,10 @@ struct Memory {
     by_token: HashMap<[u8; 32], VecDeque<u64>>,
     /// When alerts went out, by anyone, in the last minute.
     recent: VecDeque<u64>,
+    /// Those of them for tokens not yet accepted ([`Self::accepted`]).
+    recent_unproven: VecDeque<u64>,
+    /// Token hashes a push service took an alert for, with when it last did.
+    accepted: HashMap<[u8; 32], u64>,
 }
 
 /// The checks, and the little they must remember.
@@ -255,8 +265,10 @@ impl Gate {
         // Ids are kept minutes only, at most the alerts of that time: full
         // only under the caps' own misuse, refused then.
         let full = memory.seen_ids.len() >= caps.remembered;
+        let unproven = !memory.accepted_before(&token_hash, now);
         if full
             || memory.recent.len() >= caps.alerts_per_minute
+            || (unproven && memory.recent_unproven.len() >= caps.unproven_per_minute)
             || over_limit(
                 memory.by_host.get(&host_id),
                 now,
@@ -280,7 +292,32 @@ impl Gate {
             .or_default()
             .push_back(now);
         memory.recent.push_back(now);
+        if unproven {
+            memory.recent_unproven.push_back(now);
+        }
         Ok(())
+    }
+
+    /// A push service took an alert for `token` at `now`: it is a real
+    /// phone's, so from now on it isn't held to the share made-up tokens
+    /// get ([`Caps::unproven_per_minute`]). Only its hash is kept, for as
+    /// long as a token lasts, and at most [`Caps::remembered`] of them.
+    pub fn accepted(&self, token: &str, now: u64) {
+        let token_hash: [u8; 32] = Sha256::digest(token.as_bytes()).into();
+        let cap = self.caps.remembered;
+        let mut memory = self.memory();
+        if !memory.accepted.contains_key(&token_hash) && memory.accepted.len() >= cap {
+            // Full: the one accepted longest ago makes room.
+            let stalest = memory
+                .accepted
+                .iter()
+                .min_by_key(|(_, at)| **at)
+                .map(|(hash, _)| *hash);
+            if let Some(stalest) = stalest {
+                memory.accepted.remove(&stalest);
+            }
+        }
+        memory.accepted.insert(token_hash, now);
     }
 
     /// Give back the place an alert to `token` for `request` took against
@@ -302,6 +339,11 @@ impl Gate {
             sends.pop_back();
         }
         memory.recent.pop_back();
+        // It failed on the way, so nothing accepted it since it was
+        // counted: it is unproven now exactly when it was then.
+        if !memory.accepted.contains_key(&token_hash) {
+            memory.recent_unproven.pop_back();
+        }
     }
 
     /// How many request ids, hosts and tokens it remembers: for tests that
@@ -341,12 +383,27 @@ impl Memory {
                 !times.is_empty()
             });
         }
-        while self
-            .recent
-            .front()
-            .is_some_and(|&at| now.saturating_sub(at) >= MINUTE)
-        {
-            self.recent.pop_front();
+        for recent in [&mut self.recent, &mut self.recent_unproven] {
+            while recent
+                .front()
+                .is_some_and(|&at| now.saturating_sub(at) >= MINUTE)
+            {
+                recent.pop_front();
+            }
+        }
+    }
+
+    /// Whether a push service took an alert for the token of `token_hash`
+    /// within the time a token lasts ([`RETIRED_KEY_DAYS`]). One from
+    /// longer ago is forgotten here.
+    fn accepted_before(&mut self, token_hash: &[u8; 32], now: u64) -> bool {
+        match self.accepted.get(token_hash) {
+            Some(&at) if now.saturating_sub(at) < RETIRED_KEY_DAYS * DAY => true,
+            Some(_) => {
+                self.accepted.remove(token_hash);
+                false
+            }
+            None => false,
         }
     }
 }
@@ -734,14 +791,10 @@ pub(crate) mod tests {
     fn alerts_a_minute_and_what_is_remembered_are_capped_overall() {
         let gate = Gate::new(KEY_ID, SECRET).with_caps(Caps {
             alerts_per_minute: 2,
+            unproven_per_minute: 2,
             remembered: 3,
         });
-        let host_wake = |n: u8, at: u64| {
-            let secret = [n; 32];
-            let token = format!("{n:02x}").repeat(32);
-            let sealed = sealed_for(&token, host_id(&secret), NOW + 2 * DAY);
-            wake(&secret, &sealed, at, n)
-        };
+        let host_wake = made_up;
         assert!(gate.check(&host_wake(1, NOW), NOW).is_ok());
         assert!(gate.check(&host_wake(2, NOW), NOW).is_ok());
         assert_eq!(gate.check(&host_wake(3, NOW), NOW), Err(Refusal::TooMany));
@@ -753,6 +806,89 @@ pub(crate) mod tests {
         let soon = next + REPLAY_WINDOW_SECS + CLOCK_SKEW_SECS + 1;
         assert!(gate.check(&host_wake(5, soon), soon).is_ok());
         assert_eq!(gate.remembered().1, 3);
+    }
+
+    /// A wake-up from made-up host `n` for its own made-up token.
+    pub(crate) fn made_up(n: u8, at: u64) -> WakeRequest {
+        let secret = [n; 32];
+        let token = format!("{n:02x}").repeat(32);
+        let sealed = sealed_for(&token, host_id(&secret), at + 2 * DAY);
+        wake(&secret, &sealed, at, n)
+    }
+
+    /// Anyone can make tokens of the right shape, each from a new host,
+    /// and so use up the alerts a minute for everyone. They get only a
+    /// part of them: a phone the push service took an alert for before
+    /// still gets its own.
+    #[test]
+    fn made_up_tokens_leave_room_for_phones_alerted_before() {
+        let gate = Gate::new(KEY_ID, SECRET).with_caps(Caps {
+            alerts_per_minute: 4,
+            unproven_per_minute: 2,
+            remembered: 100,
+        });
+        let alert = gate.check(&good(1), NOW).expect("a real phone's alert");
+        gate.accepted(&alert.token, NOW);
+        let later = NOW + 2 * MINUTE;
+        assert!(gate.check(&made_up(10, later), later).is_ok());
+        assert!(gate.check(&made_up(11, later), later).is_ok());
+        assert_eq!(
+            gate.check(&made_up(12, later), later),
+            Err(Refusal::TooMany),
+            "tokens nobody took an alert for have their own, smaller share"
+        );
+        let sealed = sealed_for(TOK, host_id(&HOST_SECRET), later + DAY);
+        assert!(
+            gate.check(&wake(&HOST_SECRET, &sealed, later, 2), later)
+                .is_ok(),
+            "the phone alerted before isn't held to that share"
+        );
+    }
+
+    /// A token is trusted that far only once the push service took an
+    /// alert for it, and only for as long as a token lasts.
+    #[test]
+    fn a_token_counts_as_alerted_before_only_once_accepted_and_not_for_ever() {
+        let caps = Caps {
+            alerts_per_minute: 4,
+            unproven_per_minute: 1,
+            remembered: 100,
+        };
+        let phone = |at: u64, id: u8| {
+            let sealed = sealed_for(TOK, host_id(&HOST_SECRET), at + DAY);
+            wake(&HOST_SECRET, &sealed, at, id)
+        };
+        // Checked but never accepted (the push service refused it).
+        let gate = Gate::new(KEY_ID, SECRET).with_caps(caps);
+        gate.check(&phone(NOW, 1), NOW).expect("an alert");
+        let later = NOW + 2 * MINUTE;
+        assert!(gate.check(&made_up(10, later), later).is_ok());
+        assert_eq!(gate.check(&phone(later, 2), later), Err(Refusal::TooMany));
+        // Accepted, then not heard of for longer than a token lasts.
+        let gate = Gate::new(KEY_ID, SECRET).with_caps(caps);
+        let alert = gate.check(&phone(NOW, 1), NOW).expect("an alert");
+        gate.accepted(&alert.token, NOW);
+        let long_after = NOW + (RETIRED_KEY_DAYS + 1) * DAY;
+        assert!(gate.check(&made_up(10, long_after), long_after).is_ok());
+        assert_eq!(
+            gate.check(&phone(long_after, 2), long_after),
+            Err(Refusal::TooMany)
+        );
+    }
+
+    /// A made-up token's alert that failed on the way gives back its place
+    /// in that share too.
+    #[test]
+    fn an_unaccepted_tokens_failed_alert_gives_its_share_back() {
+        let gate = Gate::new(KEY_ID, SECRET).with_caps(Caps {
+            alerts_per_minute: 4,
+            unproven_per_minute: 1,
+            remembered: 100,
+        });
+        let first = made_up(10, NOW);
+        let alert = gate.check(&first, NOW).expect("an alert");
+        gate.give_back(&first, &alert.token);
+        assert!(gate.check(&made_up(11, NOW), NOW).is_ok());
     }
 
     #[test]

@@ -249,7 +249,8 @@ async fn wake<D: Deliver>(app: &App<D>, request: Request<Incoming>) -> Response<
         });
         return error(StatusCode::BAD_REQUEST, Refusal::Malformed.word());
     };
-    let checked = app.gate.check(&wake, (app.now)());
+    let now = (app.now)();
+    let checked = app.gate.check(&wake, now);
     let alert = match checked {
         Ok(alert) => alert,
         Err(why) => {
@@ -259,14 +260,19 @@ async fn wake<D: Deliver>(app: &App<D>, request: Request<Incoming>) -> Response<
         }
     };
     let platform = alert.platform;
-    // Kept only to give its place back if it fails on the way; dropped
-    // with the request, never logged.
+    // Kept only to tell the gate how it went (its place given back if it
+    // fails on the way, a real phone's if it is taken); dropped with the
+    // request, never logged.
     let token = alert.token.clone();
     let delivered = app.deliver.deliver(alert).await;
-    // Only what may go through next time: an alert the push service
-    // refused stays counted, or a host could have it asked without limit.
-    if delivered.as_ref().is_err_and(DeliverError::on_the_way) {
-        app.gate.give_back(&wake, &token);
+    match &delivered {
+        // The push service took it: a real phone's token.
+        Ok(()) => app.gate.accepted(&token, now),
+        // Only what may go through next time: an alert the push service
+        // refused stays counted, or a host could have it asked without
+        // limit.
+        Err(failed) if failed.on_the_way() => app.gate.give_back(&wake, &token),
+        Err(_) => {}
     }
     drop(token);
     match delivered {
@@ -375,13 +381,18 @@ mod tests {
     }
 
     async fn running_with(limits: Limits) -> Running {
+        running_as(Gate::new(KEY_ID, SECRET), now, limits).await
+    }
+
+    /// A sender checking with `gate`, on clock `now`.
+    async fn running_as(gate: Gate, now: fn() -> u64, limits: Limits) -> Running {
         let _ = rustls::crypto::ring::default_provider().install_default();
         let fake = Arc::new(Fake::default());
         let logged = Arc::new(Mutex::new(Vec::new()));
         let lines = Arc::clone(&logged);
         let app = Arc::new(
             App::new(
-                Gate::new(KEY_ID, SECRET),
+                gate,
                 Arc::clone(&fake),
                 Arc::new(move |line: &str| lines.lock().expect("lock").push(line.to_string())),
                 now,
@@ -578,6 +589,42 @@ mod tests {
             post(&running, &again).await.0,
             202,
             "the failed one didn't use up this phone's minute"
+        );
+    }
+
+    /// A phone whose alert the push service took is a real one: later, it
+    /// isn't held to the share that made-up tokens get.
+    #[tokio::test]
+    async fn a_phone_alerted_before_is_not_crowded_out_by_made_up_tokens() {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        // This test's own clock: it moves on two minutes.
+        static CLOCK: AtomicU64 = AtomicU64::new(NOW);
+        let gate = Gate::new(KEY_ID, SECRET).with_caps(crate::gate::Caps {
+            alerts_per_minute: 10,
+            unproven_per_minute: 1,
+            remembered: 100,
+        });
+        let running = running_as(gate, || CLOCK.load(Ordering::Relaxed), Limits::default()).await;
+        let phone = |at: u64, id: u8| {
+            let sealed = sealed_for(PHONE, host_id(&HOST_SECRET), at + 3600);
+            serde_json::to_string(&wake(&HOST_SECRET, &sealed, at, id)).expect("json")
+        };
+        let made_up = |n: u8, at: u64| {
+            serde_json::to_string(&crate::gate::tests::made_up(n, at)).expect("json")
+        };
+        assert_eq!(post(&running, &phone(NOW, 1)).await.0, 202);
+        let later = NOW + 120;
+        CLOCK.store(later, Ordering::Relaxed);
+        assert_eq!(post(&running, &made_up(20, later)).await.0, 202);
+        assert_eq!(
+            post(&running, &made_up(21, later)).await.0,
+            429,
+            "the made-up tokens' share is used up"
+        );
+        assert_eq!(
+            post(&running, &phone(later, 2)).await.0,
+            202,
+            "the phone alerted before still gets its alert"
         );
     }
 

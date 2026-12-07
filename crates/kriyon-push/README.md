@@ -25,13 +25,21 @@ For each request the sender:
 Anyone can make a host key and seal a token to the sender's public key, so
 it also caps what it does for everyone together: 600 alerts a minute, and
 100,000 request ids, hosts and tokens remembered (full, the host or token
-heard from longest ago makes room). It serves 256 connections
+heard from longest ago makes room). At most 300 of those alerts a minute go
+to tokens Apple or Google has not yet taken an alert for from this sender:
+made-up tokens cost nothing, and without that share they could use up every
+alert and leave real phones refused. A phone alerted before keeps the rest.
+While the share is used up, a phone's very first alert can be refused; so
+can any phone's just after the sender restarts, since it has then forgotten
+which tokens were real. It serves 256 connections
 at once and closes one more at once; a request's headers and body get 10
 seconds each, and a connection 30 before it is shut down (a request being
 answered still ends).
 
 It stores nothing. The request ids and the counts for the limits are kept in
-memory, for ten minutes and a day, and go when it restarts. It never reads
+memory, for ten minutes and a day, and go when it restarts. So does the
+list of tokens an alert was taken for: a hash of each, never the token,
+for 60 days, the longest a token lasts. It never reads
 the address a request comes from, and its log holds only what happened ("wake
 sent", "wake refused (too_many)"), never a token, an id or an address; a test
 fails if one appears.
