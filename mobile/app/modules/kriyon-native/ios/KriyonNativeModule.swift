@@ -131,7 +131,7 @@ func rust<T>(_ call: () async throws -> T) async throws -> T {
   }
 }
 
-/// `rust`, for a call that doesn't wait (`start`, under the module's lock).
+/// `rust`, for a call that doesn't wait (`start`, `setLook`).
 func rustNow<T>(_ call: () throws -> T) throws -> T {
   do {
     return try call()
@@ -159,6 +159,10 @@ public final class KriyonNativeModule: Module {
   /// `device` and `pairing` are reached from the JavaScript thread and from
   /// async calls on other threads: always under this lock.
   private let lock = NSLock()
+  /// One `start` at a time. Never taken by a call JavaScript waits on:
+  /// starting can wait on the network (a relay pass that is due), and
+  /// `wake`, `alertsOn` and `look` run on the JavaScript thread.
+  private let startLock = NSLock()
   private var device: MobileDevice?
   private var pairing: Pairing?
   private let events = HostEvents()
@@ -180,15 +184,15 @@ public final class KriyonNativeModule: Module {
     // Once per app run: a later call returns the same device and its name
     // stays the first one given.
     AsyncFunction("start") { (deviceName: String) -> String in
-      self.lock.lock()
-      defer { self.lock.unlock() }
-      if let device = self.device { return device.id() }
+      self.startLock.lock()
+      defer { self.startLock.unlock() }
+      if let device = try? self.started() { return device.id() }
       self.events.module = self
       let device = try rustNow {
         try MobileDevice.start(
           store: KeychainStore(), listener: self.events, deviceName: deviceName)
       }
-      self.device = device
+      self.lock.withLock { self.device = device }
       return device.id()
     }
 
@@ -352,13 +356,13 @@ public final class KriyonNativeModule: Module {
       (try? self.started().alertsOn()) ?? true
     }
 
-    // The app lock as the person set it: {on, afterS}, `on` null until chosen.
+    // The theme the person chose, by its id; empty to match the phone.
     Function("look") { () -> String in
       (try? self.started().look()) ?? ""
     }
 
     AsyncFunction("setLook") { (id: String) in
-      try self.started().setLook(id: id)
+      try rustNow { try self.started().setLook(id: id) }
     }
 
     // This phone's own terminal size for a session: the computer gives it to

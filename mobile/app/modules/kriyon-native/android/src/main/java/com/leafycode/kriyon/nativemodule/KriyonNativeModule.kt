@@ -74,6 +74,13 @@ private inline fun <T> rust(call: () -> T): T =
 class KriyonNativeModule : Module() {
   /** `device` and `pairing` are reached from several threads: always under this lock. */
   private val lock = Any()
+
+  /**
+   * One `start` at a time. Never taken by a call JavaScript waits on: starting can wait on
+   * the network (a relay pass that is due), and `wake`, `alertsOn` and `look` run on the
+   * JavaScript thread.
+   */
+  private val startLock = Any()
   private var device: MobileDevice? = null
   private var pairing: Pairing? = null
 
@@ -95,15 +102,15 @@ class KriyonNativeModule : Module() {
     // Once per app run: a later call returns the same device and its name
     // stays the first one given.
     AsyncFunction("start") { deviceName: String ->
-      synchronized(lock) {
-        device?.let { return@AsyncFunction it.id() }
+      synchronized(startLock) {
+        synchronized(lock) { device }?.let { return@AsyncFunction it.id() }
         val sealer = KeystoreSealer()
         val store = SealedFileStore(storeDir(), sealer)
         // Values sealed by a key the Keystore no longer has can't be opened
         // again: start afresh rather than fail every launch.
         if (!sealer.hasKey()) store.clear()
         val started = rust { MobileDevice.start(store, HostEvents(this@KriyonNativeModule), deviceName) }
-        device = started
+        synchronized(lock) { device = started }
         started.id()
       }
     }
@@ -263,7 +270,7 @@ class KriyonNativeModule : Module() {
       synchronized(lock) { device }?.alertsOn() ?: true
     }
 
-    // The app lock as the person set it: {on, afterS}, `on` null until chosen.
+    // The theme the person chose, by its id; empty to match the phone.
     Function("look") {
       synchronized(lock) { device }?.look() ?: ""
     }
