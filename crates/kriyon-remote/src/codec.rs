@@ -40,8 +40,13 @@ impl Wire for FromDevice {
                 crate::message::MAX_INPUT_MESSAGE
             }
             Some(FromDeviceKind::PushToken) => 2 * KIB,
-            // A path of up to `MAX_PROJECT_ID` bytes, and a folder name.
-            Some(FromDeviceKind::ListFolders | FromDeviceKind::AddProject) => 8 * KIB,
+            // A path or project id of up to `MAX_PROJECT_ID` bytes, and a
+            // folder name or a title.
+            Some(
+                FromDeviceKind::ListFolders
+                | FromDeviceKind::AddProject
+                | FromDeviceKind::StartSession,
+            ) => 8 * KIB,
             _ => 4 * KIB,
         }
     }
@@ -366,6 +371,17 @@ mod tests {
             new_folder: Some("n".repeat(255)),
         };
         assert!(encode(&add).is_ok(), "AddProject fits its longest path");
+        // What `check_start_request` lets through must be sendable.
+        let start = FromDevice::StartSession {
+            request_id: [7; 16],
+            project_id: "p".repeat(crate::authorize::MAX_PROJECT_ID),
+            title: Some("t".repeat(crate::authorize::MAX_TITLE)),
+            worktree: false,
+        };
+        assert!(
+            encode(&start).is_ok(),
+            "StartSession fits its longest id and title"
+        );
     }
 
     #[test]
