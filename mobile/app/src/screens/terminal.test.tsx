@@ -517,6 +517,33 @@ test("a message the computer holds keeps its words in the field, and says why", 
   );
 });
 
+test("a message the computer never answered is not put back in the field", async () => {
+  // It may have reached Claude: sending the same words again could say them twice.
+  const summary = state({}, "you");
+  const [one] = summary.sessions;
+  usePhone.setState({
+    states: {
+      [MAC]: {
+        ...summary,
+        sessions: one ? [{ ...one, mayCompose: true }] : [],
+      },
+    },
+  });
+  const words =
+    "That computer didn't say whether your message arrived. Look at the session before you send it again.";
+  native.compose.mockRejectedValueOnce(
+    Object.assign(new Error(words), { code: "Unanswered" })
+  );
+  await render(<TerminalView hostId={MAC} sessionId="s1" />);
+  const field = screen.getByLabelText("Type into the terminal");
+  await fireEvent.changeText(field, "run the tests");
+  await fireEvent.press(screen.getByRole("button", { name: "Enter" }));
+  expect(await screen.findByText(words)).toBeOnTheScreen();
+  expect(screen.getByLabelText("Type into the terminal")).toHaveDisplayValue(
+    ""
+  );
+});
+
 /** The page says what fits the phone, as the real one does once drawn. */
 async function pageSize(cols: number, rows: number) {
   await act(() =>

@@ -28,7 +28,7 @@ import {
   WaitingCover,
 } from "../kit.tsx";
 import { KEYS, typedLine } from "../state/keys.ts";
-import { toBase64, usePhone } from "../state/phone.ts";
+import { arrivalUnknown, toBase64, usePhone } from "../state/phone.ts";
 import { wordsOf } from "../state/words.ts";
 import { PAGE_SOURCE, Page, type PageHandle } from "../terminal/Page.tsx";
 import { readPageMessage } from "../terminal/protocol.ts";
@@ -229,7 +229,10 @@ export function TerminalView({
       .catch((error: unknown) => {
         // Not sent (someone typing at the computer, say): the words come
         // back to send again, unless something new was typed meanwhile.
-        setLine((now) => now || text);
+        // Not when the computer never answered: it may have reached Claude.
+        if (!arrivalUnknown(error)) {
+          setLine((now) => now || text);
+        }
         setNote(wordsOf(error));
       });
   };

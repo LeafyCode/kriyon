@@ -167,6 +167,10 @@ pub enum DeviceError {
     NoControl,
     /// The screen hasn't arrived yet: nothing to answer.
     NoScreen,
+    /// A message was sent and the host never said how it went (the link
+    /// went, or the wait ran out): it may have reached Claude, so it is
+    /// not one to send again unseen.
+    Unanswered,
     Link(String),
 }
 
@@ -183,6 +187,9 @@ impl std::fmt::Display for DeviceError {
             Self::NoScreen => {
                 f.write_str("The screen hasn't come from that computer yet. Try again in a moment.")
             }
+            Self::Unanswered => f.write_str(
+                "That computer didn't say whether your message arrived. Look at the session before you send it again.",
+            ),
             Self::Link(why) => f.write_str(why),
         }
     }
@@ -419,6 +426,23 @@ fn wait_for_answer(slot: &AnswerSlot, write_id: u32, to: AnswerTo) {
 /// How long a compose waits for the host's answer: it types the text, then
 /// Enter after a beat.
 const COMPOSE_ANSWER_WAIT: Duration = Duration::from_secs(15);
+
+/// How a compose went, from the host's answer, `None` when none came. Only
+/// an answer says the message was not sent: with none it may have reached
+/// Claude ([`DeviceError::Unanswered`]).
+fn compose_outcome(answer: Option<Result<bool, RefuseReason>>) -> Result<(), DeviceError> {
+    match answer {
+        Some(Ok(true)) => Ok(()),
+        Some(Ok(false)) => Err(DeviceError::Link(
+            "It didn't reach that computer's terminal.".into(),
+        )),
+        Some(Err(reason)) => Err(DeviceError::Link(
+            kriyon_remote::device_view::refusal_words(reason).into(),
+        )),
+        None => Err(DeviceError::Unanswered),
+    }
+}
+
 /// An open stream's parts, to tell its host without holding the host's lock.
 #[derive(Clone)]
 struct Stream {
@@ -1147,8 +1171,10 @@ impl DeviceRuntime {
     /// this device must control it. Refused while a dialog shows.
     ///
     /// # Errors
-    /// [`DeviceError`]: not connected, not open, no control, or the host
-    /// hasn't named the session's run yet (`NoScreen`).
+    /// [`DeviceError`]: not connected, not open, no control, the host
+    /// hasn't named the session's run yet (`NoScreen`), or it refused. Each
+    /// of those means the text was not sent. [`DeviceError::Unanswered`]
+    /// does not: the host never said, and the text may have reached Claude.
     pub async fn compose(
         &self,
         host: &EndpointId,
@@ -1178,19 +1204,8 @@ impl DeviceRuntime {
         let heard = tokio::time::timeout(COMPOSE_ANSWER_WAIT, answer).await;
         // Answered or not, it waits no longer.
         waiter(&slot).remove(&write_id);
-        match heard {
-            Ok(Ok(Ok(true))) => Ok(()),
-            Ok(Ok(Ok(false))) => Err(DeviceError::Link(
-                "It didn't reach that computer's terminal.".into(),
-            )),
-            Ok(Ok(Err(reason))) => Err(DeviceError::Link(
-                kriyon_remote::device_view::refusal_words(reason).into(),
-            )),
-            // The link went, or no answer in time.
-            Ok(Err(_)) | Err(_) => Err(DeviceError::Link(
-                "That computer didn't say whether it arrived.".into(),
-            )),
-        }
+        // No answer: the link went, or none came in time.
+        compose_outcome(heard.ok().and_then(Result::ok))
     }
 
     /// Ask the host for the page of `session`'s [Readable view] entries
@@ -2089,6 +2104,7 @@ mod tests {
             activity: None,
             running_since_ms: None,
             turn_summary: None,
+            question_asked_at: None,
             diff: None,
         }
     }
@@ -2261,6 +2277,22 @@ mod tests {
             }],
         );
         assert_eq!(told.try_recv(), Ok(Err(RefuseReason::DialogOpen)));
+    }
+
+    #[test]
+    fn a_compose_nobody_answered_is_not_called_unsent() {
+        // No answer says nothing about the message: it may have arrived.
+        assert_eq!(compose_outcome(None), Err(DeviceError::Unanswered));
+        // An answer does: these never reached Claude.
+        assert!(matches!(
+            compose_outcome(Some(Ok(false))),
+            Err(DeviceError::Link(_))
+        ));
+        assert!(matches!(
+            compose_outcome(Some(Err(RefuseReason::DialogOpen))),
+            Err(DeviceError::Link(_))
+        ));
+        assert_eq!(compose_outcome(Some(Ok(true))), Ok(()));
     }
 
     #[test]

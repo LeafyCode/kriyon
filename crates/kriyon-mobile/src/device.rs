@@ -179,6 +179,9 @@ pub enum MobileError {
     NoControl,
     /// The screen hasn't arrived yet.
     NoScreen,
+    /// A message was sent and the computer never said how it went: it may
+    /// have reached Claude, so the app doesn't offer it again as unsent.
+    Unanswered,
     /// The link failed, or the computer refused.
     Link { reason: String },
     /// The computer refused a start: its reason by name (`FolderNotAllowed`),
@@ -208,6 +211,8 @@ impl std::fmt::Display for MobileError {
             Self::NoScreen => {
                 f.write_str("The screen hasn't come from that computer yet. Try again in a moment.")
             }
+            // The link's own words: one sentence for it, in one place.
+            Self::Unanswered => std::fmt::Display::fmt(&DeviceError::Unanswered, f),
             Self::Unsupported => f.write_str(kriyon_remote::device_view::refusal_words(
                 RefuseReason::UnknownMessage,
             )),
@@ -238,6 +243,7 @@ impl From<DeviceError> for MobileError {
             DeviceError::NotOpen => Self::NotOpen,
             DeviceError::NoControl => Self::NoControl,
             DeviceError::NoScreen => Self::NoScreen,
+            DeviceError::Unanswered => Self::Unanswered,
             DeviceError::Link(reason) => Self::Link { reason },
         }
     }
@@ -1465,7 +1471,8 @@ impl MobileDevice {
     /// # Errors
     /// An id that isn't one, not connected, not open, no control, the
     /// computer hasn't named the session's run yet, or it refused (in words
-    /// a person reads) or didn't answer.
+    /// a person reads): the text was not sent. [`MobileError::Unanswered`]
+    /// when it never said: the text may have reached Claude.
     pub async fn compose(
         &self,
         host_id: String,

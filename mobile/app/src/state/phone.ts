@@ -119,6 +119,15 @@ function hasCode(error: unknown, code: string): boolean {
 }
 
 /**
+ * Whether a message that failed to send may have reached Claude all the
+ * same: the computer never said how it went (Rust `Unanswered`). Its words
+ * are then not offered again, since sending them twice says them twice.
+ */
+export function arrivalUnknown(error: unknown): boolean {
+  return hasCode(error, "Unanswered");
+}
+
+/**
  * Who wants a session's screen on: its terminal view while it shows, or an
  * answer given where the screen is off (the readable view, Home), which
  * the computer takes only from a screen that showed the question.

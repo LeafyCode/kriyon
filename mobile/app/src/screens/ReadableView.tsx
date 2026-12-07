@@ -28,10 +28,16 @@ import {
   useReduceMotion,
   Waiting,
 } from "../kit.tsx";
-import { type Answered, questionShowing } from "../state/answer.ts";
+import {
+  type Answered,
+  type AnswerLine,
+  answerLine,
+  lineUnder,
+  questionShowing,
+} from "../state/answer.ts";
 import { composeLine } from "../state/home.ts";
 import { marksOf } from "../state/marks.ts";
-import { readableKey, usePhone } from "../state/phone.ts";
+import { arrivalUnknown, readableKey, usePhone } from "../state/phone.ts";
 import { wordsOf } from "../state/words.ts";
 import { fonts, type Tokens } from "../theme.ts";
 import { Answers } from "./Answers.tsx";
@@ -65,6 +71,8 @@ function outcomeColor(t: Tokens, outcome: string): string {
 /** Where an answer to the question showing goes, and where its refusal is
  *  told; `null` when this phone can't answer it. */
 interface Answering {
+  /** When the computer says the question showing was asked, when it says. */
+  askedAt: string | null | undefined;
   hostId: string;
   onAnswered: (answered: Answered) => void;
   sessionId: string;
@@ -326,6 +334,11 @@ function AnswerSheet({
       ) : null}
       {entry.options.length > 0 ? (
         <Answers
+          // A prompt with nothing to read is told from the next by when it
+          // was asked. One read from an entry has its `seq`, which comes on
+          // the same stream as the entry: the time comes on another, and
+          // could still be the question's before.
+          askedAt={entry.seq >= 0 ? undefined : answering.askedAt}
           hostId={answering.hostId}
           onAnswered={answering.onAnswered}
           question={{ options: entry.options, text: entry.question }}
@@ -371,8 +384,11 @@ function Compose({ hostId, sessionId }: { hostId: string; sessionId: string }) {
       .sendMessage(hostId, sessionId, text)
       .then(() => setProblem(null))
       .catch((error: unknown) => {
-        // Not sent: the words come back to try again.
-        setMessage(text);
+        // Not sent: the words come back to try again. Not when the
+        // computer never answered: it may have reached Claude.
+        if (!arrivalUnknown(error)) {
+          setMessage(text);
+        }
         setProblem(wordsOf(error));
       });
   };
@@ -478,9 +494,7 @@ export function ReadableView({
   );
   // What came of the last answer (how it went, or the computer's refusal),
   // and which question it answered.
-  const [answered, setAnswered] = useState<
-    (Answered & { question: string }) | null
-  >(null);
+  const [answered, setAnswered] = useState<AnswerLine | null>(null);
   const scroll = useRef<ComponentRef<typeof ScrollView>>(null);
   const reduceMotion = useReduceMotion();
   const loadingOlder = usePhone(
@@ -502,24 +516,18 @@ export function ReadableView({
     unread,
   } = questionShowing(summary?.entries, session);
   const answering: Answering = {
+    askedAt: session?.questionAskedAt,
     hostId,
     toTerminal: onTerminal,
     // An answer not sent because the question changed speaks of the one
     // showing instead.
     onAnswered: (how) =>
-      setAnswered({
-        ...how,
-        question:
-          (how.changedTo === undefined ? showingKey : how.changedTo) ?? "",
-      }),
+      setAnswered(answerLine(how, showingKey, how.changedTo ?? null)),
     sessionId,
   };
   const showing = read ?? unread;
   // How an answer went shows until another question does.
-  const answerLine =
-    answered && (!showingKey || answered.question === showingKey)
-      ? answered
-      : null;
+  const shownLine = lineUnder(answered, showingKey);
   return (
     <View style={{ backgroundColor: t.bg, flex: 1 }}>
       <ScrollView
@@ -575,16 +583,16 @@ export function ReadableView({
           // The question showing is in the sheet below, once.
           entry === read ? null : <Entry entry={entry} key={entry.seq} />
         )}
-        {answerLine && !showing ? (
+        {shownLine && !showing ? (
           <Text
-            style={[text.caption, { color: answerLine.ok ? t.ink2 : t.red }]}
+            style={[text.caption, { color: shownLine.ok ? t.ink2 : t.red }]}
           >
-            {answerLine.line}
+            {shownLine.line}
           </Text>
         ) : null}
       </ScrollView>
       {showing?.kind === "asking" ? (
-        <AnswerSheet answering={answering} entry={showing} line={answerLine} />
+        <AnswerSheet answering={answering} entry={showing} line={shownLine} />
       ) : (
         <Compose hostId={hostId} sessionId={sessionId} />
       )}

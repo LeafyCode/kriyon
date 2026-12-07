@@ -521,6 +521,9 @@ test("two options with the same words both show", async () => {
   expect(screen.getAllByText(YES)).toHaveLength(2);
 });
 
+const UNANSWERED =
+  "That computer didn't say whether your message arrived. Look at the session before you send it again.";
+
 /** A session this phone controls, the computer saying whether it may compose. */
 function controlled(mayCompose: boolean): HostSummary {
   const summary = host(false);
@@ -559,6 +562,19 @@ test("a message the computer refused says why, and the words come back", async (
     await screen.findByText("A question shows: answer it in the terminal.")
   ).toBeOnTheScreen();
   expect(screen.getByLabelText("Message").props.value).toBe("hello");
+});
+
+test("a message the computer never answered says so, and is not offered again", async () => {
+  // It may have reached Claude: sending the same words again could say them twice.
+  usePhone.setState({ states: { [MAC]: controlled(true) } });
+  native.compose.mockRejectedValueOnce(
+    Object.assign(new Error(UNANSWERED), { code: "Unanswered" })
+  );
+  await render(<SessionScreen hostId={MAC} sessionId="s1" />);
+  await fireEvent.changeText(screen.getByLabelText("Message"), "hello");
+  await fireEvent.press(screen.getByRole("button", { name: "Send" }));
+  expect(await screen.findByText(UNANSWERED)).toBeOnTheScreen();
+  expect(screen.getByLabelText("Message").props.value).toBe("");
 });
 
 test("the bar's words follow the computer: none when it says this phone may compose", async () => {
@@ -622,6 +638,39 @@ test("a question with nothing to read (a permission prompt) still gets its card,
     screen.getByRole("button", { name: "Answer in the terminal" })
   );
   expect(screen.getByTestId("terminal-page")).toBeOnTheScreen();
+});
+
+test("a question read from the conversation is answered whatever the summary says of its time", async () => {
+  // The entry and the summary's asked-at time come on different streams:
+  // the time may still be the question's before when the entry is read.
+  const asked = (questionAskedAt: string) => {
+    const summary = asController(true);
+    return {
+      states: {
+        [MAC]: {
+          ...summary,
+          sessions: summary.sessions.map((one) => ({
+            ...one,
+            questionAskedAt,
+          })),
+        },
+      },
+    };
+  };
+  usePhone.setState(asked("2026-07-02T10:00:00Z"));
+  await render(<SessionScreen hostId={MAC} sessionId="s1" />);
+  await act(() => send(CONVERSATION));
+  await fireEvent.press(
+    screen.getByRole("button", { name: "2. No, leave it" })
+  );
+  // The summary catches up before the screen comes.
+  await act(() => usePhone.setState(asked("2026-07-02T10:00:09Z")));
+  await screenFrame(SCREEN);
+  expect(native.input).toHaveBeenLastCalledWith(
+    MAC,
+    "s1",
+    new TextEncoder().encode("2")
+  );
 });
 
 test("how an answer went doesn't linger into the next question", async () => {

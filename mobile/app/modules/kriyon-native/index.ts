@@ -86,6 +86,7 @@ export type KriyonErrorCode =
   | "NotOpen"
   | "NoControl"
   | "NoScreen"
+  | "Unanswered"
   | "Link"
   | "Refused"
   | "Unsupported"

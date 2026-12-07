@@ -151,6 +151,7 @@ func kind(_ error: MobileError) -> String {
   case .NotOpen: return "NotOpen"
   case .NoControl: return "NoControl"
   case .NoScreen: return "NoScreen"
+  case .Unanswered: return "Unanswered"
   case .Unsupported: return "Unsupported"
   }
 }
