@@ -3,8 +3,8 @@ import type { SessionQuestion } from "./hostSummary.ts";
 /**
  * A paired computer's screen stream, as a remote device draws it: the frames
  * Rust passes on, how one is drawn, and the lines that tell the person what
- * happened. Plain TypeScript with no imports, so the desktop's Other
- * computers view and the phone app (mobile/app) share it.
+ * happened. Plain TypeScript that imports only types, so the desktop's
+ * Other computers view and the phone app (mobile/app) share it.
  */
 
 /** Where a paired computer's link stands, as Rust reports it. */

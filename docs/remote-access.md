@@ -86,8 +86,8 @@ Kriyon picks the best way that works, by itself.
 3. **Our relay (paid).** For when no direct path works, for example a phone on mobile data
    without Tailscale. "Through our relay, traffic passes a server that can't read it. It only
    joins devices signed in to the same relay account."
-   - On the computer, under **Our relay (paid)**, press **Sign in**. Your browser opens; check
-     it shows the code Kriyon shows, then approve.
+   - On the computer, under **Our relay (paid)**, press **Set up our relay**. Your browser
+     opens; check it shows the code Kriyon shows, then approve.
    - Press **Subscribe** to buy a subscription on the website. Later it's **Manage
      subscription**.
    - On the phone: **Settings › Reach from anywhere › Sign in**. "Subscriptions are managed
@@ -118,9 +118,9 @@ Open a session to see it as **Readable** or **Terminal**:
 
 ### Answering Claude's questions
 
-Questions are answered in the terminal, with their options as Claude Code shows them. Press
-**Answer in the terminal**, take control, and type your answer. While a question shows,
-"Typing is off while Claude asks. Answer in the terminal."
+A question shows with its choices: tap one to answer it. When its choices aren't known, press
+**Answer in the terminal** and answer there, with the options as Claude Code shows them. While a
+question shows, "Typing is off while Claude asks."
 
 ### Typing
 
@@ -152,7 +152,7 @@ The phone can tell you when a session needs you. The alert says only "A session 
 
 - Turn alerts on or off in **Settings › Alerts** on the phone.
 - If it says "Not allowed", allow notifications for Kriyon in the phone's own settings.
-- Alerts arrive even while the app lock is on: they carry nothing of a session.
+- Alerts arrive while the phone is locked too: they carry nothing of a session.
 
 ## No lock of its own on the phone
 

@@ -133,11 +133,6 @@ export interface PastSessionPage {
   total: number;
 }
 
-/**
- * Where a [Nested session] sends its first answer: the Claude session id of
- * the session that started it (`to`), and the id its own conversation is
- * started with (`from`), so only that conversation reports (ADR-0049).
- */
 /** What launching `claude` into a session came to (mirrors Rust
  *  `commands::LaunchOutcome`). */
 export type LaunchOutcome =
@@ -153,6 +148,11 @@ export type LaunchOutcome =
   /** No such session, or `claude` was already launched into its shell. */
   | { kind: "skipped" };
 
+/**
+ * Where a [Nested session] sends its first answer: the Claude session id of
+ * the session that started it (`to`), and the id its own conversation is
+ * started with (`from`), so only that conversation reports (ADR-0049).
+ */
 export interface NestedReport {
   from: string;
   /** The person started it with [Split off], so the lead didn't ask for it. */

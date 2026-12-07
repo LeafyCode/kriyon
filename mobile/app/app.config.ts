@@ -2,7 +2,7 @@
  * app.json, plus what can't be committed. Google's push (FCM) on Android
  * needs a Firebase project's google-services.json, which is the person's
  * own: give its path as GOOGLE_SERVICES_JSON when building. Without it the
- * app builds and runs, and Home says alerts need a Firebase setup. On EAS
+ * app builds and runs, and Settings says this build can't get alerts. On EAS
  * Build, GOOGLE_SERVICES_JSON is a file variable of the Expo project.
  *
  * The version is the release's (scripts/release.mjs sets it in app.json),

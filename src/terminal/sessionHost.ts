@@ -312,6 +312,9 @@ export function registerSizeSync(
   };
 }
 
+/** What [`launchClaudeOnce`] came to: Rust's `LaunchOutcome`. */
+export type LaunchResult = LaunchOutcome;
+
 /**
  * Launch `claude` into a session's pty, once per shell, the first time the
  * session is viewed: resuming its [Claude session id] when it has one,
@@ -325,8 +328,6 @@ export function registerSizeSync(
  * resume watchdog when a resume can fail (an expired conversation makes
  * Claude exit without `SessionStart`).
  */
-export type LaunchResult = LaunchOutcome;
-
 export function launchClaudeOnce(
   sessionId: string,
   claudeSessionId: string | null,
