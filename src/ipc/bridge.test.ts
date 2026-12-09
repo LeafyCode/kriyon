@@ -54,6 +54,7 @@ import {
   previewNotifySound,
   resizePty,
   revealPath,
+  sessionScreen,
   setNotifySound,
   writeStdin,
 } from "./bridge.ts";
@@ -336,6 +337,17 @@ describe("bridge", () => {
     expect(invoke).toHaveBeenCalledWith("write_stdin", bytes, {
       headers: { "x-session-id": "sess-0" },
     });
+  });
+
+  test("sessionScreen asks session_screen for the size that stands", async () => {
+    invoke.mockResolvedValueOnce({ cols: 60, deviceSize: true, rows: 20 });
+
+    expect(await sessionScreen("sess-0")).toEqual({
+      cols: 60,
+      deviceSize: true,
+      rows: 20,
+    });
+    expect(invoke).toHaveBeenCalledWith("session_screen", { id: "sess-0" });
   });
 
   test("resizePty invokes resize_pty with id, cols, rows", async () => {

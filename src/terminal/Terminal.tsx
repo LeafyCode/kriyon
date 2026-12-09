@@ -6,7 +6,14 @@ import { Terminal as XTerm } from "@xterm/xterm";
 import { registerScreenText } from "./screenText.ts";
 import "@xterm/xterm/css/xterm.css";
 import { useEffect, useRef } from "react";
-import { reportDrained, resizePty, writeStdin } from "../ipc/bridge.ts";
+import {
+  onSessionScreen,
+  reportDrained,
+  resizePty,
+  type SessionScreen,
+  sessionScreen,
+  writeStdin,
+} from "../ipc/bridge.ts";
 import { useLayout } from "../state/layout.ts";
 import { terminalTheme } from "../theme/terminalTheme.ts";
 import { themeById } from "../theme/themes/index.ts";
@@ -205,6 +212,20 @@ function scrollWithoutMouseTracking(
     return;
   }
   term.scrollLines(steps);
+}
+
+/**
+ * While a device's size stands, the terminal may be taller than its pane (a
+ * phone usually is): its bottom, where Claude's input box is, stays in
+ * sight and its top goes out of view instead.
+ */
+function keepBottomInSight(pane: HTMLElement, on: boolean): void {
+  Object.assign(pane.style, {
+    display: on ? "flex" : "",
+    flexDirection: on ? "column" : "",
+    justifyContent: on ? "flex-end" : "",
+    overflow: on ? "hidden" : "",
+  });
 }
 
 /**
@@ -501,10 +522,65 @@ export function Terminal({
       if (container.clientHeight === 0 || container.clientWidth === 0) {
         return;
       }
+      if (deviceSize) {
+        // A device's size stands: the view keeps it, and the window's size
+        // is only told, for when the person types here again.
+        const fitted = fit.proposeDimensions();
+        if (fitted) {
+          ignore(resizePty(sessionId, fitted.cols, fitted.rows));
+        }
+        return;
+      }
       fit.fit();
       ignore(resizePty(sessionId, term.cols, term.rows));
     };
     syncSizeRef.current = syncSize;
+
+    // While a paired device's size stands (it typed last, ADR-0063), the
+    // view takes that size, so the device's lines don't wrap here; when the
+    // person types here, Rust puts the window's size back and it fits again.
+    let deviceSize = false;
+    let screenClosed = false;
+    let screenHeard = false;
+    let stopScreen: (() => void) | undefined;
+    const takeScreen = (screen: Omit<SessionScreen, "sessionId">): void => {
+      const wasDeviceSize = deviceSize;
+      ({ deviceSize } = screen);
+      keepBottomInSight(container, deviceSize);
+      if (deviceSize) {
+        term.resize(screen.cols, screen.rows);
+      } else if (wasDeviceSize) {
+        // Only when a device's size ends: fitting tells Rust the window's
+        // size, which tells it back, so fitting on every telling loops.
+        syncSize();
+      }
+    };
+    onSessionScreen((screen) => {
+      if (screen.sessionId !== sessionId) {
+        return;
+      }
+      screenHeard = true;
+      takeScreen(screen);
+    })
+      .then((stop) => {
+        if (screenClosed) {
+          stop();
+        } else {
+          stopScreen = stop;
+        }
+      })
+      .catch(() => undefined);
+    // Rust tells a size only when it changes, so a terminal that mounts
+    // while a device's size already stands (a session a phone started, an
+    // app restart) asks for it once. A change heard meanwhile is newer.
+    sessionScreen(sessionId)
+      .then((screen) => {
+        if (!(screenHeard || screenClosed)) {
+          takeScreen(screen);
+        }
+      })
+      // No such session yet: it has the window's size, as assumed.
+      .catch(() => undefined);
 
     // Registered (not chained on this call's promise) so a pty revived by a
     // later ensureSession — e.g. the activation retry after a failed creation —
@@ -562,6 +638,8 @@ export function Terminal({
       detach();
       unregisterSizeSync();
       unregisterScreenText();
+      screenClosed = true;
+      stopScreen?.();
       term.dispose();
       termRef.current = undefined;
       syncSizeRef.current = undefined;
