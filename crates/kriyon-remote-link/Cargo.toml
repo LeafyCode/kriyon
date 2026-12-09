@@ -13,7 +13,7 @@ noq-proto = { version = "1.4.0", default-features = false }
 kriyon-core = { path = "../kriyon-core", optional = true }
 kriyon-remote = { path = "../kriyon-remote" }
 # The interfaces, for this computer's Tailscale addresses: iroh's own.
-netwatch = "0.19.3"
+netwatch = "0.20.3"
 parking_lot = { version = "0.12", optional = true }
 # Reading a dev or smoke build's extra relay certificate (`KRIYON_RELAY_CA`, PEM).
 rustls-pki-types = { version = "1.15", features = ["std"] }
@@ -21,7 +21,7 @@ tokio = { version = "1", default-features = false, features = ["macros", "rt", "
 
 [target.'cfg(windows)'.dependencies]
 # Credential Manager and DPAPI, for the app's secrets on Windows (keys::windows).
-windows-sys = { version = "0.61", features = [
+windows-sys = { version = "0.101", features = [
     "Win32_Foundation",
     "Win32_Security_Credentials",
     "Win32_Security_Cryptography",
@@ -37,7 +37,7 @@ test-support = ["tokio/rt-multi-thread"]
 [dev-dependencies]
 # A local relay for the relay tests (tests/relay.rs): the version iroh uses,
 # with its self-signed test certificate. Never in a build of the app.
-iroh-relay = { version = "=1.4.1", features = ["server", "test-utils"] }
+iroh-relay = { version = "=1.5.0", features = ["server", "test-utils"] }
 kriyon-remote-link = { path = ".", features = ["host-runtime", "test-support"] }
 # Checking a certificate against the relay's trust settings, as iroh does.
 rustls = { version = "0.23", default-features = false, features = ["ring", "std"] }

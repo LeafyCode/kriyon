@@ -7,7 +7,7 @@ publish = false
 description = "Kriyon's push sender: opens a sealed push token in memory, sends one plain alert through APNs or FCM, and forgets it. Stores nothing."
 
 [dependencies]
-base64 = "0.22"
+base64 = "0.23"
 http-body-util = "0.1"
 hyper = { version = "1", features = ["http1", "server"] }
 hyper-util = { version = "0.1", features = ["tokio"] }
@@ -17,7 +17,7 @@ ring = "0.17"
 rustls = { version = "0.23", default-features = false, features = ["ring", "std"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-sha2 = "0.10"
+sha2 = "0.11"
 tokio = { version = "1", default-features = false, features = ["macros", "net", "rt-multi-thread", "signal", "sync", "time"] }
 
 [dev-dependencies]
