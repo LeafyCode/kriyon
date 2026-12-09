@@ -12,6 +12,7 @@ export const SECTIONS = [
   { id: "activity", label: "ACTIVITY", inNav: true },
   { id: "views", label: "VIEWS", inNav: true },
   { id: "sessions", label: "SESSIONS", inNav: true },
+  { id: "remote", label: "REMOTE", inNav: true },
   { id: "source", label: "SOURCE", inNav: true },
   { id: "contribute", label: "CONTRIBUTE", inNav: true },
   { id: "install", label: "INSTALL", inNav: false },

@@ -9,6 +9,7 @@ import { Install } from "../components/Install.tsx";
 import { Nav } from "../components/Nav.tsx";
 import { Origin } from "../components/Origin.tsx";
 import { RatingPlate } from "../components/RatingPlate.tsx";
+import { Remote } from "../components/Remote.tsx";
 import { Sessions } from "../components/Sessions.tsx";
 import { Source } from "../components/Source.tsx";
 import { Synopsis } from "../components/Synopsis.tsx";
@@ -26,7 +27,7 @@ function Home() {
 
   return (
     <div className="page" ref={rootRef}>
-      {/* Seven nav links precede the content on every load (WCAG 2.4.1). */}
+      {/* Eight nav links precede the content on every load (WCAG 2.4.1). */}
       <a className="skip-link" href="#main">
         Skip to content
       </a>
@@ -45,6 +46,7 @@ function Home() {
         <Activity />
         <Views />
         <Sessions />
+        <Remote />
         <Source />
         <Contribute />
         <Install />
