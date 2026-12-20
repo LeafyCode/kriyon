@@ -24,7 +24,7 @@ bindgen = ["uniffi/cli"]
 
 [dependencies]
 # The earlier output's bytes in the JSON the app reads; already in the tree.
-base64 = "0.22"
+base64 = "0.23"
 iroh = { version = "1.4.1", default-features = false, features = ["tls-ring"] }
 kriyon-remote = { path = "../kriyon-remote" }
 kriyon-remote-link = { path = "../kriyon-remote-link" }
@@ -35,13 +35,13 @@ kriyon-relay-client = { path = "../kriyon-relay-client" }
 # upstream ships the fix: issue n0-computer/net-tools#261, fix in PR #267
 # (https://github.com/n0-computer/net-tools/pull/267), in a netwatch that
 # iroh uses, with a netdev that builds for iOS (0.47 does).
-libc = "=0.2.189"
+libc = "=0.2.191"
 # The push sender's key (GET /v1/key); both already in the tree via iroh.
 reqwest = { version = "0.13", default-features = false, features = ["json", "rustls-no-provider"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 tokio = { version = "1", default-features = false, features = ["macros", "rt-multi-thread", "sync", "time"] }
-uniffi = "0.32.2"
+uniffi = "0.33.0"
 
 [dev-dependencies]
 kriyon-relay-client = { path = "../kriyon-relay-client", features = ["test-support"] }
