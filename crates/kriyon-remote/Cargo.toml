@@ -9,13 +9,13 @@ description = "Remote access protocol for Kriyon: messages, codec, control, auth
 [dependencies]
 kriyon-core = { path = "../kriyon-core" }
 kriyon-push-seal = { path = "../kriyon-push-seal" }
-hmac = "0.12"
+hmac = "0.13"
 postcard = { version = "1", default-features = false, features = ["alloc"] }
 serde = { version = "1", features = ["derive"] }
 # Names of variants for the summaries devices show (device_view).
 serde_json = "1"
-sha2 = "0.10"
-zstd = { version = "0.13", default-features = false }
+sha2 = "0.11"
+zstd = { version = "0.14", default-features = false }
 
 [lints.clippy]
 all = "warn"
