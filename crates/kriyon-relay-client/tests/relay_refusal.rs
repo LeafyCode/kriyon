@@ -9,18 +9,17 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use iroh::endpoint::presets;
-use iroh::{Endpoint, RelayConfig, RelayMode, RelayUrl, SecretKey};
-use iroh_relay::server::{
-    Access, AccessControl, CertConfig, ClientRequest, RelayConfig as RelayServerConfig, Server,
-    ServerConfig, TlsConfig,
-};
 use kriyon_relay_client::api::test_api::{fake_api, run, Seen};
 use kriyon_relay_client::api::DESKTOP_CLIENT_ID;
 use kriyon_relay_client::keeper::{InUse, PassKeeper, Rebind};
 use kriyon_relay_client::runtime::{RelayRuntime, RelaySetup, ThisDevice};
 use kriyon_remote_link::keys::SecretVault;
+use kriyon_remote_link::test_support::local_relay::{
+    relay, relay_only, Access, AccessControl, ClientRequest,
+};
 use kriyon_remote_link::RelayAccess;
+
+const ANY_PORT: (Ipv4Addr, u16) = (Ipv4Addr::LOCALHOST, 0);
 
 /// The relay's block list, with the one account on it or not.
 #[derive(Debug)]
@@ -36,40 +35,6 @@ impl AccessControl for BlockList {
             Access::Allow
         })
     }
-}
-
-async fn local_relay(list: &Arc<BlockList>) -> (Server, RelayUrl) {
-    let (_certs, server_config) = iroh_relay::server::testing::self_signed_tls_certs_and_config();
-    let mut config = RelayServerConfig::new((Ipv4Addr::LOCALHOST, 0));
-    config.tls = Some(TlsConfig::new(
-        (Ipv4Addr::LOCALHOST, 0),
-        CertConfig::Manual { server_config },
-    ));
-    config.key_cache_capacity = Some(1024);
-    config.access = Arc::clone(list) as _;
-    let mut server = ServerConfig::default();
-    server.relay = Some(config);
-    let server = Server::spawn(server).await.expect("relay");
-    let url = format!("https://{}", server.https_addr().expect("https"))
-        .parse()
-        .expect("a url");
-    (server, url)
-}
-
-async fn endpoint_on(url: &RelayUrl) -> Endpoint {
-    Endpoint::builder(presets::Minimal)
-        .secret_key(SecretKey::from_bytes(&[3; 32]))
-        .relay_mode(RelayMode::Custom(
-            RelayConfig::from(url.clone())
-                .with_auth_token("kp1.test".to_string())
-                .into(),
-        ))
-        // The local relay's certificate is self-signed.
-        .ca_tls_config(iroh::tls::CaTlsConfig::insecure_skip_verify())
-        .clear_ip_transports()
-        .bind()
-        .await
-        .expect("binds")
 }
 
 /// A keychain item that is always readable: signed in, the relay on.
@@ -163,8 +128,8 @@ const ACTIVE: &str =
 fn a_paid_account_the_relay_has_not_caught_up_with_is_never_called_suspended() {
     run(async {
         let list = Arc::new(BlockList(AtomicBool::new(true)));
-        let (_relay, url) = local_relay(&list).await;
-        let endpoint = endpoint_on(&url).await;
+        let (_relay, url) = relay(Arc::clone(&list), ANY_PORT.into()).await;
+        let endpoint = relay_only([3; 32], &url, "kp1.test", Vec::new()).await;
         let (app, seen) = app(ACTIVE, false);
         let keeper = PassKeeper::default();
         let person = async {
@@ -196,12 +161,12 @@ fn a_paid_account_the_relay_has_not_caught_up_with_is_never_called_suspended() {
 fn an_account_that_may_not_use_the_relay_is_told_why() {
     run(async {
         let list = Arc::new(BlockList(AtomicBool::new(true)));
-        let (_relay, url) = local_relay(&list).await;
+        let (_relay, url) = relay(Arc::clone(&list), ANY_PORT.into()).await;
         for (subscription, blocked, words) in [
             (ACTIVE, true, "Relay access is suspended for this account"),
             ("null", false, "Our relay needs a subscription"),
         ] {
-            let endpoint = endpoint_on(&url).await;
+            let endpoint = relay_only([3; 32], &url, "kp1.test", Vec::new()).await;
             let (app, _seen) = app(subscription, blocked);
             let keeper = PassKeeper::default();
             tokio::select! {

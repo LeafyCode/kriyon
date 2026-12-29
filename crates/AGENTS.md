@@ -22,8 +22,8 @@ Read the root `AGENTS.md` first. These crates live here:
 - **`kriyon-remote-link`**: the network side over iroh: the endpoint, the host's accept loop,
   the host runtime (`host_runtime`: serving paired devices, the app behind `ServeHost`), the
   device runtime, keys behind the `SecretVault` trait. The phone and the desktop both use it.
-  Shared loopback fakes for tests are behind its `test-support` feature; its relay tests run a
-  local iroh relay (a dev-dependency only).
+  Shared loopback fakes for tests are behind its `test-support` feature, and a local iroh relay
+  behind `test-relay`; neither is ever in a build of the app.
 - **`kriyon-relay-client`**: our relay as an app uses it (the relay pass contract): device
   sign-in, the relay API calls, this device's pass, and its `PassKeeper` (when to renew the pass
   and rebuild the endpoint with it; each app binds its endpoint through `Rebind`). The desktop
