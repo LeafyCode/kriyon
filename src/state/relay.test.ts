@@ -41,6 +41,7 @@ const view = (over: Partial<RelayView> = {}): RelayView => ({
   problemKind: null,
   signedIn: false,
   signIn: null,
+  accountRead: "open",
   ...over,
 });
 
@@ -214,10 +215,43 @@ test("told to slow down, it stops checking for the subscription", async () => {
   expect(useRelay.getState().watchUntil).toBe(waiting);
 
   vi.mocked(relayView).mockResolvedValue(
-    view({ problemKind: "rateLimited", signedIn: true })
+    view({ signedIn: true, accountRead: "slowDown" })
   );
   await useRelay.getState().recheck();
   expect(useRelay.getState().watchUntil).toBeNull();
+});
+
+test("an older limit still shown doesn't end the wait for the subscription", async () => {
+  const waiting = Date.now() + 60_000;
+  const limited = view({
+    problem: "Too many tries. Try again later",
+    problemKind: "api",
+    signedIn: true,
+  });
+  useRelay.setState({
+    account: account(),
+    view: limited,
+    watchUntil: waiting,
+  });
+  // Removing a device was refused a while ago; this read is answered.
+  vi.mocked(relayAccount).mockResolvedValue(account());
+  vi.mocked(relayView).mockResolvedValue(limited);
+  await useRelay.getState().recheck();
+  expect(useRelay.getState().watchUntil).toBe(waiting);
+});
+
+test("an answered read ends an old order to slow down, with no problem shown", async () => {
+  const waiting = Date.now() + 60_000;
+  useRelay.setState({
+    account: account(),
+    view: view({ accountRead: "slowDown", signedIn: true }),
+    watchUntil: waiting,
+  });
+  vi.mocked(relayAccount).mockResolvedValue(account());
+  vi.mocked(relayView).mockResolvedValue(view({ signedIn: true }));
+  await useRelay.getState().recheck();
+  expect(useRelay.getState().view?.accountRead).toBe("open");
+  expect(useRelay.getState().watchUntil).toBe(waiting);
 });
 
 test("the website button subscribes when there is nothing to manage", () => {

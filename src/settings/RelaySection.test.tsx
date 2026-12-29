@@ -48,6 +48,7 @@ const view = (over: Partial<RelayView> = {}): RelayView => ({
   problemKind: null,
   signedIn: false,
   signIn: null,
+  accountRead: "open",
   ...over,
 });
 

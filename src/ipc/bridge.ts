@@ -1967,6 +1967,11 @@ export interface RelaySignIn {
 
 /** Our relay as the settings show it. */
 export interface RelayView {
+  /**
+   * `slowDown`: the last read of the account was told to slow down, so don't
+   * read it again without the person asking (Rust `AccountRead`).
+   */
+  accountRead: "open" | "slowDown";
   /** Whether this build has a relay at all; none: the relay is hidden. */
   available: boolean;
   on: boolean;
@@ -1978,13 +1983,7 @@ export interface RelayView {
    * The kind of `problem` (Rust `ProblemKind`): what the settings decide
    * by, never its words. After `signInExpired` a new code is the way on.
    */
-  problemKind:
-    | "api"
-    | "rateLimited"
-    | "relay"
-    | "signInDenied"
-    | "signInExpired"
-    | null;
+  problemKind: "api" | "relay" | "signInDenied" | "signInExpired" | null;
   signedIn: boolean;
   signIn: RelaySignIn | null;
 }
@@ -2031,6 +2030,7 @@ const NO_RELAY: RelayView = {
   problemKind: null,
   signedIn: false,
   signIn: null,
+  accountRead: "open",
 };
 
 /** Our relay's state. None outside the Tauri webview. */

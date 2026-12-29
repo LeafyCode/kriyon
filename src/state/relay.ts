@@ -77,15 +77,12 @@ export const useRelay = create<RelayStore>((set, get) => {
     }
   }
 
-  /** Read the account, and with it the relay when it reported a problem: the
-   * account's reply may have ended that (a device was removed, the day moved
-   * on). Every read of the account goes through here. */
+  /** Read the account, and then the relay: the account's reply may have ended
+   * a problem (a device was removed, the day moved on) or an order to slow
+   * down. Every read of the account goes through here. */
   async function readStatus(): Promise<RelayAccount> {
     const account = await relayAccount();
-    set({ account });
-    if (get().view?.problem) {
-      set({ view: await relayView() });
-    }
+    set({ account, view: await relayView() });
     return account;
   }
 
@@ -135,7 +132,7 @@ export const useRelay = create<RelayStore>((set, get) => {
         await readAccount();
       });
       // The contract: told to slow down, never ask again in a loop.
-      if (get().view?.problemKind === "rateLimited") {
+      if (get().view?.accountRead === "slowDown") {
         set({ watchUntil: null });
       }
     },

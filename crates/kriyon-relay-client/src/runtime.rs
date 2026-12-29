@@ -134,9 +134,19 @@ impl std::fmt::Debug for Saved {
     }
 }
 
-/// After this long, a "slow down" that wasn't the daily limit on new devices
-/// is over: the contract's other limits run by the hour.
-const HOURLY_LIMIT_OVER: Duration = Duration::from_hours(1);
+/// How long the contract's limits run: on adding and on removing devices, and
+/// on fetching passes.
+const HOURLY_LIMIT: Duration = Duration::from_hours(1);
+const PASS_LIMIT: Duration = Duration::from_mins(1);
+
+/// A signed-in call to the API: each has limits of its own.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ApiCall {
+    Status,
+    Pass,
+    AddDevice,
+    RemoveDevice,
+}
 
 /// What went wrong last, as the person sees it.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -144,6 +154,13 @@ pub enum RelayProblem {
     /// The API refused; with its own words, where the contract has them
     /// shown as they are (`ApiError::Refused`).
     Api(ApiRefusal, Option<String>),
+    /// The API said to slow down on `call`, at `at`; with its own words, as
+    /// in `Api`.
+    SlowDown {
+        call: ApiCall,
+        at: SystemTime,
+        words: Option<String>,
+    },
     /// The relay refused.
     Relay(RelayAction),
     /// The person said no in the browser.
@@ -159,8 +176,6 @@ pub enum RelayProblem {
 #[serde(rename_all = "camelCase")]
 pub enum ProblemKind {
     Api,
-    /// The API said to slow down: ask no more by itself.
-    RateLimited,
     Relay,
     SignInDenied,
     SignInExpired,
@@ -171,8 +186,7 @@ impl RelayProblem {
     #[must_use]
     pub fn kind(&self) -> ProblemKind {
         match self {
-            Self::Api(ApiRefusal::RateLimited, _) => ProblemKind::RateLimited,
-            Self::Api(..) => ProblemKind::Api,
+            Self::Api(..) | Self::SlowDown { .. } => ProblemKind::Api,
             Self::Relay(_) => ProblemKind::Relay,
             Self::SignInDenied => ProblemKind::SignInDenied,
             Self::SignInExpired => ProblemKind::SignInExpired,
@@ -180,18 +194,23 @@ impl RelayProblem {
     }
 
     /// Whether `status` shows this no longer holds: the package has room
-    /// again, or a new device may be added again. A "slow down" doesn't say
-    /// which limit it was and the status tells only the day's, so one met
-    /// `rate_limited_for` ago stays until the hour's is over too. Every other
+    /// again, or a new device may be added again (`status` was just answered, at
+    /// `now`). A "slow down" ends by the limits of its call: the reply doesn't
+    /// say which one it was, and the status tells only the day's. Every other
     /// problem ends with what caused it (a pass that came, a new sign-in).
-    fn settled_by(&self, status: &RelayStatus, rate_limited_for: Option<Duration>) -> bool {
+    fn settled_by(&self, status: &RelayStatus, now: SystemTime) -> bool {
         match self {
             Self::Api(ApiRefusal::DeviceLimit, _) => status
                 .device_limit
                 .is_none_or(|limit| status.devices.len() < limit as usize),
-            Self::Api(ApiRefusal::RateLimited, _) => {
-                !status.new_device_limit_reached
-                    && rate_limited_for.is_some_and(|time| time >= HOURLY_LIMIT_OVER)
+            Self::SlowDown { call, at, .. } => {
+                let past = |limit| now.duration_since(*at).is_ok_and(|time| time >= limit);
+                match call {
+                    ApiCall::Status => true,
+                    ApiCall::Pass => past(PASS_LIMIT),
+                    ApiCall::AddDevice => past(HOURLY_LIMIT) && !status.new_device_limit_reached,
+                    ApiCall::RemoveDevice => past(HOURLY_LIMIT),
+                }
             }
             _ => false,
         }
@@ -211,6 +230,9 @@ impl RelayProblem {
                     }
                     .to_string()
                 });
+            }
+            Self::SlowDown { words, .. } => {
+                return Self::Api(ApiRefusal::RateLimited, words.clone()).message();
             }
             Self::Relay(action) => match action {
                 RelayAction::Renew => {
@@ -259,6 +281,17 @@ impl SignInView {
     }
 }
 
+/// Whether the app may read the account again without the person asking.
+#[derive(Clone, Copy, Debug, Default, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub enum AccountRead {
+    #[default]
+    Open,
+    /// The last read was told to slow down. A "slow down" for another call,
+    /// still shown as the `problem`, doesn't count.
+    SlowDown,
+}
+
 /// The relay as the settings show it.
 #[derive(Clone, Debug, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
@@ -271,6 +304,7 @@ pub struct RelayView {
     pub problem: Option<String>,
     /// The kind of `problem`: what the settings decide by, never its words.
     pub problem_kind: Option<ProblemKind>,
+    pub account_read: AccountRead,
     /// When the pass in hand expires (Unix seconds).
     pub pass_expires_at: Option<u64>,
 }
@@ -280,8 +314,7 @@ struct State {
     saved: Option<Saved>,
     sign_in: Option<SignInView>,
     problem: Option<RelayProblem>,
-    /// When the API last said to slow down ([`HOURLY_LIMIT_OVER`]).
-    rate_limited_at: Option<SystemTime>,
+    account_read: AccountRead,
 }
 
 /// The words for a call that didn't give its answer.
@@ -391,19 +424,38 @@ impl RelayRuntime {
         self.api(Some(&token))
     }
 
-    /// Note a refusal: signed out forgets the token (the pass in hand still
-    /// works until it expires); anything else is shown.
-    async fn refused(&self, error: &ApiError) {
+    /// The API ended this sign-in: forget the token. The pass in hand still
+    /// works until it expires.
+    async fn signed_out(&self) {
+        self.with_saved(|saved| saved.token = None).await;
+        self.set_problem(Some(RelayProblem::Api(ApiRefusal::SignedOut, None)))
+            .await;
+    }
+
+    /// `call` got through, so a "slow down" it met before is over.
+    async fn answered(&self, call: ApiCall) {
+        self.state.lock().await.problem.take_if(
+            |problem| matches!(problem, RelayProblem::SlowDown { call: slowed, .. } if *slowed == call),
+        );
+    }
+
+    /// Note what `call` was refused with, to show it.
+    async fn refused(&self, call: ApiCall, error: &ApiError) {
         match error {
-            ApiError::Refused(ApiRefusal::SignedOut, _) => {
-                self.with_saved(|saved| saved.token = None).await;
-                self.set_problem(Some(RelayProblem::Api(ApiRefusal::SignedOut, None)))
-                    .await;
+            ApiError::Refused(ApiRefusal::SignedOut, _) => self.signed_out().await,
+            ApiError::Refused(ApiRefusal::RateLimited, words) => {
+                let mut state = self.state.lock().await;
+                // One for the status is over with the next read, so it never
+                // takes the place of a problem that would stay.
+                if call != ApiCall::Status || state.problem.is_none() {
+                    state.problem = Some(RelayProblem::SlowDown {
+                        call,
+                        at: SystemTime::now(),
+                        words: words.clone(),
+                    });
+                }
             }
             ApiError::Refused(refusal, words) => {
-                if *refusal == ApiRefusal::RateLimited {
-                    self.state.lock().await.rate_limited_at = Some(SystemTime::now());
-                }
                 self.set_problem(Some(RelayProblem::Api(*refusal, words.clone())))
                     .await;
             }
@@ -418,15 +470,28 @@ impl RelayRuntime {
         let signed_out = || ApiError::Refused(ApiRefusal::SignedOut, None);
         let token = self.saved().await.token.ok_or_else(signed_out)?;
         let api = self.api(Some(&token)).map_err(|_| signed_out())?;
-        let register_now = || api.register(&device.key_hex, &device.name, device.platform);
+        let register_now = || async {
+            let result = api
+                .register(&device.key_hex, &device.name, device.platform)
+                .await;
+            if result.is_ok() {
+                self.answered(ApiCall::AddDevice).await;
+            }
+            result.map_err(|error| (ApiCall::AddDevice, error))
+        };
+        let pass_now = || async {
+            api.pass(&device.key_hex)
+                .await
+                .map_err(|error| (ApiCall::Pass, error))
+        };
         let fetched = async {
             if register {
                 register_now().await?;
             }
-            match api.pass(&device.key_hex).await {
-                Err(ApiError::Refused(ApiRefusal::DeviceUnknown, _)) if !register => {
+            match pass_now().await {
+                Err((_, ApiError::Refused(ApiRefusal::DeviceUnknown, _))) if !register => {
                     register_now().await?;
-                    api.pass(&device.key_hex).await
+                    pass_now().await
                 }
                 other => other,
             }
@@ -451,8 +516,8 @@ impl RelayRuntime {
                 self.set_problem(None).await;
                 Ok(())
             }
-            Err(error) => {
-                self.refused(&error).await;
+            Err((call, error)) => {
+                self.refused(call, &error).await;
                 Err(error)
             }
         }
@@ -469,6 +534,7 @@ impl RelayRuntime {
             sign_in: state.sign_in.clone(),
             problem: state.problem.as_ref().map(RelayProblem::message),
             problem_kind: state.problem.as_ref().map(RelayProblem::kind),
+            account_read: state.account_read,
             pass_expires_at: saved.pass.and_then(|pass| parse_utc(&pass.expires_at)),
         }
     }
@@ -726,15 +792,20 @@ impl RelayRuntime {
     /// Not signed in, or the API refused or can't be reached.
     pub async fn account(&self) -> Result<RelayStatus, String> {
         let result = self.signed_in_api().await?.status().await;
+        self.state.lock().await.account_read = match &result {
+            Err(ApiError::Refused(ApiRefusal::RateLimited, _)) => AccountRead::SlowDown,
+            _ => AccountRead::Open,
+        };
         match &result {
             Ok(status) => {
-                let mut state = self.state.lock().await;
-                let limited_for = state.rate_limited_at.and_then(|at| at.elapsed().ok());
-                state
+                let now = SystemTime::now();
+                self.state
+                    .lock()
+                    .await
                     .problem
-                    .take_if(|problem| problem.settled_by(status, limited_for));
+                    .take_if(|problem| problem.settled_by(status, now));
             }
-            Err(error) => self.refused(error).await,
+            Err(error) => self.refused(ApiCall::Status, error).await,
         }
         result.map_err(|e| error_text(&e))
     }
@@ -745,8 +816,9 @@ impl RelayRuntime {
     /// Not signed in, or the API refused or can't be reached.
     pub async fn remove_device(&self, device_id: &str) -> Result<(), String> {
         let result = self.signed_in_api().await?.remove_device(device_id).await;
-        if let Err(error) = &result {
-            self.refused(error).await;
+        match &result {
+            Ok(()) => self.answered(ApiCall::RemoveDevice).await,
+            Err(error) => self.refused(ApiCall::RemoveDevice, error).await,
         }
         result.map_err(|e| error_text(&e))
     }
@@ -762,8 +834,8 @@ impl RelayRuntime {
         };
         match api.approve(user_code).await {
             Ok(()) => SignInAnswer::Approved,
-            Err(error @ ApiError::Refused(ApiRefusal::SignedOut, _)) => {
-                self.refused(&error).await;
+            Err(ApiError::Refused(ApiRefusal::SignedOut, _)) => {
+                self.signed_out().await;
                 SignInAnswer::HostSignedOut
             }
             Err(_) => SignInAnswer::Failed,
@@ -1437,14 +1509,11 @@ mod tests {
                 status_reply(2, "null", false),
                 false,
             ),
-            (429, "RATE_LIMITED", status_reply(1, "2", true), true),
-            (429, "RATE_LIMITED", status_reply(1, "2", false), false),
+            // Just refused: the hour's limit isn't over.
+            (429, "RATE_LIMITED", status_reply(1, "2", false), true),
         ] {
             let relay = limited(http, code, status.clone());
             run(async {
-                // Long enough ago for the hour's limit to be over.
-                relay.state.lock().await.rate_limited_at =
-                    Some(SystemTime::now() - HOURLY_LIMIT_OVER);
                 relay.account().await.expect("status");
                 assert_eq!(
                     relay.view().await.problem.is_some(),
@@ -1456,14 +1525,136 @@ mod tests {
     }
 
     #[test]
-    fn a_rate_limit_just_met_stays_though_the_days_limit_isnt_reached() {
-        // It may be the hour's limit on adding and removing, which the
-        // status says nothing about: dropping it would leave the relay off
-        // with no reason given.
-        let relay = limited(429, "RATE_LIMITED", status_reply(1, "2", false));
+    fn a_slow_down_ends_by_the_limit_of_the_call_it_was_for() {
+        let (minute, hour) = (PASS_LIMIT, HOURLY_LIMIT);
+        let just_under = |limit: Duration| limit.checked_sub(Duration::from_secs(1)).expect("s");
+        for (call, after, daily, over) in [
+            // Answered now, so it is over, whatever other limit stands.
+            (ApiCall::Status, Duration::ZERO, false, true),
+            (ApiCall::Status, Duration::ZERO, true, true),
+            // Passes have a limit by the minute.
+            (ApiCall::Pass, just_under(minute), false, false),
+            (ApiCall::Pass, minute, false, true),
+            (ApiCall::Pass, minute, true, true),
+            // Adding is limited by the hour and by the day.
+            (ApiCall::AddDevice, just_under(hour), false, false),
+            (ApiCall::AddDevice, hour, false, true),
+            (ApiCall::AddDevice, hour, true, false),
+            // Removing, by the hour only.
+            (ApiCall::RemoveDevice, just_under(hour), false, false),
+            (ApiCall::RemoveDevice, hour, true, true),
+        ] {
+            let problem = RelayProblem::SlowDown {
+                call,
+                at: SystemTime::UNIX_EPOCH,
+                words: None,
+            };
+            let status = status_of(&status_reply(1, "2", daily));
+            assert_eq!(
+                problem.settled_by(&status, SystemTime::UNIX_EPOCH + after),
+                over,
+                "{call:?} after {after:?}, the day's limit reached: {daily}"
+            );
+        }
+    }
+
+    /// The status a `status_reply` body holds.
+    fn status_of(body: &str) -> RelayStatus {
+        let reply: serde_json::Value = serde_json::from_str(body).expect("json");
+        serde_json::from_value(reply["data"].clone()).expect("status")
+    }
+
+    /// The call the "slow down" now shown was for.
+    async fn slowed(relay: &RelayRuntime) -> Option<ApiCall> {
+        match relay.state.lock().await.problem {
+            Some(RelayProblem::SlowDown { call, .. }) => Some(call),
+            _ => None,
+        }
+    }
+
+    #[test]
+    fn a_slow_down_is_kept_with_the_call_it_was_for() {
+        for (refused, call) in [
+            ("POST /api/v1/kriyon-relay/devices", ApiCall::AddDevice),
+            ("POST /api/v1/kriyon-relay/passes", ApiCall::Pass),
+            (
+                "DELETE /api/v1/kriyon-relay/devices/d1",
+                ApiCall::RemoveDevice,
+            ),
+            ("GET /api/v1/kriyon-relay/status", ApiCall::Status),
+        ] {
+            let (base, _) = fake_api(move |line, _| match line {
+                line if line == refused => (429, String::new()),
+                "POST /api/v1/kriyon-relay/devices" => (200, DEVICE_REPLY.into()),
+                _ => (404, "{}".into()),
+            });
+            let relay = signed_in(&base, &Memory::default(), false);
+            run(async {
+                let failed = match call {
+                    ApiCall::AddDevice | ApiCall::Pass => {
+                        relay.set_on(true, &device()).await.is_err()
+                    }
+                    ApiCall::RemoveDevice => relay.remove_device("d1").await.is_err(),
+                    ApiCall::Status => relay.account().await.is_err(),
+                };
+                assert!(failed, "{refused}");
+                assert_eq!(slowed(&relay).await, Some(call), "{refused}");
+            });
+        }
+    }
+
+    #[test]
+    fn a_removal_that_works_ends_the_slow_down_of_an_earlier_one() {
+        let replies = StdMutex::new(vec![
+            (200, r#"{"data":null,"meta":{}}"#.to_string()),
+            (429, String::new()),
+        ]);
+        let (base, _) = fake_api(move |line, _| match line {
+            "DELETE /api/v1/kriyon-relay/devices/d1" => {
+                replies.lock().expect("replies").pop().expect("one more")
+            }
+            _ => (404, "{}".into()),
+        });
+        let relay = signed_in(&base, &Memory::default(), false);
         run(async {
-            relay.account().await.expect("status");
-            assert!(relay.view().await.problem.is_some());
+            assert!(relay.remove_device("d1").await.is_err());
+            assert_eq!(slowed(&relay).await, Some(ApiCall::RemoveDevice));
+            relay.remove_device("d1").await.expect("removed");
+            assert_eq!(relay.view().await.problem, None);
+        });
+    }
+
+    #[test]
+    fn a_device_that_is_added_ends_the_slow_down_of_an_earlier_try() {
+        let replies = StdMutex::new(vec![(200, DEVICE_REPLY.to_string()), (429, String::new())]);
+        let (base, _) = fake_api(move |line, _| match line {
+            "POST /api/v1/kriyon-relay/devices" => {
+                replies.lock().expect("replies").pop().expect("one more")
+            }
+            // The service is down for the pass: nothing new to say.
+            _ => (503, String::new()),
+        });
+        let relay = signed_in(&base, &Memory::default(), false);
+        run(async {
+            assert!(relay.set_on(true, &device()).await.is_err());
+            assert_eq!(slowed(&relay).await, Some(ApiCall::AddDevice));
+            assert!(relay.set_on(true, &device()).await.is_err());
+            assert_eq!(slowed(&relay).await, None);
+        });
+    }
+
+    #[test]
+    fn a_removal_that_works_leaves_another_calls_slow_down() {
+        let (base, _) = fake_api(|line, _| match line {
+            "POST /api/v1/kriyon-relay/devices" => (429, String::new()),
+            "DELETE /api/v1/kriyon-relay/devices/d1" => (200, r#"{"data":null,"meta":{}}"#.into()),
+            _ => (404, "{}".into()),
+        });
+        let relay = signed_in(&base, &Memory::default(), false);
+        run(async {
+            assert!(relay.set_on(true, &device()).await.is_err());
+            relay.remove_device("d1").await.expect("removed");
+            assert_eq!(slowed(&relay).await, Some(ApiCall::AddDevice));
         });
     }
 
@@ -1476,16 +1667,59 @@ mod tests {
         });
     }
 
+    /// A signed-in relay, its API refusing a removal with the hour's limit
+    /// and answering each status read with the next of `statuses`.
+    fn removal_refused(statuses: Vec<(u16, String)>) -> RelayRuntime {
+        let next = StdMutex::new(statuses.into_iter());
+        let (base, _) = fake_api(move |line, _| match line {
+            "DELETE /api/v1/kriyon-relay/devices/d1" => (429, String::new()),
+            "GET /api/v1/kriyon-relay/status" => {
+                next.lock().expect("next").next().expect("one more status")
+            }
+            _ => (404, "{}".into()),
+        });
+        signed_in(&base, &Memory::default(), false)
+    }
+
     #[test]
-    fn a_rate_limit_is_a_kind_of_its_own_so_the_settings_stop_asking() {
-        let relay = limited(429, "RATE_LIMITED", status_reply(0, "2", true));
+    fn a_refused_status_read_is_over_once_a_status_read_answers() {
+        let relay = removal_refused(vec![
+            (429, String::new()),
+            (200, status_reply(1, "2", true)),
+        ]);
         run(async {
+            assert!(relay.account().await.is_err());
             let view = relay.view().await;
-            assert_eq!(view.problem_kind, Some(ProblemKind::RateLimited));
+            assert!(view.problem.is_some(), "said");
             assert_eq!(
-                serde_json::to_value(&view).expect("json")["problemKind"],
-                "rateLimited"
+                serde_json::to_value(&view).expect("json")["accountRead"],
+                "slowDown",
+                "so the settings stop asking"
             );
+            relay.account().await.expect("status");
+            let view = relay.view().await;
+            assert_eq!(view.problem, None);
+            assert_eq!(view.account_read, AccountRead::Open);
+        });
+    }
+
+    #[test]
+    fn a_refused_removal_stays_said_but_isnt_a_refused_status_read() {
+        let relay = removal_refused(vec![
+            (200, status_reply(1, "2", false)),
+            (429, String::new()),
+            (200, status_reply(1, "2", false)),
+        ]);
+        run(async {
+            assert!(relay.remove_device("d1").await.is_err());
+            relay.account().await.expect("status");
+            let view = relay.view().await;
+            assert!(view.problem.is_some(), "the hour isn't over");
+            assert_eq!(view.account_read, AccountRead::Open, "may be read again");
+            // A status read refused in between doesn't end the removal's hour.
+            assert!(relay.account().await.is_err());
+            relay.account().await.expect("status");
+            assert!(relay.view().await.problem.is_some(), "still not over");
         });
     }
 
