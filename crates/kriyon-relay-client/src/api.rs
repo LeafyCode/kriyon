@@ -298,6 +298,15 @@ impl RelayApi {
             .send()
             .await
             .map_err(unreachable)?;
+        // The sign-in's own limit and a service that is down answer without
+        // an OAuth error, which would read as a code that ran out.
+        let status = reply.status();
+        if status == reqwest::StatusCode::TOO_MANY_REQUESTS {
+            return Ok(SignInPoll::SlowDown);
+        }
+        if status.is_server_error() {
+            return Err(unreachable(status));
+        }
         // Waiting, slowing down and refusals come as OAuth errors (400).
         let token: TokenReply = reply.json().await.map_err(unreachable)?;
         Ok(SignInPoll::from_reply(
@@ -489,6 +498,26 @@ mod tests {
     use super::*;
 
     const KEY: &str = "a09aa5f47a6759802ff955f8dc2d2a14a5c99d23be97f864127ff9383455a4f0";
+
+    #[test]
+    fn a_sign_in_goes_on_when_polling_is_slowed_or_the_service_is_down() {
+        // The sign-in's own limit answers without an OAuth error.
+        let (base, _) = fake_api(|_, _| {
+            (
+                429,
+                r#"{"message":"Too many requests. Please try again later."}"#.into(),
+            )
+        });
+        let slowed = RelayApi::new(&base, DESKTOP_CLIENT_ID).expect("api");
+        assert_eq!(run(slowed.poll("dc")), Ok(SignInPoll::SlowDown));
+
+        let (base, _) = fake_api(|_, _| (503, r#"{"message":"Unavailable"}"#.into()));
+        let down = RelayApi::new(&base, DESKTOP_CLIENT_ID).expect("api");
+        assert!(matches!(
+            run(down.poll("dc")),
+            Err(ApiError::Unreachable(_))
+        ));
+    }
 
     #[test]
     fn device_sign_in_starts_and_polls_until_approved() {

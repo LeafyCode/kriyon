@@ -150,7 +150,8 @@ reply is `429 RATE_LIMITED` until the day has moved on. A device that was regist
 and comes back is not new and is never refused for this. Adding is also slowed to 30 calls an
 hour per sign-in, and so is removing, each counted on its own, with the same reply. Asking for
 a pass is slowed to 30 calls a minute per sign-in. BisBig's general limits, by the minute at
-most, cover every call, `/status` too.
+most, cover every call but sign-in, `/status` too. Sign-in has limits of its own, and its `429`
+doesn't use BisBig's envelope: while polling, treat it as `slow_down`.
 
 For the daily limit the reply's `message` is "You've added 30 devices today. Try again
 tomorrow." (wording set 27 Dec 2026). Show it as it is. `/status` says the same ahead of
