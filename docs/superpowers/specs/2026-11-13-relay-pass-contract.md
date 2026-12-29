@@ -52,7 +52,9 @@ real) is kept in the app's tests, which check that the app carries it untouched.
 
 All calls go to the BisBig API with the user's BisBig sign-in. The API base address comes
 from app configuration at build time and the relay address from the pass reply — never
-written in the public source.
+written in the apps' source. Kriyon's website may name BisBig's public API and website
+addresses, because every visitor's browser shows them. It never holds a key or the relay's
+address.
 
 ### Sign-in: device code (OAuth 2.0 device grant, RFC 8628)
 
@@ -145,8 +147,10 @@ Reply `200`: `{ "deviceId": "<uuid>", "deviceKey": "…", "name": "…", "platfo
 
 One person can add at most 30 **new** devices in 24 hours (added 27 Dec 2026). Past that the
 reply is `429 RATE_LIMITED` until the day has moved on. A device that was registered before
-and comes back is not new and is never refused for this. Adding and removing is also slowed
-to 30 calls an hour per sign-in, with the same reply.
+and comes back is not new and is never refused for this. Adding is also slowed to 30 calls an
+hour per sign-in, and so is removing, each counted on its own, with the same reply. Asking for
+a pass is slowed to 30 calls a minute per sign-in. BisBig's general limits, by the minute at
+most, cover every call, `/status` too.
 
 For the daily limit the reply's `message` is "You've added 30 devices today. Try again
 tomorrow." (wording set 27 Dec 2026). Show it as it is. `/status` says the same ahead of
@@ -239,7 +243,7 @@ Errors use BisBig's usual error body. The app branches on `code`:
 | 403 | `RELAY_DEVICE_REMOVED` | "This device was removed from your relay account" |
 | 404 | `RELAY_DEVICE_UNKNOWN` | Register the device (`POST /devices`), then ask again |
 | 409 | `RELAY_DEVICE_LIMIT` | The reply's `message`: "You've used all N devices in your package. Remove one to add another. Need more than N devices per person? Contact us." (N from the package; with a limit of 1 it reads "You've used the 1 device in your package. Remove it to add another. Need more than 1 device per person? Contact us.") |
-| 429 | `RATE_LIMITED` | "Too many tries. Try again later" (do not retry in a loop). From `POST /devices`, show the reply's `message` when it is the daily limit on new devices (see above) |
+| 429 | `RATE_LIMITED` | "Too many tries. Try again later" (do not retry in a loop). The `code` is the same for every limit, so keep which call was refused. From `POST /devices`, show the reply's `message` when it is the daily limit on new devices (see above) |
 | 400 | `VALIDATION_ERROR` | Bug in the app; log it |
 
 ## When the app renews

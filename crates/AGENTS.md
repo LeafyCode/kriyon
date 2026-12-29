@@ -41,8 +41,9 @@ Read the root `AGENTS.md` first. These crates live here:
 ## Rules
 
 - **Keep the remote crates' layers.** `kriyon-remote` stays pure; anything that needs the
-  network goes in `kriyon-remote-link`; nothing BisBig-specific (hostnames, keys) goes anywhere
-  in this repo, only build-time config.
+  network goes in `kriyon-remote-link`; nothing BisBig-specific (hostnames, keys) goes in the
+  apps or crates, only build-time config. The website may name BisBig's public addresses, never a
+  key: every visitor's browser shows them anyway.
 - **Keep `kriyon-core` free of Tauri and app state.** Take inputs as arguments and return
   values. A function that needs the app to run can't be tested here.
 - **Parse defensively.** Anything read from Claude Code (transcript lines, hook payloads, the

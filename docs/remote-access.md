@@ -199,8 +199,9 @@ in, or what a paired device did.
 - **On your computer and your phone only:** your sessions and code, each device's key, the
   list of paired devices, your relay sign-in if you use our relay, and, on the computer, each
   phone's sealed push token for alerts and the log of what happened to Remote access.
-- **Our relay's operator, BisBig (India), only if you subscribe:** your email, your devices'
-  keys, the date you've paid until, daily usage, and any ban.
+- **Our relay's operator, BisBig (by Leafy Code International, Sri Lanka), only if you
+  subscribe:** your email, your devices' keys, the date you've paid until, daily usage, and
+  any ban.
 - **The payment provider:** your card details. We never see them.
 - **Never kept:** your IP addresses and your phones' push tokens. The alert sender opens a
   sealed token in memory, sends the one alert, and keeps nothing.
