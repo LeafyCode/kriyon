@@ -2087,22 +2087,22 @@ mod tests {
     #[test]
     fn a_status_that_comes_late_brings_no_message_back() {
         run(async {
-            for reply in [
-                account_reply("", false),
-                (401, "{}".into()),
-                (503, "{}".into()),
+            for (case, reply) in [
+                ("no subscription", account_reply("", false)),
+                ("signed out", (401, "{}".into())),
+                ("down", (503, "{}".into())),
             ] {
                 let relay = answered_late(reply.clone(), async |relay| {
                     relay.set_on(false, &device()).await.expect("off");
                 })
                 .await;
-                assert_eq!(relay.problem().await, None, "off, {reply:?}");
+                assert_eq!(relay.problem().await, None, "off, {case}");
 
                 let relay = answered_late(reply.clone(), async |relay| {
                     relay.sign_out().await.expect("signed out");
                 })
                 .await;
-                assert_eq!(relay.problem().await, None, "signed out, {reply:?}");
+                assert_eq!(relay.problem().await, None, "signed out, {case}");
             }
             // A new endpoint was let in while the old one's reply was coming.
             let relay = answered_late(account_reply("", false), async |relay| {
