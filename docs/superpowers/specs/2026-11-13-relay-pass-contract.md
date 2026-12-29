@@ -75,6 +75,12 @@ The app never asks for a password or an emailed code. Paths are under the API's 
 
 These replies follow the OAuth spec, not BisBig's envelope.
 
+A signed-in computer can approve a phone's code itself (Kriyon ADR 0067), with its own Bearer
+token: `GET /device?user_code=<code>`, then `POST /device/approve` with
+`{ "userCode": "<code>" }`. The look-up is needed: it ties the code to the account, and only
+that account can approve it (since 27 Dec 2026). Look-ups are limited to 5 in 10 minutes per
+network address.
+
 ### Buying
 
 The apps don't take payments. The desktop app opens `<BisBig website>/subscriptions` in the

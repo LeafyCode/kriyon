@@ -323,17 +323,27 @@ impl RelayApi {
     /// [`ApiError`]: signed out (401), or the code is unknown, used or out of
     /// date (an OAuth error, read as [`ApiRefusal::Unavailable`]).
     pub async fn approve(&self, user_code: &str) -> Result<(), ApiError> {
-        // OAuth-style replies, not the API's envelope.
-        let reply = self
-            .request(reqwest::Method::POST, &format!("{AUTH}/device/approve"))
-            .json(&serde_json::json!({ "userCode": user_code }))
-            .send()
-            .await
-            .map_err(unreachable)?;
-        if reply.status().is_success() {
-            return Ok(());
+        // It goes into the address: only a code's letters.
+        if !kriyon_remote::authorize::sign_in_code_ok(user_code) {
+            return Err(ApiError::Refused(ApiRefusal::Invalid, None));
         }
-        Err(refused(reply.status(), b""))
+        // Looking a code up ties it to this account, and the API approves
+        // only a code that is tied to the one approving it.
+        let look_up = self.request(
+            reqwest::Method::GET,
+            &format!("{AUTH}/device?user_code={user_code}"),
+        );
+        let approve = self
+            .request(reqwest::Method::POST, &format!("{AUTH}/device/approve"))
+            .json(&serde_json::json!({ "userCode": user_code }));
+        for step in [look_up, approve] {
+            // OAuth-style replies, not the API's envelope.
+            let status = step.send().await.map_err(unreachable)?.status();
+            if !status.is_success() {
+                return Err(refused(status, b""));
+            }
+        }
+        Ok(())
     }
 
     /// Register this device (`device_key`: its endpoint id, hex). Safe to

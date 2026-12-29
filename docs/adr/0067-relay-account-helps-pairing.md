@@ -72,6 +72,7 @@ access. That has to stay true.
   while a QR code is up. Each ask costs one `/status` call and counts toward the per-address
   limit when refused; the pairing-connection cap (4) still holds.
 - `/device/approve` already accepts a Kriyon device-grant token (checked on BisBig staging,
-  29 Nov 2026), so no contract change is needed for it. A host too old to know the ask
+  29 Nov 2026). Since 27 Dec 2026 the code must be looked up with the same token first; the
+  relay pass contract has both calls. A host too old to know the ask
   refuses it as an unknown message, and the phone offers the browser.
 - The glossary's "an account can't do it" stays true: the account starts, the person trusts.

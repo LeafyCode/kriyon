@@ -1302,11 +1302,23 @@ mod tests {
 
     #[test]
     fn a_host_signs_a_paired_device_in_with_its_own_account() {
-        let (base, seen) = fake_api(|line, body| match (line, body) {
-            ("POST /api/v1/admin/auth/device/approve", body) if body.contains("GOODCODE") => {
+        // The API approves only a code that the same sign-in looked up first.
+        let looked_up = StdMutex::new(false);
+        let (base, seen) = fake_api(move |line, body| match (line, body) {
+            ("GET /api/v1/admin/auth/device?user_code=GOODCODE", _) => {
+                *looked_up.lock().expect("looked up") = true;
+                (200, r#"{"user_code":"GOODCODE","status":"pending"}"#.into())
+            }
+            ("POST /api/v1/admin/auth/device/approve", body)
+                if body.contains("GOODCODE") && *looked_up.lock().expect("looked up") =>
+            {
                 (200, r#"{"success":true}"#.into())
             }
-            ("POST /api/v1/admin/auth/device/approve", _) => (
+            (
+                "GET /api/v1/admin/auth/device?user_code=BADCODE1"
+                | "POST /api/v1/admin/auth/device/approve",
+                _,
+            ) => (
                 400,
                 r#"{"error":"invalid_request","error_description":"Invalid user code"}"#.into(),
             ),
@@ -1335,13 +1347,19 @@ mod tests {
             );
         });
         let seen = seen.lock().expect("seen").clone();
-        let approvals: Vec<_> = seen
+        assert_eq!(
+            seen.iter().map(|s| s.line.as_str()).collect::<Vec<_>>(),
+            [
+                "GET /api/v1/admin/auth/device?user_code=GOODCODE",
+                "POST /api/v1/admin/auth/device/approve",
+                "GET /api/v1/admin/auth/device?user_code=BADCODE1",
+            ],
+            "the bad-looking code never left, the unknown one wasn't approved"
+        );
+        assert!(seen
             .iter()
-            .filter(|s| s.line == "POST /api/v1/admin/auth/device/approve")
-            .collect();
-        assert_eq!(approvals.len(), 2, "the bad-looking code never left");
-        assert_eq!(approvals[0].authorization.as_deref(), Some("Bearer tok"));
-        assert!(approvals[0].body.contains(r#""userCode":"GOODCODE""#));
+            .all(|s| s.authorization.as_deref() == Some("Bearer tok")));
+        assert!(seen[1].body.contains(r#""userCode":"GOODCODE""#));
     }
 
     #[test]

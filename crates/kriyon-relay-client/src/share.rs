@@ -142,6 +142,9 @@ mod tests {
 
     fn relay(signed_in: bool) -> RelayRuntime {
         let (base, _) = fake_api(|line, _| match line {
+            line if line.starts_with("GET /api/v1/admin/auth/device?user_code=") => {
+                (200, r#"{"status":"pending"}"#.into())
+            }
             "POST /api/v1/admin/auth/device/approve" => (200, r#"{"success":true}"#.into()),
             _ => (404, "{}".into()),
         });
