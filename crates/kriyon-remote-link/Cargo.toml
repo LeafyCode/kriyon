@@ -11,6 +11,9 @@ iroh = { version = "1.4.1", default-features = false, features = ["tls-ring"] }
 # iroh's QUIC, for its congestion controller's settings (the same version iroh uses).
 noq-proto = { version = "1.4.0", default-features = false }
 kriyon-core = { path = "../kriyon-core", optional = true }
+# Only with `test-relay`: the version iroh uses, with its self-signed test
+# certificate. Never in a build of the app.
+iroh-relay = { version = "=1.4.1", features = ["server", "test-utils"], optional = true }
 kriyon-remote = { path = "../kriyon-remote" }
 # The interfaces, for this computer's Tailscale addresses: iroh's own.
 netwatch = "0.19.3"
@@ -33,12 +36,11 @@ windows-sys = { version = "0.61", features = [
 host-runtime = ["dep:kriyon-core", "dep:parking_lot"]
 # Shared fakes for tests over loopback (`test_support`); never in a release.
 test-support = ["tokio/rt-multi-thread"]
+# A local relay for tests (`test_support::local_relay`); never in a release.
+test-relay = ["test-support", "dep:iroh-relay"]
 
 [dev-dependencies]
-# A local relay for the relay tests (tests/relay.rs): the version iroh uses,
-# with its self-signed test certificate. Never in a build of the app.
-iroh-relay = { version = "=1.4.1", features = ["server", "test-utils"] }
-kriyon-remote-link = { path = ".", features = ["host-runtime", "test-support"] }
+kriyon-remote-link = { path = ".", features = ["host-runtime", "test-relay"] }
 # Checking a certificate against the relay's trust settings, as iroh does.
 rustls = { version = "0.23", default-features = false, features = ["ring", "std"] }
 tokio = { version = "1", default-features = false, features = ["macros", "rt-multi-thread", "sync", "time"] }

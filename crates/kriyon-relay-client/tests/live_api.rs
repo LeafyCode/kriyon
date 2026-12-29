@@ -13,8 +13,8 @@
 //! ```
 //!
 //! Instead of a token, `KRIYON_RELAY_LIVE_APPROVE` may name a script that
-//! approves a sign-in code: `<script> <user code> [email] [password]` (a
-//! local API's helper). `KRIYON_RELAY_LIVE_FREE` names an account with no
+//! looks up and approves a sign-in code: `<script> <user code> [email]
+//! [password]` (a local API's helper). `KRIYON_RELAY_LIVE_FREE` names an account with no
 //! active subscription, as `email:password`, and needs the script; or
 //! `KRIYON_RELAY_LIVE_FREE_TOKEN` is that account's token.
 //! `KRIYON_RELAY_LIVE_BLOCKED_TOKEN` is the token of a subscribed account the
@@ -24,15 +24,23 @@
 //! account's devices are left as they were. The relay tests reach the relay
 //! named in the pass reply; a removed device is dropped by it within about a
 //! minute, so that test waits up to two.
+//!
+//! Removing a device also ends the sign-in it last registered or fetched a
+//! pass with. So the sign-in above (the token, or the script's) only reads,
+//! approves and removes; the other tests sign their devices in with a new one,
+//! which it approves the way a computer signs a phone in. `BisBig` limits such
+//! approvals per network address: past that a test waits. The free and the
+//! blocked account's tokens are each used for that account's one device, so a
+//! run spends them.
 
 use std::process::Command;
 use std::time::Duration;
 
 use iroh::endpoint::presets;
 use iroh::{Endpoint, EndpointAddr, RelayConfig, RelayMode, RelayUrl, SecretKey, TransportAddr};
-use kriyon_relay_client::api::{ApiError, PassReply, RelayApi, DESKTOP_CLIENT_ID};
+use kriyon_relay_client::api::{ApiError, DeviceCode, PassReply, RelayApi, DESKTOP_CLIENT_ID};
 use kriyon_remote::message::hex;
-use kriyon_remote::relay::{ApiRefusal, RelayAction, SignInPoll};
+use kriyon_remote::relay::{parse_utc, ApiRefusal, RelayAction, SignInPoll};
 use kriyon_remote_link::endpoint::{bind, generate_secret_key, public_id, LinkConfig};
 use kriyon_remote_link::RelayAccess;
 
@@ -45,7 +53,7 @@ fn env(name: &str) -> Option<String> {
 
 /// Sign in by device code, approving the code with the helper as `account`
 /// (`None`: the helper's default, subscribed account).
-async fn sign_in(base: &str, approve: &str, account: Option<(&str, &str)>) -> RelayApi {
+async fn sign_in(base: &str, approve: &str, account: Option<(&str, &str)>) -> String {
     let api = RelayApi::new(base, DESKTOP_CLIENT_ID).expect("client");
     let code = api.device_code().await.expect("device code");
     assert_eq!(code.user_code.len(), 8, "an 8-letter user code");
@@ -59,15 +67,16 @@ async fn sign_in(base: &str, approve: &str, account: Option<(&str, &str)>) -> Re
     let out = cmd.output().expect("run the approval helper");
     assert!(out.status.success(), "approval helper failed: {out:?}");
 
-    let mut wait = Duration::from_secs(code.interval);
+    poll_for_token(&api, &code.device_code, code.interval).await
+}
+
+/// The access token of an approved sign-in.
+async fn poll_for_token(api: &RelayApi, device_code: &str, interval_s: u64) -> String {
+    let mut wait = Duration::from_secs(interval_s);
     for _ in 0..20 {
         tokio::time::sleep(wait).await;
-        match api.poll(&code.device_code).await.expect("poll") {
-            SignInPoll::Token(token) => {
-                return RelayApi::new(base, DESKTOP_CLIENT_ID)
-                    .expect("client")
-                    .signed_in(&token)
-            }
+        match api.poll(device_code).await.expect("poll") {
+            SignInPoll::Token(token) => return token,
             SignInPoll::Pending => {}
             SignInPoll::SlowDown => wait += Duration::from_secs(5),
             other => panic!("sign-in ended: {other:?}"),
@@ -75,6 +84,10 @@ async fn sign_in(base: &str, approve: &str, account: Option<(&str, &str)>) -> Re
     }
     panic!("never signed in");
 }
+
+/// The helper's sign-in, made once a run: each look-up of a code counts
+/// towards `BisBig`'s limit.
+static SCRIPT_TOKEN: tokio::sync::OnceCell<String> = tokio::sync::OnceCell::const_new();
 
 /// The API base and the subscribed account, signed in by token or by the
 /// helper; none (the test is skipped) when neither is set.
@@ -93,8 +106,43 @@ async fn subscribed() -> Option<(String, RelayApi)> {
         eprintln!("skipped: neither KRIYON_RELAY_LIVE_TOKEN nor _APPROVE set");
         return None;
     };
-    let api = sign_in(&base, &approve, None).await;
+    let token = SCRIPT_TOKEN
+        .get_or_init(|| sign_in(&base, &approve, None))
+        .await;
+    let api = RelayApi::new(&base, DESKTOP_CLIENT_ID)
+        .expect("client")
+        .signed_in(token);
     Some((base, api))
+}
+
+/// A code for a new sign-in, approved by `keeper`.
+async fn approved_code(base: &str, keeper: &RelayApi, client_id: &'static str) -> DeviceCode {
+    let api = RelayApi::new(base, client_id).expect("client");
+    for _ in 0..12 {
+        let code = api.device_code().await.expect("device code");
+        match keeper.approve(&code.user_code).await {
+            Ok(()) => return code,
+            Err(ApiError::Refused(ApiRefusal::RateLimited, _)) => {
+                eprintln!("too many approvals for now: waiting a minute");
+                tokio::time::sleep(Duration::from_secs(60)).await;
+            }
+            Err(error) => panic!("not approved: {error:?}"),
+        }
+    }
+    panic!("no approval went through");
+}
+
+/// The sign-in that the approved `code` gives.
+async fn redeem(base: &str, client_id: &'static str, code: &DeviceCode) -> RelayApi {
+    let api = RelayApi::new(base, client_id).expect("client");
+    let token = poll_for_token(&api, &code.device_code, code.interval).await;
+    api.signed_in(&token)
+}
+
+/// A new sign-in to `keeper`'s account, for a test's own devices.
+async fn new_sign_in(base: &str, keeper: &RelayApi) -> RelayApi {
+    let code = approved_code(base, keeper, DESKTOP_CLIENT_ID).await;
+    redeem(base, DESKTOP_CLIENT_ID, &code).await
 }
 
 /// The account with no active subscription, by token or by the helper.
@@ -109,14 +157,28 @@ async fn free_account(base: &str) -> Option<RelayApi> {
     let free = env("KRIYON_RELAY_LIVE_FREE")?;
     let approve = env("KRIYON_RELAY_LIVE_APPROVE")?;
     let (email, password) = free.split_once(':').expect("email:password");
-    Some(sign_in(base, &approve, Some((email, password))).await)
+    let token = sign_in(base, &approve, Some((email, password))).await;
+    Some(
+        RelayApi::new(base, DESKTOP_CLIENT_ID)
+            .expect("client")
+            .signed_in(&token),
+    )
 }
 
 fn refused(result: Result<impl std::fmt::Debug, ApiError>) -> ApiRefusal {
     match result {
-        Err(ApiError::Refused(why)) => why,
+        Err(ApiError::Refused(why, _)) => why,
         other => panic!("expected a refusal, got {other:?}"),
     }
+}
+
+/// Whether the API turned a removed device away: as removed, or (when the
+/// removal ended the sign-in it used) as signed out. See the file's header.
+fn removed_or_signed_out(result: Result<impl std::fmt::Debug, ApiError>) -> bool {
+    matches!(
+        refused(result),
+        ApiRefusal::DeviceRemoved | ApiRefusal::SignedOut
+    )
 }
 
 /// A test device: a fresh device key, registered under the account.
@@ -276,18 +338,24 @@ async fn ping_through(phone: &Endpoint, host_id: [u8; 32], url: &RelayUrl) {
 #[tokio::test]
 #[ignore = "needs a BisBig API: see the file's header"]
 async fn a_subscribed_account_signs_in_registers_gets_a_pass_and_removes_the_device() {
-    let Some((_, api)) = subscribed().await else {
+    let Some((base, keeper)) = subscribed().await else {
         return;
     };
 
-    let status = api.status().await.expect("status");
+    let status = keeper.status().await.expect("status");
     let sub = status
         .subscription
         .expect("the test account has a subscription");
     assert_eq!(sub.state, "active");
-    assert_eq!(status.device_limit, 10);
+    // The package's own limit, whatever it is (none: no limit).
+    assert!(status.device_limit.is_none_or(|limit| limit >= 1));
+    assert!(
+        !status.new_device_limit_reached,
+        "under 30 new devices today"
+    );
     assert!(!status.blocked);
 
+    let api = new_sign_in(&base, &keeper).await;
     let device = register(&api, "Kriyon test").await;
     // Registering again is safe.
     let again = api
@@ -301,15 +369,20 @@ async fn a_subscribed_account_signs_in_registers_gets_a_pass_and_removes_the_dev
     assert!(pass.pass.len() <= 512, "within the relay's size limit");
     assert!(pass.relay_url.starts_with("https://"));
     assert!(pass.renew_after < pass.expires_at);
+    // A pass lasts three days at most (a minute's slack for the clocks).
+    let expires = parse_utc(&pass.expires_at).expect("the API's time format");
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .expect("a clock")
+        .as_secs();
+    assert!(expires > now, "not yet expired");
+    assert!(expires <= now + 3 * 86_400 + 60, "three days at most");
 
     let listed = api.status().await.expect("status");
     assert!(listed.devices.iter().any(|d| d.device_key == device.key));
 
-    remove(&api, &[&device]).await;
-    assert_eq!(
-        refused(api.pass(&device.key).await),
-        ApiRefusal::DeviceRemoved
-    );
+    remove(&keeper, &[&device]).await;
+    assert!(removed_or_signed_out(api.pass(&device.key).await));
 }
 
 #[tokio::test]
@@ -349,27 +422,41 @@ async fn the_contract_refusals_reach_the_app_as_named() {
 #[tokio::test]
 #[ignore = "needs a BisBig API: see the file's header"]
 async fn the_device_limit_is_refused_as_named() {
-    let Some((_, api)) = subscribed().await else {
+    let Some((base, keeper)) = subscribed().await else {
         return;
     };
-    let status = api.status().await.expect("status");
-    let room = status.device_limit as usize - status.devices.len();
+    let status = keeper.status().await.expect("status");
+    let Some(limit) = status.device_limit else {
+        eprintln!("skipped: the test account's package has no device limit");
+        return;
+    };
+    // Each run adds up to `limit` new devices, and one person may add 30 a
+    // day: a few runs in a day end in `RateLimited` instead.
+    let room = (limit as usize).saturating_sub(status.devices.len());
+    let api = new_sign_in(&base, &keeper).await;
     let mut added = Vec::new();
     for _ in 0..room {
         added.push(register(&api, "Kriyon limit test").await);
     }
     let over = hex(&public_id(&generate_secret_key()));
     let result = api.register(&over, "Kriyon limit test", "macos").await;
-    remove(&api, &added.iter().collect::<Vec<_>>()).await;
-    assert_eq!(refused(result), ApiRefusal::DeviceLimit);
+    remove(&keeper, &added.iter().collect::<Vec<_>>()).await;
+    // Refused as named, in the API's own words with the package's number.
+    match result {
+        Err(ApiError::Refused(ApiRefusal::DeviceLimit, Some(words))) => {
+            assert!(words.contains(&limit.to_string()), "{words}");
+        }
+        other => panic!("expected the device limit in the API's words, got {other:?}"),
+    }
 }
 
 #[tokio::test]
 #[ignore = "needs a BisBig API and its relay: see the file's header"]
 async fn two_devices_reach_each_other_through_the_relay_alone() {
-    let Some((_, api)) = subscribed().await else {
+    let Some((base, keeper)) = subscribed().await else {
         return;
     };
+    let api = new_sign_in(&base, &keeper).await;
     let host = register(&api, "Kriyon test host").await;
     let phone = register(&api, "Kriyon test phone").await;
     let host_pass = api.pass(&host.key).await.expect("host pass");
@@ -405,15 +492,16 @@ async fn two_devices_reach_each_other_through_the_relay_alone() {
 
     phone_end.close().await;
     host_end.close().await;
-    remove(&api, &[&host, &phone]).await;
+    remove(&keeper, &[&host, &phone]).await;
 }
 
 #[tokio::test]
 #[ignore = "needs a BisBig API and its relay: see the file's header"]
 async fn the_relay_refuses_as_the_contract_says() {
-    let Some((_, api)) = subscribed().await else {
+    let Some((base, keeper)) = subscribed().await else {
         return;
     };
+    let api = new_sign_in(&base, &keeper).await;
     let one = register(&api, "Kriyon test one").await;
     let other = register(&api, "Kriyon test other").await;
     let pass = api.pass(&one.key).await.expect("pass");
@@ -443,8 +531,8 @@ async fn the_relay_refuses_as_the_contract_says() {
         relay_word(&connected, Duration::from_secs(20)).await,
         Ok(())
     );
-    remove(&api, &[&one, &other]).await;
-    assert_eq!(refused(api.pass(&one.key).await), ApiRefusal::DeviceRemoved);
+    remove(&keeper, &[&one, &other]).await;
+    assert!(removed_or_signed_out(api.pass(&one.key).await));
     tokio::time::sleep(Duration::from_secs(75)).await;
     let fresh = relay_only(one.secret, &url, Some(&pass.pass)).await;
     let fresh_word = relay_word(&fresh, Duration::from_secs(20)).await;
@@ -462,25 +550,16 @@ async fn a_computer_signs_a_phone_in_with_its_own_account() {
     let Some((base, computer)) = subscribed().await else {
         return;
     };
-    let phone = RelayApi::new(&base, MOBILE_CLIENT_ID).expect("client");
-    let code = phone.device_code().await.expect("device code");
-    computer
-        .approve(&code.user_code)
-        .await
-        .expect("the computer approves");
-    // Used once: a second approval is refused.
-    assert!(computer.approve(&code.user_code).await.is_err());
-    let mut token = None;
-    for _ in 0..10 {
-        tokio::time::sleep(Duration::from_secs(code.interval)).await;
-        if let SignInPoll::Token(got) = phone.poll(&code.device_code).await.expect("poll") {
-            token = Some(got);
-            break;
+    let code = approved_code(&base, &computer, MOBILE_CLIENT_ID).await;
+    // Approved once: a second approval is refused, even before the phone has
+    // its token.
+    match refused(computer.approve(&code.user_code).await) {
+        ApiRefusal::RateLimited => {
+            eprintln!("skipped the second approval: too many look-ups for now");
         }
+        why => assert_eq!(why, ApiRefusal::Unavailable, "the OAuth refusal"),
     }
-    let phone = RelayApi::new(&base, MOBILE_CLIENT_ID)
-        .expect("client")
-        .signed_in(&token.expect("the phone signed in"));
+    let phone = redeem(&base, MOBILE_CLIENT_ID, &code).await;
     let status = phone.status().await.expect("the phone reads the account");
     assert_eq!(
         status.subscription.map(|sub| sub.state).as_deref(),
@@ -528,4 +607,6 @@ async fn a_banned_account_is_dropped_and_refused() {
         refused(api.pass(&device.key).await),
         ApiRefusal::AccountBlocked
     );
+    // A banned account can still remove its devices.
+    remove(&api, &[&device]).await;
 }

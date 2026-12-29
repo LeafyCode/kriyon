@@ -94,6 +94,7 @@ const noRelay: RelayView = {
   problemKind: null,
   signedIn: false,
   signIn: null,
+  accountRead: "open",
 };
 
 test("the consent screen says nothing of our relay unless it is on", async () => {

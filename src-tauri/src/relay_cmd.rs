@@ -308,13 +308,30 @@ pub async fn relay_set_enabled(app: tauri::AppHandle, enabled: bool) -> Result<R
     Ok(relay.view().await)
 }
 
+/// The relay account as the settings show it.
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RelayAccountView {
+    #[serde(flatten)]
+    status: RelayStatus,
+    /// Whether the account may use the relay now, so the settings never judge
+    /// the subscription's state themselves.
+    may_use: bool,
+}
+
 /// The relay account's subscription and devices.
 ///
 /// # Errors
 /// Not signed in, or the API refused or can't be reached.
 #[tauri::command]
-pub async fn relay_account(relay: tauri::State<'_, RelayRuntime>) -> Result<RelayStatus, String> {
-    relay.account().await
+pub async fn relay_account(
+    relay: tauri::State<'_, RelayRuntime>,
+) -> Result<RelayAccountView, String> {
+    let status = relay.account().await?;
+    Ok(RelayAccountView {
+        may_use: status.refusal().is_none(),
+        status,
+    })
 }
 
 /// Remove a device from the relay account. It stops using our relay; it
@@ -428,12 +445,12 @@ pub async fn relay_answer_sign_in_ask(
     user_code: String,
     yes: bool,
 ) -> Result<String, String> {
-    use kriyon_remote::message::{Role, SignInAnswer};
+    use kriyon_remote::message::Role;
     if !kriyon_remote::authorize::sign_in_code_ok(&user_code) {
         return Err("That isn't a sign-in code".to_string());
     }
     let store = app.clone();
-    let answer = app
+    let end = app
         .state::<SharedSignIn>()
         .answer(
             &app.state::<RelayRuntime>(),
@@ -451,13 +468,5 @@ pub async fn relay_answer_sign_in_ask(
         .await
         .ok_or("That sign-in is no longer waiting. Ask again from the device")?;
     changed(&app);
-    Ok(match answer {
-        SignInAnswer::Approved => "Signed in",
-        SignInAnswer::Declined => "Not signed in",
-        SignInAnswer::HostSignedOut => "Sign this computer in to our relay first",
-        SignInAnswer::Failed | SignInAnswer::Unknown => {
-            "Our relay's service didn't accept the code. Try again from the device"
-        }
-    }
-    .to_string())
+    Ok(end.words().to_string())
 }

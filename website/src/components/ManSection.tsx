@@ -1,10 +1,14 @@
 import type { ReactNode } from "react";
-import { type SectionId, sectionLabel } from "../lib/sections.ts";
+import {
+  type RelaySectionId,
+  type SectionId,
+  sectionLabel,
+} from "../lib/sections.ts";
 
 interface ManSectionProps {
   children: ReactNode;
-  /** Its id; the man-page name in the left rail comes from `SECTIONS`. */
-  id: SectionId;
+  /** Its id; the man-page name in the left rail comes from its page's list. */
+  id: SectionId | RelaySectionId;
   /** Panel grey instead of the page white, to separate neighbours. */
   shaded?: boolean;
 }

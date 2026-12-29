@@ -18,6 +18,46 @@ pub struct SignInAskView {
     pub user_code: String,
 }
 
+/// How a [Shared sign-in] ended, as this computer knows it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SharedSignInEnd {
+    Approved,
+    /// The person said no, or the device may no longer ask.
+    Declined,
+    /// This computer isn't signed in to our relay.
+    HostSignedOut,
+    /// The API said to slow down: the code itself was fine.
+    SlowDown,
+    /// The API refused the code or couldn't be reached.
+    Failed,
+}
+
+impl SharedSignInEnd {
+    /// What the device hears. It has no word for `SlowDown`; as for `Failed`,
+    /// it offers the browser instead.
+    #[must_use]
+    pub fn answer(self) -> SignInAnswer {
+        match self {
+            Self::Approved => SignInAnswer::Approved,
+            Self::Declined => SignInAnswer::Declined,
+            Self::HostSignedOut => SignInAnswer::HostSignedOut,
+            Self::SlowDown | Self::Failed => SignInAnswer::Failed,
+        }
+    }
+
+    /// What the person at this computer reads.
+    #[must_use]
+    pub fn words(self) -> &'static str {
+        match self {
+            Self::Approved => "Signed in",
+            Self::Declined => "Not signed in",
+            Self::HostSignedOut => "Sign this computer in to our relay first",
+            Self::SlowDown => "Too many tries. Try again later, or sign in on the device",
+            Self::Failed => "Our relay's service didn't accept the code. Try again from the device",
+        }
+    }
+}
+
 /// Where the device hears the answer (the host runtime's `SignInReply`;
 /// the phone builds this crate without the host runtime).
 pub type SignInReply = tokio::sync::oneshot::Sender<SignInAnswer>;
@@ -88,7 +128,7 @@ impl SharedSignIn {
         user_code: &str,
         yes: bool,
         still_allowed: impl FnOnce(&EndpointId) -> bool,
-    ) -> Option<SignInAnswer> {
+    ) -> Option<SharedSignInEnd> {
         let pending = {
             let mut pending = self.pending.lock().await;
             if pending.as_ref()?.view.user_code != user_code {
@@ -97,13 +137,13 @@ impl SharedSignIn {
             pending.take()?
         };
         let approve = yes && !pending.reply.is_closed() && still_allowed(&pending.device);
-        let answer = if approve {
+        let end = if approve {
             relay.approve_for_device(&pending.view.user_code).await
         } else {
-            SignInAnswer::Declined
+            SharedSignInEnd::Declined
         };
-        let _ = pending.reply.send(answer);
-        Some(answer)
+        let _ = pending.reply.send(end.answer());
+        Some(end)
     }
 
     /// `device` was removed, made a Viewer or its link closed: its ask goes
@@ -142,6 +182,9 @@ mod tests {
 
     fn relay(signed_in: bool) -> RelayRuntime {
         let (base, _) = fake_api(|line, _| match line {
+            line if line.starts_with("GET /api/v1/admin/auth/device?user_code=") => {
+                (200, r#"{"status":"pending"}"#.into())
+            }
             "POST /api/v1/admin/auth/device/approve" => (200, r#"{"success":true}"#.into()),
             _ => (404, "{}".into()),
         });
@@ -149,6 +192,27 @@ mod tests {
             RelaySetup::desktop(Some(&base), Some("https://web.example.test")),
             Box::new(SignedIn(signed_in)),
         )
+    }
+
+    #[test]
+    fn a_slowed_look_up_is_told_apart_from_a_code_that_was_refused() {
+        for (http, end) in [
+            (429, SharedSignInEnd::SlowDown),
+            (400, SharedSignInEnd::Failed),
+        ] {
+            let (base, _) = fake_api(move |_, _| (http, "{}".into()));
+            let relay = RelayRuntime::new(
+                RelaySetup::desktop(Some(&base), Some("https://web.example.test")),
+                Box::new(SignedIn(true)),
+            );
+            run(async {
+                assert_eq!(relay.approve_for_device("GOODCODE").await, end);
+            });
+            assert_eq!(end.answer(), SignInAnswer::Failed, "the device's browser");
+        }
+        assert!(SharedSignInEnd::SlowDown
+            .words()
+            .starts_with("Too many tries"));
     }
 
     #[test]
@@ -184,7 +248,7 @@ mod tests {
             assert_eq!(share.waiting().await, Some(shown));
             assert_eq!(
                 share.answer(&relay, "ABCD1234", true, |_| true).await,
-                Some(SignInAnswer::Approved)
+                Some(SharedSignInEnd::Approved)
             );
             assert_eq!(answered.await, Ok(SignInAnswer::Approved));
             assert_eq!(share.waiting().await, None);
@@ -212,7 +276,7 @@ mod tests {
             assert_eq!(first_answered.await, Ok(SignInAnswer::Declined));
             assert_eq!(
                 share.answer(&relay, "BBBB2222", false, |_| true).await,
-                Some(SignInAnswer::Declined)
+                Some(SharedSignInEnd::Declined)
             );
             assert_eq!(second_answered.await, Ok(SignInAnswer::Declined));
         });
@@ -264,7 +328,7 @@ mod tests {
                         false
                     })
                     .await,
-                Some(SignInAnswer::Declined)
+                Some(SharedSignInEnd::Declined)
             );
             assert_eq!(*asked_about.lock().expect("lock"), Some([1; 32]));
             assert_eq!(answered.await, Ok(SignInAnswer::Declined));
@@ -284,7 +348,7 @@ mod tests {
             drop(answered);
             assert_eq!(
                 share.answer(&relay, "ABCD1234", true, |_| true).await,
-                Some(SignInAnswer::Declined)
+                Some(SharedSignInEnd::Declined)
             );
         });
     }

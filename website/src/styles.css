@@ -595,13 +595,9 @@ fieldset {
   }
 }
 
-@media (min-width: 1560px) {
-  .nav-links a {
-    padding: 0 20px;
-  }
-}
-
-@media (min-width: 1240px) {
+/* Eight section links fit in one row from 1440px; the version word and wider
+   links come in once there is room for them too. */
+@media (min-width: 1440px) {
   .nav-menu {
     display: none;
   }
@@ -628,7 +624,7 @@ fieldset {
   }
 }
 
-@media (min-width: 1400px) {
+@media (min-width: 1600px) {
   .nav-links a {
     padding: 0 16px;
   }
@@ -639,6 +635,31 @@ fieldset {
 
   .nav-status-word {
     display: inline;
+  }
+}
+
+/* A page with few links (the relay page) has room for them in one row on
+   anything wider than a phone. */
+@media (min-width: 560px) {
+  .nav-short .nav-menu {
+    display: none;
+  }
+
+  .nav-short .nav-links,
+  .nav-short .nav-links[data-open="true"] {
+    position: static;
+    display: flex;
+    background: none;
+    border: 0;
+    box-shadow: none;
+  }
+
+  .nav-short .nav-links a {
+    height: 100%;
+    min-height: 0;
+    padding: 0 16px;
+    border-top: 0;
+    border-right: 1px solid var(--line);
   }
 }
 
@@ -1746,6 +1767,143 @@ html:not(.js) .fig1 .mini-button {
   text-decoration-color: var(--amber);
 }
 
+/* ---------- remote ---------- */
+
+.remote-lede {
+  max-width: 34em;
+  margin: 0;
+  font-size: clamp(16px, 1.4vw, 19px);
+  line-height: 1.5;
+}
+
+.remote-lede-2 {
+  color: var(--ink-2);
+}
+
+.remote-facts {
+  flex-basis: 360px;
+  grid-template-columns: 84px 1fr;
+}
+
+.remote-block {
+  display: grid;
+  gap: 14px;
+  margin-top: 16px;
+}
+
+.remote-label {
+  margin: 0;
+  font-family: var(--mono);
+  font-size: 12px;
+  color: var(--ink-3);
+  letter-spacing: 0.06em;
+}
+
+.ways {
+  padding: 0;
+  margin: 0;
+  list-style: none;
+  border: 1px solid var(--frame);
+  box-shadow: 6px 6px 14px var(--shadow);
+}
+
+.way {
+  display: grid;
+  grid-template-columns: 64px minmax(0, 1fr) auto;
+  gap: 6px 12px;
+  align-items: baseline;
+  padding: 18px 20px;
+  border-bottom: 1px solid var(--line);
+}
+
+.way:last-child {
+  border-bottom: 0;
+}
+
+.way-paid {
+  background: var(--blue-tint);
+}
+
+.way-index {
+  font-family: var(--mono);
+  font-size: 12.5px;
+  color: var(--ink-3);
+}
+
+.way-paid .way-index {
+  color: var(--blue);
+}
+
+.way-name {
+  font-size: clamp(18px, 1.7vw, 22px);
+  font-weight: 600;
+  color: var(--ink);
+}
+
+.way-what {
+  grid-row: 2;
+  grid-column: 2 / -1;
+  font-size: 15px;
+  line-height: 1.5;
+  color: var(--ink-2);
+}
+
+.way-cost {
+  font-family: var(--mono);
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--green);
+  text-align: right;
+}
+
+.way-paid .way-cost {
+  color: var(--blue);
+}
+
+/* A cost too long to share the name's row on a phone gets its own. */
+.way-cost-wide {
+  grid-row: 3;
+  grid-column: 2 / -1;
+  text-align: left;
+}
+
+@media (min-width: 900px) {
+  .way {
+    grid-template-columns: 64px minmax(0, 0.8fr) minmax(0, 1.4fr) auto;
+    align-items: center;
+  }
+
+  .way-what {
+    grid-row: auto;
+    grid-column: auto;
+  }
+
+  .way-cost-wide {
+    grid-row: auto;
+    grid-column: auto;
+    text-align: right;
+  }
+}
+
+.remote-relay {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 20px 40px;
+  align-items: center;
+  justify-content: space-between;
+  padding: clamp(20px, 2.4vw, 32px);
+  border: 1px solid var(--frame);
+}
+
+.remote-fine {
+  max-width: 72em;
+  margin: 0;
+  font-family: var(--mono);
+  font-size: 12px;
+  line-height: 1.7;
+  color: var(--ink-3);
+}
+
 /* ---------- activity ---------- */
 
 .flags {
@@ -2628,6 +2786,486 @@ html:not(.js) .fig1 .mini-button {
   gap: 4px 16px;
 }
 
+/* ---------- relay page ---------- */
+
+.relay-scene {
+  display: flex;
+  flex: 1 1 560px;
+  flex-wrap: wrap;
+  gap: 20px;
+  align-items: flex-end;
+  min-width: 0;
+}
+
+.relay-scene p {
+  margin: 0;
+}
+
+.relay-term {
+  flex: 1 1 320px;
+  min-width: 0;
+  font-family: var(--mono);
+  font-size: 14px;
+  line-height: 1.75;
+  color: var(--term-ink);
+  background: var(--band);
+  border: 1px solid var(--frame);
+  box-shadow: 6px 6px 0 var(--shadow);
+}
+
+.relay-term-head {
+  padding: 9px 16px;
+  font-size: 12px;
+  color: var(--term-ink-2);
+  letter-spacing: 0.06em;
+  border-bottom: 1px solid var(--band-line);
+}
+
+.relay-term-lines {
+  padding: 14px 16px 18px;
+}
+
+.relay-term-dim {
+  color: var(--term-ink-2);
+}
+
+.relay-term-ask {
+  color: var(--amber);
+}
+
+.relay-phone {
+  display: grid;
+  flex: 0 1 230px;
+  gap: 10px;
+  min-width: 200px;
+  padding: 18px 16px;
+  font-size: 14.5px;
+  line-height: 1.4;
+  background: var(--ground);
+  border: 1px solid var(--frame);
+  border-radius: 22px;
+  box-shadow: 6px 6px 0 var(--shadow);
+}
+
+.relay-phone-head {
+  display: flex;
+  gap: 8px;
+  justify-content: space-between;
+}
+
+.relay-phone-state {
+  font-weight: 600;
+}
+
+.relay-phone-via {
+  font-family: var(--mono);
+  font-size: 12.5px;
+  color: var(--ink-3);
+}
+
+.relay-phone-ask {
+  font-size: 16px;
+  font-weight: 600;
+}
+
+.relay-phone-yes {
+  padding: 11px 12px;
+  color: var(--ground);
+  background: var(--ink);
+}
+
+.relay-phone-no {
+  padding: 10px 12px;
+  border: 1px solid var(--frame);
+}
+
+.btn-download.relay-cta {
+  height: 50px;
+  font-size: 14px;
+}
+
+.relay-then {
+  margin: 0;
+  font-size: 15px;
+  line-height: 1.5;
+  color: var(--ink-3);
+}
+
+.relay-band {
+  background: var(--panel);
+  border-bottom: 1px solid var(--line);
+}
+
+.relay-band-inner {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 24px;
+  max-width: 1440px;
+  padding: 56px var(--gutter) 64px;
+  margin: 0 auto;
+}
+
+.relay-switches {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px 24px;
+  font-family: var(--mono);
+  font-size: 14px;
+}
+
+.seg {
+  display: flex;
+}
+
+.seg-option {
+  min-height: 46px;
+  padding: 0 18px;
+  margin-right: -1px;
+  color: var(--ink);
+  cursor: pointer;
+  background: var(--ground);
+  border: 1px solid var(--frame);
+  border-radius: 0;
+}
+
+.seg-option:hover {
+  color: var(--blue);
+}
+
+.seg-option[aria-pressed="true"] {
+  color: var(--ground);
+  background: var(--ink);
+}
+
+/* Both switches keep to one line each on a 390px phone. */
+@media (max-width: 559px) {
+  .relay-switches {
+    font-size: 13px;
+  }
+
+  .seg-option {
+    padding: 0 12px;
+  }
+}
+
+/* The neighbour's border would otherwise cut the focus ring. */
+.seg-option:focus-visible {
+  position: relative;
+  z-index: 1;
+}
+
+.relay-state {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px 8px;
+  align-items: center;
+  min-height: 220px;
+  padding: 30px clamp(20px, 2.4vw, 32px);
+  margin: 0;
+  font-size: 17px;
+  line-height: 1.5;
+  color: var(--ink-2);
+  background: var(--ground);
+  border: 1px solid var(--frame);
+  border-radius: 8px;
+}
+
+.relay-status {
+  margin: 0;
+}
+
+/* The way on when no script ever brings the prices: at once without
+   JavaScript, else only if the wait gets long (the bundle never came). */
+.relay-elsewhere {
+  visibility: hidden;
+  animation: relay-elsewhere 0s 6s forwards;
+}
+
+@keyframes relay-elsewhere {
+  to {
+    visibility: visible;
+  }
+}
+
+html:not(.js) .relay-status {
+  display: none;
+}
+
+html:not(.js) .relay-elsewhere {
+  visibility: visible;
+  animation: none;
+}
+
+.relay-retry {
+  min-height: 44px;
+  padding: 2px 16px;
+  font-family: var(--mono);
+  font-size: 12px;
+  color: var(--ink);
+  letter-spacing: 0.06em;
+  cursor: pointer;
+  background: var(--ground);
+  border: 1px solid var(--frame);
+}
+
+.relay-retry:hover {
+  color: var(--ground);
+  background: var(--ink);
+}
+
+.relay-cards {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 24px;
+}
+
+.relay-card {
+  overflow: hidden;
+  background: var(--ground);
+  border: 1px solid var(--frame);
+  border-radius: 8px;
+  box-shadow: 8px 8px 0 var(--shadow);
+}
+
+.relay-card-top {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 24px 40px;
+  align-items: flex-end;
+  justify-content: space-between;
+  padding: 30px clamp(20px, 2.4vw, 32px);
+}
+
+.relay-card-offer {
+  display: grid;
+  gap: 14px;
+  min-width: 0;
+}
+
+.relay-card-offer p {
+  margin: 0;
+}
+
+.relay-card-name {
+  margin: 0;
+  font-size: 26px;
+  font-weight: 700;
+  font-stretch: 125%;
+  line-height: 1;
+}
+
+.relay-card-what {
+  max-width: 40em;
+  font-size: 17px;
+  line-height: 1.5;
+  color: var(--ink-2);
+}
+
+.relay-price {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 14px;
+  align-items: baseline;
+}
+
+.relay-price-code {
+  font-family: var(--mono);
+  font-size: 20px;
+  font-weight: 600;
+  color: var(--ink-3);
+}
+
+.relay-price-amount {
+  /* 48px keeps "9,800.00" on one line down to a 320px phone. */
+  font-size: clamp(48px, 9vw, 124px);
+  font-weight: 650;
+  font-stretch: 120%;
+  font-variant-numeric: tabular-nums;
+  line-height: 0.9;
+  letter-spacing: -0.045em;
+}
+
+.relay-price-unit {
+  font-size: 20px;
+  font-weight: 500;
+}
+
+.relay-billed {
+  font-size: 17px;
+  line-height: 1.55;
+  color: var(--ink-body);
+}
+
+.relay-card-buy {
+  display: grid;
+  flex: 0 1 380px;
+  gap: 14px;
+}
+
+.btn-download.relay-buy {
+  display: flex;
+  height: 54px;
+  font-size: 15px;
+}
+
+.relay-buy .btn-download-label {
+  flex: 1;
+  justify-content: center;
+}
+
+.relay-card-note {
+  margin: 0;
+  font-size: 15px;
+  line-height: 1.5;
+  color: var(--ink-2);
+}
+
+.relay-cells {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(210px, 50%), 1fr));
+  /* Pulls the last column's right rule under the card's own border. */
+  margin: 0 -1px 0 0;
+}
+
+.relay-cell {
+  display: grid;
+  gap: 8px;
+  align-content: start;
+  padding: 18px 20px 20px;
+  border-top: 1px solid var(--frame);
+  border-right: 1px solid var(--frame);
+}
+
+.relay-cell dt {
+  font-family: var(--mono);
+  font-size: 13px;
+  color: var(--ink-3);
+}
+
+.relay-cell dd {
+  margin: 0;
+}
+
+.relay-cell-value {
+  font-size: 32px;
+  font-weight: 600;
+  font-stretch: 120%;
+  line-height: 1;
+  letter-spacing: -0.02em;
+}
+
+.relay-cell-note {
+  font-size: 15px;
+  line-height: 1.4;
+  color: var(--ink-2);
+}
+
+.relay-fine {
+  max-width: 72em;
+  margin: 0;
+  font-size: 15px;
+  line-height: 1.5;
+  color: var(--ink-2);
+}
+
+.relay-credit {
+  margin: -12px 0 0;
+  font-size: 12px;
+  color: var(--ink-3);
+}
+
+.relay-credit a {
+  display: inline-block;
+  padding: 6px 0;
+  color: inherit;
+}
+
+.relay-text {
+  max-width: 46em;
+  margin: 0;
+  font-size: 17px;
+  line-height: 1.55;
+  color: var(--ink-body);
+}
+
+.relay-private {
+  color: var(--band-ink);
+  background: var(--band);
+}
+
+.relay-private-inner {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 44px;
+  max-width: 1440px;
+  padding: 72px var(--gutter);
+  margin: 0 auto;
+}
+
+.relay-private-title {
+  margin: 0;
+  font-size: clamp(34px, 5vw, 68px);
+  font-weight: 600;
+  font-stretch: 118%;
+  line-height: 1.05;
+  letter-spacing: -0.03em;
+}
+
+.relay-private-turn {
+  display: block;
+  font-weight: 500;
+  font-stretch: 100%;
+  color: var(--blue-bright);
+}
+
+.relay-points {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(250px, 100%), 1fr));
+  gap: 28px 48px;
+  padding: 0;
+  margin: 0;
+  list-style: none;
+}
+
+.relay-points-wide {
+  grid-template-columns: repeat(auto-fit, minmax(min(360px, 100%), 1fr));
+}
+
+.relay-point h3 {
+  margin: 0 0 8px;
+  font-size: 20px;
+  font-weight: 600;
+  line-height: 1.3;
+}
+
+.relay-point p {
+  margin: 0;
+  font-size: 17px;
+  line-height: 1.55;
+  color: var(--ink-body);
+}
+
+.relay-private .relay-point p {
+  color: var(--term-ink-2);
+}
+
+.relay-legal {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 20px;
+  align-items: center;
+  padding-top: 16px;
+  font-family: var(--mono);
+  font-size: 12px;
+  color: var(--ink-3);
+  letter-spacing: 0.06em;
+  border-top: 1px solid var(--line);
+}
+
+.relay-legal a {
+  padding: 6px 0;
+}
+
 /* ---------- footer ---------- */
 
 .footer {
@@ -2754,6 +3392,10 @@ html:not(.js) .fig1 .mini-button {
   .reveal-pending {
     opacity: 1;
     transform: none;
+  }
+
+  .relay-elsewhere {
+    visibility: visible;
   }
 
   .js .term[data-typing="false"] .term-type {

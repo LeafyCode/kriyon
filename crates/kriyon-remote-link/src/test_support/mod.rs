@@ -16,6 +16,8 @@ use crate::LinkConfig;
 
 #[cfg(feature = "host-runtime")]
 pub mod host_world;
+#[cfg(feature = "test-relay")]
+pub mod local_relay;
 
 /// The [Paired device]s a host knows, in memory.
 #[derive(Debug, Default)]

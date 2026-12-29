@@ -98,12 +98,16 @@ pub struct RelayAccountDevice {
 #[serde(rename_all = "camelCase")]
 pub struct RelayAccount {
     /// `pending | active | past_due | canceled | expired`; none when the
-    /// person never subscribed.
+    /// person holds no seat (never subscribed, or a team took it back).
     pub state: Option<String>,
     pub paid_until: Option<String>,
     pub blocked: bool,
     pub devices: Vec<RelayAccountDevice>,
-    pub device_limit: u32,
+    /// How many devices the person's package allows; none: no limit.
+    pub device_limit: Option<u32>,
+    /// 30 new devices were added in the last day: a new one is refused
+    /// until the day has moved on.
+    pub new_device_limit_reached: bool,
 }
 
 #[uniffi::export]
@@ -329,6 +333,7 @@ impl MobileDevice {
                 })
                 .collect(),
             device_limit: status.device_limit,
+            new_device_limit_reached: status.new_device_limit_reached,
         })
     }
 }
@@ -386,7 +391,7 @@ mod tests {
 
     fn pass_reply() -> String {
         format!(
-            r#"{{"data":{{"pass":"{TEST_PASS}","expiresAt":"2026-12-14T00:00:00.000Z","renewAfter":"2099-01-01T00:00:00.000Z","relayUrl":"{RELAY_URL}"}},"meta":{{}}}}"#
+            r#"{{"data":{{"pass":"{TEST_PASS}","expiresAt":"2026-11-17T00:00:00.000Z","renewAfter":"2099-01-01T00:00:00.000Z","relayUrl":"{RELAY_URL}"}},"meta":{{}}}}"#
         )
     }
 
@@ -496,7 +501,7 @@ mod tests {
         let device = phone(&store, Some(&base));
         let me = device.id();
         let status = format!(
-            r#"{{"data":{{"subscription":null,"devices":[{{"deviceId":"d1","deviceKey":"{me}","name":"Test phone","platform":"ios"}},{{"deviceId":"d2","deviceKey":"other","name":"Mac","platform":"macos","lastPassAt":"2026-12-06T14:00:00.000Z"}}],"deviceLimit":10,"blocked":false}},"meta":{{}}}}"#
+            r#"{{"data":{{"subscription":null,"devices":[{{"deviceId":"d1","deviceKey":"{me}","name":"Test phone","platform":"ios"}},{{"deviceId":"d2","deviceKey":"other","name":"Mac","platform":"macos","lastPassAt":"2026-12-06T14:00:00.000Z"}}],"deviceLimit":25,"newDeviceLimitReached":true,"blocked":false}},"meta":{{}}}}"#
         );
         let (base, _) = fake_api(move |line, _| match line {
             "GET /api/v1/kriyon-relay/status" => (200, status.clone()),
@@ -514,8 +519,14 @@ mod tests {
             let device = Arc::clone(&device);
             async move { device.relay_account().await.expect("status") }
         });
-        assert_eq!(account.state, None, "never subscribed");
-        assert_eq!(account.device_limit, 10);
+        assert_eq!(account.state, None, "no seat");
+        // The package's own limit, never a fixed 10, and the daily limit on
+        // new devices, as the screens read them.
+        assert_eq!(account.device_limit, Some(25));
+        assert!(account.new_device_limit_reached);
+        let shown: serde_json::Value = serde_json::from_str(&json(&account)).expect("json");
+        assert_eq!(shown["deviceLimit"], 25);
+        assert_eq!(shown["newDeviceLimitReached"], true);
         assert_eq!(
             account
                 .devices

@@ -7,6 +7,8 @@
 import { useEffect } from "react";
 import { Switch, Text, View } from "react-native";
 import {
+  deviceCountWords,
+  deviceLimitNotes,
   sameNameNote,
   subscriptionWords,
 } from "../../../../src/remote/relayWords.ts";
@@ -100,6 +102,7 @@ export function RelaySection() {
                 Subscriptions are managed on your computer. Sign in with the
                 same account there.
               </Text>
+              <AccountDevices />
               <AccountComputers />
               <Button
                 kind="ghost"
@@ -259,6 +262,34 @@ export function RelayOffer({ hostId }: { hostId: string }) {
       </Text>
       <SignInChoices prefer={hostId} />
       {error ? <Text style={text.caption}>{error}</Text> : null}
+    </View>
+  );
+}
+
+/** How many of the package's devices the relay account uses, and what stops a
+ * new one: the package's limit, and the day's limit on new devices, each in
+ * its own words (the relay contract). */
+function AccountDevices() {
+  const { text } = useLook();
+  const account = useRelay((state) => state.account);
+  if (!account) {
+    return null;
+  }
+  const used = account.devices.length;
+  return (
+    <View style={{ gap: 4 }}>
+      <Text style={text.caption}>
+        {deviceCountWords(used, account.deviceLimit)}
+      </Text>
+      {deviceLimitNotes({
+        deviceLimit: account.deviceLimit,
+        newDeviceLimitReached: account.newDeviceLimitReached,
+        used,
+      }).map((note) => (
+        <Text key={note} style={text.caption}>
+          {note}
+        </Text>
+      ))}
     </View>
   );
 }

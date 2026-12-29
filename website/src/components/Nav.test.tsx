@@ -1,6 +1,6 @@
 import { fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, expect, test } from "vitest";
-import { SECTION_IDS } from "../lib/sections.ts";
+import { RELAY_SECTIONS, SECTION_IDS } from "../lib/sections.ts";
 import { APP_VERSION } from "../lib/site.ts";
 import { THEME_KEY } from "../lib/theme.ts";
 import { Nav } from "./Nav.tsx";
@@ -81,4 +81,21 @@ test("past the listed sections the nav names where you are, and marks no link", 
 
   expect(screen.getByRole("button", { name: INSTALL })).toBeTruthy();
   expect(document.querySelector("[aria-current]")).toBeNull();
+});
+
+test("another page's nav lists that page's sections and leads home", () => {
+  render(<Nav brandHref="/" sections={RELAY_SECTIONS} />);
+
+  expect(
+    screen.getByRole("link", { name: "KRIYON(1)" }).getAttribute("href")
+  ).toBe("/");
+  expect(
+    [...document.querySelectorAll("#nav-sections a")].map((a) => [
+      a.textContent,
+      a.getAttribute("href"),
+    ])
+  ).toEqual([
+    ["[ 00 ] RELAY", "#price"],
+    ["[ 01 ] QUESTIONS", "#questions"],
+  ]);
 });

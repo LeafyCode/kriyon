@@ -13,4 +13,5 @@ test("the site lives at kriyonapp.com", () => {
 test("robots.txt and the sitemap point at the site's own origin", () => {
   expect(robots).toContain(`Sitemap: ${SITE_URL}/sitemap.xml`);
   expect(sitemap).toContain(`<loc>${SITE_URL}/</loc>`);
+  expect(sitemap).toContain(`<loc>${SITE_URL}/relay</loc>`);
 });

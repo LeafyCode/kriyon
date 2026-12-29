@@ -93,7 +93,8 @@ Kriyon picks the best way that works, by itself.
    - On the phone: **Settings › Reach from anywhere › Sign in**. "Subscriptions are managed
      on your computer. Sign in with the same account there."
    - Sign in with the **same account** on every device: "our relay only joins devices of one
-     account." An account can have up to 10 devices on the relay.
+     account." Your package sets how many devices each person can have on the relay (10
+     today); **Devices on the relay account** shows how many you use.
    - Turn the relay on or off with its switch. Off: "devices reach this computer directly
      only."
 
@@ -198,8 +199,9 @@ in, or what a paired device did.
 - **On your computer and your phone only:** your sessions and code, each device's key, the
   list of paired devices, your relay sign-in if you use our relay, and, on the computer, each
   phone's sealed push token for alerts and the log of what happened to Remote access.
-- **Our relay's operator, BisBig (India), only if you subscribe:** your email, your devices'
-  keys, the date you've paid until, daily usage, and any ban.
+- **Our relay's operator, BisBig (by Leafy Code International, Sri Lanka), only if you
+  subscribe:** your email, your devices' keys, the date you've paid until, daily usage, and
+  any ban.
 - **The payment provider:** your card details. We never see them.
 - **Never kept:** your IP addresses and your phones' push tokens. The alert sender opens a
   sealed token in memory, sends the one alert, and keeps nothing.
@@ -225,11 +227,18 @@ in, or what a paired device did.
   - "Sign in again": the sign-in ran out. Sign in again on that device.
   - "Our relay needs a subscription": subscribe on the computer with **Subscribe**.
   - "Relay access is suspended for this account": the account is blocked from the relay.
+  - "Our relay hasn't let this device in yet. Kriyon keeps trying": after you subscribe again
+    this can take about a minute. It goes away by itself.
   - "This device was removed from your relay account": sign in on it again to add it back.
-  - "You already use 10 devices. Remove one first": remove one under **Devices on the relay
-    account**.
-  - "Too many devices are connected through our relay. Kriyon tries again later": nothing to
-    do, it retries.
+    Removing a device also signs it out, so it asks to "Sign in again" first.
+  - "You've used all 10 devices in your package. Remove one to add another. Need more than 10
+    devices per person? Contact us.": remove one under **Devices on the relay account**. The
+    number is your package's.
+  - "You've added 30 devices today. Try again tomorrow.": one person can add 30 new devices
+    in a day. A device you used before still works.
+  - "Too many tries. Try again later": wait a while, then try again.
+  - "Too many of your devices, or too many links from this one, are connected through our
+    relay. Kriyon tries again later": nothing to do, it retries.
   - "Can't reach our relay's service. Try again later": the service is down or out of reach.
   - "Our relay refused this computer's pass, and a new pass won't help. Please report this":
     tell us.

@@ -11,7 +11,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use kriyon_remote::relay::{rebuild_due, RelayAction};
 use kriyon_remote_link::RelayAccess;
 
-use crate::runtime::{RelayRuntime, ThisDevice};
+use crate::runtime::{RelayProblem, RelayRuntime, ThisDevice};
 
 /// The least time between two passes fetched because the relay refused the
 /// one in hand (seconds), so a relay that refuses every pass isn't asked in
@@ -19,9 +19,10 @@ use crate::runtime::{RelayRuntime, ThisDevice};
 pub const FORCED_RENEW_GAP_S: u64 = 10 * 60;
 
 /// How long after a renewal failed (the API refused it, or couldn't be
-/// reached) the next is tried (seconds): a pass is due days before it runs
-/// out, so there is no hurry, and an account whose subscription lapsed
-/// would otherwise ask every minute for as long as the app runs.
+/// reached) the next is tried (seconds): a pass is due about two days before
+/// it runs out, so there is no hurry, and an account whose subscription
+/// lapsed or that was told to slow down (`RATE_LIMITED`) would otherwise ask
+/// every minute for as long as the app runs.
 pub const RENEW_AGAIN_AFTER_S: u64 = 10 * 60;
 
 /// How often an app checks the pass: renews it when due, and puts a newer
@@ -244,39 +245,61 @@ impl PassKeeper {
     /// The relay said `action` about the endpoint (the contract's table):
     /// remembered for the settings, and a pass it won't take replaced.
     pub async fn refused<R: Rebind>(&self, now_s: u64, action: RelayAction, rebind: &R) {
+        let before = rebind.relay().problem().await;
         let renew = rebind.relay().relay_refused(action).await;
-        rebind.changed();
+        Self::tell_if_changed(rebind, before.as_ref()).await;
         if renew {
             self.force_wanted.store(true, Ordering::Release);
             self.check(now_s, rebind).await;
         }
     }
 
+    /// The relay let this device in: a refusal shown before is over.
+    pub async fn let_in<R: Rebind>(&self, rebind: &R) {
+        let before = rebind.relay().problem().await;
+        rebind.relay().relay_let_in().await;
+        Self::tell_if_changed(rebind, before.as_ref()).await;
+    }
+
+    /// Have the settings read the relay again if its problem isn't `before`
+    /// any more. They read the account too, so never for a refusal that only
+    /// repeats: iroh tries again every few seconds.
+    async fn tell_if_changed<R: Rebind>(rebind: &R, before: Option<&RelayProblem>) {
+        if rebind.relay().problem().await.as_ref() != before {
+            rebind.changed();
+        }
+    }
+
     /// Watch what the relay says about `endpoint` until it closes, and act on
-    /// each new refusal ([`Self::refused`]).
+    /// each new refusal ([`Self::refused`]) and on being let in
+    /// ([`Self::let_in`]).
     pub async fn watch<R: Rebind>(&self, endpoint: &iroh::Endpoint, rebind: &R) {
         use iroh::Watcher as _;
         let mut status = endpoint.home_relay_status();
         let mut last: Option<RelayAction> = None;
+        // As it stands first: it may have connected before this watch began.
+        let mut relays = status.get();
         loop {
-            let relays = tokio::select! {
+            if relays.iter().any(iroh::endpoint::RelayStatus::is_connected) {
+                self.let_in(rebind).await;
+            }
+            let action = relays.iter().find_map(|relay| {
+                let error = relay.last_error().map(|e| format!("{e:#}"));
+                RelayAction::from_status(relay.auth_denied_reason(), error.as_deref())
+            });
+            if action != last {
+                last = action;
+                if let Some(action) = action {
+                    self.refused(now_s(), action, rebind).await;
+                }
+            }
+            relays = tokio::select! {
                 () = endpoint.closed() => return,
                 next = status.updated() => match next {
                     Ok(relays) => relays,
                     Err(_) => return,
                 },
             };
-            let action = relays.iter().find_map(|relay| {
-                let error = relay.last_error().map(|e| format!("{e:#}"));
-                RelayAction::from_status(relay.auth_denied_reason(), error.as_deref())
-            });
-            if action == last {
-                continue;
-            }
-            last = action;
-            if let Some(action) = action {
-                self.refused(now_s(), action, rebind).await;
-            }
         }
     }
 }
@@ -429,8 +452,9 @@ mod tests {
 
     /// Unix seconds of 2026-11-15T00:00:00Z: each pass here renews then.
     const NOV_15: u64 = 1_794_700_800;
-    /// Unix seconds of 2026-12-14T00:00:00Z: each pass here expires then.
-    const DEC_14: u64 = 1_797_206_400;
+    /// Unix seconds of 2026-11-17T00:00:00Z: each pass here expires then,
+    /// three days after it was issued (the longest a pass lasts).
+    const NOV_17: u64 = 1_794_873_600;
 
     /// A fake API handing out passes, each with its own relay address so
     /// a new one is told apart; and how many it handed out.
@@ -449,7 +473,7 @@ mod tests {
                 (
                     200,
                     format!(
-                        r#"{{"data":{{"pass":"{}","expiresAt":"2026-12-14T00:00:00.000Z","renewAfter":"2026-11-15T00:00:00.000Z","relayUrl":"https://relay{n}.example.test/"}},"meta":{{}}}}"#,
+                        r#"{{"data":{{"pass":"{}","expiresAt":"2026-11-17T00:00:00.000Z","renewAfter":"2026-11-15T00:00:00.000Z","relayUrl":"https://relay{n}.example.test/"}},"meta":{{}}}}"#,
                         crate::api::test_api::TEST_PASS
                     ),
                 )
@@ -473,12 +497,14 @@ mod tests {
                     url: "https://old.example.test/".parse().expect("url"),
                     pass: "old".into(),
                 },
-                DEC_14,
+                NOV_17,
             ));
             keeper.check(NOV_15 - 1, &endpoint).await;
-            assert_eq!(endpoint.rebuilds(), 0, "waits while busy");
-            // The one in use is about to run out: rebuilt, busy or not.
-            keeper.check(DEC_14 - 60, &endpoint).await;
+            assert_eq!(endpoint.rebuilds(), 0, "waits while busy: two days left");
+            keeper.check(NOV_17 - 86_400, &endpoint).await;
+            assert_eq!(endpoint.rebuilds(), 0, "still a whole day left");
+            // The one in use is in its last day: rebuilt, busy or not.
+            keeper.check(NOV_17 - 86_400 + 60, &endpoint).await;
             assert_eq!(endpoint.rebuilds(), 1, "rebuilt before it runs out");
         });
     }
@@ -529,7 +555,7 @@ mod tests {
                     (
                         200,
                         format!(
-                            r#"{{"data":{{"pass":"{}","expiresAt":"2026-12-14T00:00:00.000Z","renewAfter":"2026-11-15T00:00:00.000Z","relayUrl":"https://relay.example.test/"}},"meta":{{}}}}"#,
+                            r#"{{"data":{{"pass":"{}","expiresAt":"2026-11-17T00:00:00.000Z","renewAfter":"2026-11-15T00:00:00.000Z","relayUrl":"https://relay.example.test/"}},"meta":{{}}}}"#,
                             crate::api::test_api::TEST_PASS
                         ),
                     )

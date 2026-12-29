@@ -1967,6 +1967,11 @@ export interface RelaySignIn {
 
 /** Our relay as the settings show it. */
 export interface RelayView {
+  /**
+   * `slowDown`: the last read of the account was told to slow down, so don't
+   * read it again without the person asking (Rust `AccountRead`).
+   */
+  accountRead: "open" | "slowDown";
   /** Whether this build has a relay at all; none: the relay is hidden. */
   available: boolean;
   on: boolean;
@@ -2003,8 +2008,14 @@ export interface RelayDevice {
 /** The relay account's status (`GET /status`). */
 export interface RelayAccount {
   blocked: boolean;
-  deviceLimit: number;
+  /** How many devices the package allows; null: no limit. Never assumed. */
+  deviceLimit: number | null;
   devices: RelayDevice[];
+  /** Whether the account may use the relay now, as Rust decides it. */
+  mayUse: boolean;
+  /** 30 new devices were added in the last day: a new one is refused. */
+  newDeviceLimitReached: boolean;
+  /** Null with no seat: never subscribed, or a team took the seat back. */
   subscription: {
     /** Null while the first payment is pending. */
     paidUntil: string | null;
@@ -2021,6 +2032,7 @@ const NO_RELAY: RelayView = {
   problemKind: null,
   signedIn: false,
   signIn: null,
+  accountRead: "open",
 };
 
 /** Our relay's state. None outside the Tauri webview. */
