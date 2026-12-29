@@ -31,9 +31,6 @@
 //! it approves the way a computer signs a phone in. `BisBig` limits
 //! such approvals per network address: past that a test waits.
 //! The free account's token is used for its one device, so it is spent by a run.
-//!
-//! Not run since the contract changed on 27 Dec 2026: it needs an API with
-//! that change.
 
 use std::process::Command;
 use std::time::Duration;
@@ -609,4 +606,6 @@ async fn a_banned_account_is_dropped_and_refused() {
         refused(api.pass(&device.key).await),
         ApiRefusal::AccountBlocked
     );
+    // A banned account can still remove its devices.
+    remove(&api, &[&device]).await;
 }
