@@ -1,5 +1,11 @@
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
-import { beforeEach, expect, test, vi } from "vitest";
+import {
+  act,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+} from "@testing-library/react";
+import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import {
   onRelaySignInAsk,
   type RelaySignInAsk,
@@ -32,6 +38,10 @@ beforeEach(() => {
     asked = handler;
     return Promise.resolve(() => undefined);
   });
+});
+
+afterEach(() => {
+  vi.useRealTimers();
 });
 
 test("nothing shows until a device asks", async () => {
@@ -73,17 +83,20 @@ test("a newer ask can't be approved by a click meant for the one before", async 
   await waitFor(() => expect(asked).not.toBeNull());
   asked?.(ASK);
   await screen.findByText("ABCD1234");
+  // The test moves the clock from here: on a busy computer, the real wait for
+  // the button ran out before the button's own.
+  vi.useFakeTimers();
   // Another device asks while the person reaches for the button.
-  asked?.({ deviceName: "A tablet", userCode: "WXYZ9876" });
-  await screen.findByText("WXYZ9876");
+  act(() => asked?.({ deviceName: "A tablet", userCode: "WXYZ9876" }));
+  expect(screen.getByText("WXYZ9876")).toBeInTheDocument();
   const signIn = screen.getByRole("button", { name: "Sign in" });
+  act(() => vi.advanceTimersByTime(999));
   expect(signIn).toBeDisabled();
   fireEvent.click(signIn);
   expect(relayAnswerSignInAsk).not.toHaveBeenCalled();
   // Once they have had time to read the new code, it answers that one.
-  await waitFor(() => expect(signIn).toBeEnabled());
+  act(() => vi.advanceTimersByTime(1));
+  expect(signIn).toBeEnabled();
   fireEvent.click(signIn);
-  await waitFor(() =>
-    expect(relayAnswerSignInAsk).toHaveBeenCalledWith("WXYZ9876", true)
-  );
+  expect(relayAnswerSignInAsk).toHaveBeenCalledWith("WXYZ9876", true);
 });
