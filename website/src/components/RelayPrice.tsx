@@ -1,10 +1,13 @@
-import { useState } from "react";
+import { useRef, useState } from "react";
 import {
+  buyLabel,
   formatAmount,
   formatMoney,
   intervalsOnSale,
   monthsFreeYearly,
   packagesFor,
+  RELAY_BUY_PAGE_URL,
+  RELAY_REFUND_COVERS,
   RELAY_REFUND_DAYS,
   type RelayBuyer,
   type RelayInterval,
@@ -30,6 +33,7 @@ interface RelayPriceProps {
 export function RelayPrice({ onRetry, prices }: RelayPriceProps) {
   const [buyer, setBuyer] = useState<RelayBuyer>("me");
   const [chosen, setChosen] = useState<RelayInterval>("yearly");
+  const statusRef = useRef<HTMLParagraphElement>(null);
 
   const shown =
     prices.status === "ready" ? packagesFor(prices.packages, buyer) : [];
@@ -75,29 +79,35 @@ export function RelayPrice({ onRetry, prices }: RelayPriceProps) {
           ) : null}
         </div>
 
-        {prices.status === "loading" ? (
-          <p aria-live="polite" className="relay-state">
-            Loading the prices…
+        <div className={shown.length > 0 ? "sr-only" : "relay-state"}>
+          {/* Mounted in every state, so a screen reader hears each change,
+              and it can hold the focus when TRY AGAIN goes away. */}
+          <p
+            className="relay-status"
+            ref={statusRef}
+            role="status"
+            tabIndex={-1}
+          >
+            {statusLine(prices, shown.length, buyer)}
           </p>
-        ) : null}
-        {prices.status === "failed" ? (
-          <div className="relay-state" role="alert">
-            <span>
-              We couldn't load the prices just now. Please try again in a
-              moment.
-            </span>
-            <button className="relay-retry" onClick={onRetry} type="button">
+          {prices.status === "loading" ? (
+            <a className="mono-link relay-elsewhere" href={RELAY_BUY_PAGE_URL}>
+              SEE THE PRICES ON BISBIG
+            </a>
+          ) : null}
+          {prices.status === "failed" ? (
+            <button
+              className="relay-retry"
+              onClick={() => {
+                statusRef.current?.focus();
+                onRetry();
+              }}
+              type="button"
+            >
               TRY AGAIN
             </button>
-          </div>
-        ) : null}
-        {prices.status === "ready" && shown.length === 0 ? (
-          <p className="relay-state">
-            {buyer === "me"
-              ? "Kriyon relay isn't on sale for individuals yet."
-              : "Kriyon relay isn't on sale for teams yet."}
-          </p>
-        ) : null}
+          ) : null}
+        </div>
         {shown.length > 0 ? (
           <div className="relay-cards">
             {shown.map((pkg) => (
@@ -145,6 +155,26 @@ function SegOption({
       {children}
     </button>
   );
+}
+
+/** Where the prices stand, in one line. */
+function statusLine(
+  prices: RelayPrices,
+  shown: number,
+  buyer: RelayBuyer
+): string {
+  if (prices.status === "loading") {
+    return "Loading the prices…";
+  }
+  if (prices.status === "failed") {
+    return "We couldn't load the prices just now. Please try again in a moment.";
+  }
+  if (shown > 0) {
+    return "Prices loaded.";
+  }
+  return buyer === "me"
+    ? "Kriyon relay isn't on sale for individuals yet."
+    : "Kriyon relay isn't on sale for teams yet.";
 }
 
 /** The line under the price: what is charged, and what a year saves. */
@@ -208,7 +238,7 @@ function cellsFor(pkg: RelayPackage, team: boolean): Cell[] {
   cells.push({
     label: "Money back",
     value: `${RELAY_REFUND_DAYS} days`,
-    note: "After your first payment.",
+    note: `After ${RELAY_REFUND_COVERS}.`,
     tone: "tone-blue",
   });
   cells.push(
@@ -220,9 +250,9 @@ function cellsFor(pkg: RelayPackage, team: boolean): Cell[] {
           tone: "tone-amber",
         }
       : {
-          label: "Alerts",
-          value: "Yes",
-          note: "Your phone tells you when a session needs you.",
+          label: "Cancel",
+          value: "Any time",
+          note: "It works to the end of the time you paid for.",
           tone: "tone-amber",
         }
   );
@@ -277,11 +307,7 @@ function RelayCard({
               <span aria-hidden="true" className="btn-download-icon">
                 ▸
               </span>
-              <span className="btn-download-label">
-                {pkg.trialDays === null
-                  ? `GET ${pkg.name.toUpperCase()}`
-                  : `START ${trialLength(pkg.trialDays).toUpperCase()} FREE`}
-              </span>
+              <span className="btn-download-label">{buyLabel(pkg)}</span>
             </a>
             <p className="relay-card-note">
               {pkg.trialDays === null

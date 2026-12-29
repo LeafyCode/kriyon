@@ -20,8 +20,8 @@ export const SECTIONS = [
 ] as const;
 
 /**
- * The relay page's sections (`/relay`), in page order, read the same way by
- * its nav. The page has few enough links to show them all on any screen.
+ * The relay page's sections (`/relay`), in page order, read the same way. It
+ * has few enough links to show them in one row on anything wider than a phone.
  */
 export const RELAY_SECTIONS = [
   { id: "price", label: "RELAY", inNav: true },
@@ -42,6 +42,9 @@ export type SectionId = (typeof SECTIONS)[number]["id"];
 
 export const SECTION_IDS: readonly SectionId[] = SECTIONS.map((s) => s.id);
 
-export function sectionLabel(id: SectionId): string {
-  return SECTIONS.find((s) => s.id === id)?.label ?? id;
+export type RelaySectionId = (typeof RELAY_SECTIONS)[number]["id"];
+
+/** A section's name, whichever page it is on: no id is on both. */
+export function sectionLabel(id: SectionId | RelaySectionId): string {
+  return [...SECTIONS, ...RELAY_SECTIONS].find((s) => s.id === id)?.label ?? id;
 }

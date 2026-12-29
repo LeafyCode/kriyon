@@ -124,7 +124,8 @@ test("limits and the trial come from the package, and a missing one is left out"
     .getAllByRole("term")
     .map((dt) => dt.textContent);
 
-  expect(terms).toEqual(["Devices", "Money back", "Alerts"]);
+  // Alerts are free on every way to connect: never listed as bought here.
+  expect(terms).toEqual(["Devices", "Money back", "Cancel"]);
   expect(card.textContent).toContain("No limit");
   expect(card.textContent).not.toContain("trial");
   expect(screen.getByRole("link", { name: GET_RELAY })).toBeTruthy();
@@ -154,13 +155,42 @@ test("until the prices arrive the page shows none", () => {
 test("a failed load says so plainly, with no prices and a way to try again", () => {
   const onRetry = show({ status: "failed" });
 
-  expect(screen.getByRole("alert").textContent).toContain(
+  expect(screen.getByRole("status").textContent).toContain(
     "We couldn't load the prices just now."
   );
   expect(screen.queryByRole("article")).toBeNull();
 
   fireEvent.click(screen.getByRole("button", { name: "TRY AGAIN" }));
   expect(onRetry).toHaveBeenCalledOnce();
+});
+
+test("one status line tells every state, and keeps the focus on a retry", () => {
+  const retry = vi.fn();
+  const { rerender } = render(
+    <RelayPrice onRetry={retry} prices={{ status: "failed" }} />
+  );
+  const status = screen.getByRole("status");
+  fireEvent.click(screen.getByRole("button", { name: "TRY AGAIN" }));
+  expect(document.activeElement).toBe(status);
+
+  rerender(<RelayPrice onRetry={retry} prices={{ status: "loading" }} />);
+  expect(screen.getByRole("status")).toBe(status);
+  expect(status.textContent).toBe("Loading the prices…");
+
+  rerender(<RelayPrice onRetry={retry} prices={ready(PERSONAL)} />);
+  expect(screen.getByRole("status")).toBe(status);
+  expect(status.textContent).toBe("Prices loaded.");
+  expect(document.activeElement).toBe(status);
+});
+
+test("the prerendered page leads to BisBig when no script ever loads prices", () => {
+  show({ status: "loading" });
+
+  const link = screen.getByRole("link", { name: "SEE THE PRICES ON BISBIG" });
+  const url = new URL(link.getAttribute("href") ?? "");
+  expect(url.searchParams.get("redirect")).toBe(
+    "/subscriptions?module=kriyon_relay"
+  );
 });
 
 test("with nothing on sale it says so and shows no prices", () => {

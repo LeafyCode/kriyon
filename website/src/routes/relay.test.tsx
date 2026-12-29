@@ -1,6 +1,14 @@
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
-import { expect, test, vi } from "vitest";
+import {
+  act,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
+import { afterEach, expect, test, vi } from "vitest";
 import { RELAY_SECTIONS } from "../lib/sections.ts";
+import { PRICES_TIMEOUT_MS } from "../lib/useRelayPrices.ts";
 import { Route } from "./relay.tsx";
 
 const PACKAGES = {
@@ -22,7 +30,8 @@ const PACKAGES = {
 };
 
 const START_TRIAL = /START 14 DAYS FREE/;
-const SEE_PRICE = /SEE THE PRICE/;
+const NOT_LOADED = /couldn't load the prices/;
+const SEE_PRICE = /SEE THE PRICE$/;
 const PRICES_URL =
   /^https:\/\/api\.bisbig\.com\/api\/v1\/billing\/kriyon_relay\/packages(\?country=LK)?$/;
 
@@ -49,6 +58,43 @@ test("the page renders every section in the order its nav lists them", () => {
     .filter((id) => ids.includes(id));
 
   expect(onPage).toEqual(ids);
+});
+
+afterEach(() => vi.useRealTimers());
+
+test("each section's heading is its name in the nav's list", () => {
+  answer(PACKAGES);
+  const { container } = renderPage();
+
+  for (const id of ["need", "setup", "questions"]) {
+    expect(container.querySelector(`#${id} h2`)?.textContent).toBe(
+      RELAY_SECTIONS.find((s) => s.id === id)?.label
+    );
+  }
+});
+
+test("skipping to the content keeps the page's title and buy button", () => {
+  answer(PACKAGES);
+  renderPage();
+
+  expect(
+    within(screen.getByRole("main")).getByRole("heading", { level: 1 })
+  ).toBeTruthy();
+});
+
+test("a request that never answers ends as a failed load", () => {
+  vi.useFakeTimers();
+  const fetch = vi.fn(() => new Promise(() => undefined));
+  vi.stubGlobal("fetch", fetch);
+  renderPage();
+  expect(screen.getByRole("status").textContent).toContain("Loading");
+
+  act(() => vi.advanceTimersByTime(PRICES_TIMEOUT_MS));
+
+  expect(screen.getByRole("status").textContent).toMatch(NOT_LOADED);
+  expect(screen.getByRole("button", { name: "TRY AGAIN" })).toBeTruthy();
+  const [, init] = fetch.mock.calls[0] as unknown as [string, RequestInit];
+  expect(init.signal?.aborted).toBe(true);
 });
 
 test("prices are asked of BisBig from the browser, with no cookies or headers", async () => {
@@ -82,7 +128,9 @@ test("a failed load leaves the whole page without a price", async () => {
   answer({}, false);
   renderPage();
 
-  await waitFor(() => expect(screen.getByRole("alert")).toBeTruthy());
+  await waitFor(() =>
+    expect(screen.getByRole("status").textContent).toMatch(NOT_LOADED)
+  );
   expect(screen.getByRole("link", { name: SEE_PRICE })).toBeTruthy();
   expect(document.body.textContent).not.toContain("USD\u00a0");
   expect(document.body.textContent).toContain("PAID");
@@ -101,7 +149,9 @@ test("the copy makes no claim the relay can't keep", () => {
 test("trying again after a failed load asks BisBig once more", async () => {
   const fetch = answer({}, false);
   renderPage();
-  await waitFor(() => expect(screen.getByRole("alert")).toBeTruthy());
+  await waitFor(() =>
+    expect(screen.getByRole("status").textContent).toMatch(NOT_LOADED)
+  );
 
   fetch.mockImplementation(() =>
     Promise.resolve({ ok: true, status: 200, json: async () => PACKAGES })
@@ -112,5 +162,5 @@ test("trying again after a failed load asks BisBig once more", async () => {
     expect(screen.getAllByRole("link", { name: START_TRIAL })).toHaveLength(2)
   );
   expect(fetch).toHaveBeenCalledTimes(2);
-  expect(screen.queryByRole("alert")).toBeNull();
+  expect(screen.getByRole("status").textContent).toBe("Prices loaded.");
 });

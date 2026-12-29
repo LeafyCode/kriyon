@@ -1,8 +1,10 @@
 import { expect, test } from "vitest";
 import {
+  buyLabel,
   formatMoney,
   intervalsOnSale,
   leadOffer,
+  lowestOffer,
   monthsFreeYearly,
   packagesFor,
   parsePackages,
@@ -138,6 +140,14 @@ test("a reply that is not a price list is an error", () => {
   expect(() => parsePackages(null)).toThrow();
 });
 
+test("a list with nothing readable in it is an error, not an empty shop", () => {
+  // Only an empty list means "not on sale"; this is a list we can't read.
+  expect(() =>
+    parsePackages({ data: [{ code: "relay", price: 5 }, "?"] })
+  ).toThrow();
+  expect(parsePackages({ data: [] })).toEqual([]);
+});
+
 test("amounts carry the currency's code and two decimals, never a symbol", () => {
   expect(formatMoney(500, "USD")).toBe("USD\u00a05.00");
   expect(formatMoney(98_000, "LKR")).toBe("LKR\u00a0980.00");
@@ -202,7 +212,35 @@ test("the offer the page leads with is the first personal package, yearly", () =
   expect(leadOffer([])).toBeNull();
 });
 
-// The buy link's shape is BisBig's (relay-pass.md, the buy-page link): its
+test("the lowest offer is the smallest amount shown, wherever it is listed", () => {
+  const dear = pkg({
+    code: "relay_plus",
+    monthlyCents: 900,
+    yearlyCents: 9600,
+  });
+  expect(lowestOffer([dear, pkg()])?.pkg.code).toBe("relay");
+  expect(lowestOffer([dear, pkg()])?.price).toEqual({
+    cents: 400,
+    per: "month",
+  });
+  // 980.00 a month is on sale, so "from 9,800.00 a year" would be wrong.
+  const rupees = pkg({
+    currency: "LKR",
+    monthlyCents: 98_000,
+    yearlyCents: 980_000,
+  });
+  expect(lowestOffer([rupees])?.price).toEqual({ cents: 98_000, per: "month" });
+  // A seat's price is not one person's.
+  expect(lowestOffer([TEAM])).toBeNull();
+});
+
+test("a buy button offers the trial, or names the package without one", () => {
+  expect(buyLabel(pkg())).toBe("START 14 DAYS FREE");
+  expect(buyLabel(pkg({ trialDays: null }))).toBe("GET RELAY");
+});
+
+// The buy link's shape is BisBig's (the relay pass contract in
+// docs/superpowers/specs, "Buying"): its
 // sign-up page, with the buy page and the choices as the return address. It
 // forwards someone already signed in.
 

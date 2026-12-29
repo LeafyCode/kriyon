@@ -10,7 +10,7 @@ import {
 } from "../components/RelayFacts.tsx";
 import { RelayHero } from "../components/RelayHero.tsx";
 import { RelayPrice } from "../components/RelayPrice.tsx";
-import { leadOffer } from "../lib/relay.ts";
+import { leadOffer, lowestOffer } from "../lib/relay.ts";
 import { RELAY_SECTIONS } from "../lib/sections.ts";
 import { SITE_URL } from "../lib/site.ts";
 import { useRelayPrices } from "../lib/useRelayPrices.ts";
@@ -47,7 +47,7 @@ function Relay() {
   const rootRef = useRef<HTMLDivElement>(null);
   useScrollReveals(rootRef);
   const { prices, retry } = useRelayPrices();
-  const offer = prices.status === "ready" ? leadOffer(prices.packages) : null;
+  const packages = prices.status === "ready" ? prices.packages : [];
 
   return (
     <div className="page" ref={rootRef}>
@@ -55,10 +55,10 @@ function Relay() {
         Skip to content
       </a>
       <Nav brandHref="/" sections={RELAY_SECTIONS} />
-      <RelayHero offer={offer} />
       <main id="main">
+        <RelayHero offer={leadOffer(packages)} />
         <RelayPrice onRetry={retry} prices={prices} />
-        <RelayNeed offer={offer} />
+        <RelayNeed offer={lowestOffer(packages)} />
         <RelayPrivate />
         <RelaySetup />
         <RelayQuestions />

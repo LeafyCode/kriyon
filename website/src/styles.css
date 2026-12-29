@@ -2970,6 +2970,32 @@ html:not(.js) .fig1 .mini-button {
   border-radius: 8px;
 }
 
+.relay-status {
+  margin: 0;
+}
+
+/* The way on when no script ever brings the prices: at once without
+   JavaScript, else only if the wait gets long (the bundle never came). */
+.relay-elsewhere {
+  visibility: hidden;
+  animation: relay-elsewhere 0s 6s forwards;
+}
+
+@keyframes relay-elsewhere {
+  to {
+    visibility: visible;
+  }
+}
+
+html:not(.js) .relay-status {
+  display: none;
+}
+
+html:not(.js) .relay-elsewhere {
+  visibility: visible;
+  animation: none;
+}
+
 .relay-retry {
   min-height: 44px;
   padding: 2px 16px;
@@ -3366,6 +3392,10 @@ html:not(.js) .fig1 .mini-button {
   .reveal-pending {
     opacity: 1;
     transform: none;
+  }
+
+  .relay-elsewhere {
+    visibility: visible;
   }
 
   .js .term[data-typing="false"] .term-type {

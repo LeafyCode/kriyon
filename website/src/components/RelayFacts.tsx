@@ -1,16 +1,21 @@
 import {
   BISBIG_LEGAL,
   priceInWords,
+  RELAY_BURST,
+  RELAY_REFUND_COVERS,
   RELAY_REFUND_DAYS,
+  RELAY_SPEED,
   RELAY_SUPPORT_EMAIL,
   type RelayOffer,
 } from "../lib/relay.ts";
 import { ManSection } from "./ManSection.tsx";
+import { Ways } from "./Ways.tsx";
 
-const FREE_WAYS = [
-  { name: "Same network", when: "Both devices are on the same Wi‑Fi" },
-  { name: "Your own Tailscale", when: "You already run Tailscale on both" },
-] as const;
+const WAYS_WORDS = {
+  network: "Both devices are on the same Wi‑Fi",
+  tailscale: "You already run Tailscale on both",
+  relay: "You are on mobile data or a network you don't control",
+} as const;
 
 const PRIVATE = [
   {
@@ -34,7 +39,7 @@ const STEPS = [
   },
   {
     title: "Set up our relay",
-    text: "Press it in the same settings. Your browser opens so you can pick a package.",
+    text: "Press it in the same settings. Your browser opens: sign in, check it shows the code Kriyon shows, and approve. If you haven't picked a package yet, press Subscribe next.",
   },
   {
     title: "Sign in on the phone",
@@ -49,7 +54,7 @@ const QUESTIONS = [
   },
   {
     title: "Can I get my money back?",
-    text: `Ask within ${RELAY_REFUND_DAYS} days of your first payment or a yearly renewal. Asking also stops future charges.`,
+    text: `Ask within ${RELAY_REFUND_DAYS} days of ${RELAY_REFUND_COVERS}. Asking also stops future charges.`,
   },
   {
     title: "Does a team share sessions?",
@@ -57,7 +62,7 @@ const QUESTIONS = [
   },
   {
     title: "Is there a speed limit?",
-    text: "Yes. After the first 2 MB, each connection runs at up to 200 KB a second. That is plenty for a terminal.",
+    text: `Yes. After the first ${RELAY_BURST}, each connection runs at up to about ${RELAY_SPEED}. That is plenty for a terminal.`,
   },
   {
     title: "How do I pay?",
@@ -73,40 +78,21 @@ interface RelayNeedProps {
 /** Whether the visitor needs the relay at all: two of three ways are free. */
 export function RelayNeed({ offer }: RelayNeedProps) {
   return (
-    <ManSection id="need" name="DO I NEED IT">
+    <ManSection id="need">
       <h3 className="slash-title">Maybe not.</h3>
       <p className="relay-text">
         Kriyon connects your devices in three ways and picks the best one that
         works. Two are free. The relay is for when neither can reach your
         computer.
       </p>
-      <ol aria-label="Ways to connect" className="ways">
-        {FREE_WAYS.map((way, i) => (
-          <li className="way" key={way.name}>
-            <span aria-hidden="true" className="way-index">
-              [ {String(i + 1).padStart(2, "0")} ]
-            </span>
-            <span className="way-name">{way.name}</span>
-            <span className="way-what">{way.when}</span>
-            <span className="way-cost">FREE</span>
-          </li>
-        ))}
-        <li className="way way-paid">
-          <span aria-hidden="true" className="way-index">
-            [ 03 ]
-          </span>
-          <span className="way-name">Kriyon relay</span>
-          <span className="way-what">
-            You are on mobile data or a network you don't control, and want
-            nothing to set up
-          </span>
-          <span className="way-cost way-cost-wide" data-cost="">
-            {offer
-              ? `FROM ${priceInWords(offer.price, offer.pkg.currency).toUpperCase()}`
-              : "PAID"}
-          </span>
-        </li>
-      </ol>
+      <Ways
+        relayCost={
+          offer
+            ? `FROM ${priceInWords(offer.price, offer.pkg.currency).toUpperCase()}`
+            : "PAID"
+        }
+        words={WAYS_WORDS}
+      />
     </ManSection>
   );
 }
@@ -139,7 +125,7 @@ export function RelayPrivate() {
 
 export function RelaySetup() {
   return (
-    <ManSection id="setup" name="SET IT UP">
+    <ManSection id="setup">
       <ol className="relay-points">
         {STEPS.map((step, i) => (
           <li className="relay-point" key={step.title}>
@@ -156,7 +142,7 @@ export function RelaySetup() {
 
 export function RelayQuestions() {
   return (
-    <ManSection id="questions" name="BEFORE YOU PAY">
+    <ManSection id="questions">
       <div className="relay-points relay-points-wide">
         {QUESTIONS.map((q) => (
           <div className="relay-point" key={q.title}>

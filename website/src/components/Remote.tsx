@@ -1,25 +1,19 @@
-import { RELAY_REFUND_DAYS } from "../lib/relay.ts";
+import {
+  RELAY_REFUND_COVERS,
+  RELAY_REFUND_DAYS,
+  RELAY_SPEED,
+} from "../lib/relay.ts";
 import { LEAFYCODE_NAME } from "../lib/site.ts";
 import { ManSection } from "./ManSection.tsx";
+import { Ways } from "./Ways.tsx";
 
-const WAYS = [
-  {
-    name: "Same network",
-    what: "Direct, phone to computer. Nothing in between.",
-    cost: "FREE",
-  },
-  {
-    name: "Your own Tailscale",
-    what: "Direct from anywhere, on a tailnet you already run. Free through Kriyon.",
-    cost: "FREE",
-  },
-  {
-    name: "Kriyon relay",
-    what: "From anywhere, with no setup. The relay passes on encrypted bytes it can't read, and keeps no IP addresses.",
-    cost: "PAID",
-    paid: true,
-  },
-] as const;
+const WAYS_WORDS = {
+  network: "Direct, phone to computer. Nothing in between.",
+  tailscale:
+    "Direct from anywhere, on a tailnet you already run. Free through Kriyon.",
+  relay:
+    "From anywhere, with no network of your own. The relay passes on encrypted bytes it can't read, and keeps no IP addresses.",
+} as const;
 
 export function Remote() {
   return (
@@ -45,35 +39,19 @@ export function Remote() {
           <dt>PAIRING</dt>
           <dd>In person · QR + 6 digits</dd>
           <dt>REMOVE</dt>
-          <dd>One click, cut off at once</dd>
+          <dd>From this computer · cut off at once</dd>
           <dt>NEEDS</dt>
-          <dd>This computer awake and online</dd>
+          <dd>This computer awake and online, Kriyon open</dd>
           <dt>COST</dt>
           <dd className="tone-green">Free · the relay is optional</dd>
         </dl>
       </div>
 
       <div className="remote-block">
-        <p className="remote-label" id="remote-ways">
+        <p className="remote-label">
           WAYS TO CONNECT · KRIYON PICKS THE BEST ONE THAT WORKS
         </p>
-        <ol aria-label="Ways to connect" className="ways">
-          {WAYS.map((way, i) => (
-            <li
-              className={"paid" in way ? "way way-paid" : "way"}
-              key={way.name}
-            >
-              <span aria-hidden="true" className="way-index">
-                [ {String(i + 1).padStart(2, "0")} ]
-              </span>
-              <span className="way-name">{way.name}</span>
-              <span className="way-what">{way.what}</span>
-              <span className="way-cost" data-cost="">
-                {way.cost}
-              </span>
-            </li>
-          ))}
-        </ol>
+        <Ways relayCost="PAID" words={WAYS_WORDS} />
       </div>
 
       <div className="remote-block">
@@ -82,8 +60,8 @@ export function Remote() {
         </p>
         <div className="remote-relay">
           <p className="remote-lede">
-            For mobile data, or a network you don't control, with nothing to set
-            up. For one person or a team, paid by the month or the year.
+            For mobile data, or a network you don't control. For one person or a
+            team, paid by the month or the year.
           </p>
           <a className="btn-download" href="/relay">
             <span aria-hidden="true" className="btn-download-icon">
@@ -95,10 +73,10 @@ export function Remote() {
         <p className="remote-fine">
           Paid on BisBig, {LEAFYCODE_NAME}'s platform: it takes the payment,
           sends the receipts and handles cancels and refunds. Full refund within{" "}
-          {RELAY_REFUND_DAYS} days. Cancel any time: the relay keeps working to
-          the end of what you paid. Each link through the relay runs at up to
-          about 200 KB/s, plenty for a terminal. Claude itself stays on your own
-          plan with Anthropic.
+          {RELAY_REFUND_DAYS} days of {RELAY_REFUND_COVERS}. Cancel any time:
+          the relay keeps working to the end of what you paid. Each link through
+          the relay runs at up to about {RELAY_SPEED}, plenty for a terminal.
+          Claude itself stays on your own plan with Anthropic.
         </p>
       </div>
     </ManSection>

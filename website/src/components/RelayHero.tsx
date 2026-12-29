@@ -1,12 +1,9 @@
 import {
+  buyLabel,
   priceInWords,
   type RelayOffer,
   relayBuyUrl,
-  trialLength,
 } from "../lib/relay.ts";
-
-/** The headline, as one sentence for tests and the page title to share. */
-export const RELAY_HEADLINE = "Walk away. Keep answering.";
 
 /** What follows the button: the price after a trial, or the price itself. */
 function priceLine(offer: RelayOffer): string {
@@ -90,9 +87,7 @@ export function RelayHero({ offer }: RelayHeroProps) {
                     ▸
                   </span>
                   <span className="btn-download-label">
-                    {offer.pkg.trialDays === null
-                      ? "GET KRIYON RELAY"
-                      : `START ${trialLength(offer.pkg.trialDays).toUpperCase()} FREE`}
+                    {buyLabel(offer.pkg)}
                   </span>
                 </a>
               ) : (

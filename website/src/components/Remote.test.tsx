@@ -35,7 +35,10 @@ test("the page says who sells the relay, the refund and the cancel rule", () => 
   const text = document.body.textContent ?? "";
 
   expect(text).toContain("BisBig, Leafy Code International's platform");
-  expect(text).toContain("refund within 14 days");
+  // The rule is BisBig's: a monthly renewal is not refunded.
+  expect(text).toContain(
+    "refund within 14 days of your first payment or a yearly renewal"
+  );
   expect(text).toContain("to the end of what you paid");
 });
 

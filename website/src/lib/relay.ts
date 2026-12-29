@@ -20,8 +20,15 @@ export const BISBIG_LEGAL = [
 
 export const RELAY_SUPPORT_EMAIL = "support@bisbig.com";
 
-/** Days in which BisBig refunds a payment in full (its refunds policy). */
+/** BisBig's refund rule: the days, and the payments it covers in full. A
+    monthly renewal is not one of them. */
 export const RELAY_REFUND_DAYS = 14;
+export const RELAY_REFUND_COVERS = "your first payment or a yearly renewal";
+
+/** The relay's speed cap on each link, and what passes before it applies (the
+    relay pass contract, "Limits"). */
+export const RELAY_SPEED = "200 KB a second";
+export const RELAY_BURST = "2 MB";
 
 const RELAY_MODULE = "kriyon_relay";
 const HOME_TIME_ZONE = "Asia/Colombo";
@@ -128,13 +135,18 @@ function readPackage(value: unknown): RelayPackage | null {
  * The packages in BisBig's reply (`{ data: [...] }`). The reply comes from
  * another site, so every field is checked: a package the page can't read is
  * left out instead of shown with a guessed price. Throws when the reply is
- * not a price list at all.
+ * not a price list at all, or has packages and none can be read: only an
+ * empty list means the relay isn't on sale.
  */
 export function parsePackages(body: unknown): RelayPackage[] {
   if (!(isRecord(body) && Array.isArray(body.data))) {
     throw new Error("BisBig's reply is not a price list");
   }
-  return body.data.flatMap((one) => readPackage(one) ?? []);
+  const packages = body.data.flatMap((one) => readPackage(one) ?? []);
+  if (packages.length === 0 && body.data.length > 0) {
+    throw new Error("No package in BisBig's reply can be read");
+  }
+  return packages;
 }
 
 /**
@@ -256,6 +268,24 @@ export function leadOffer(packages: RelayPackage[]): RelayOffer | null {
   return null;
 }
 
+/**
+ * The smallest price one person can pay as the page shows it, for a "from"
+ * price. `null` when nothing is on sale to one person. BisBig answers a
+ * visitor in one currency, so the amounts compare.
+ */
+export function lowestOffer(packages: RelayPackage[]): RelayOffer | null {
+  let lowest: RelayOffer | null = null;
+  for (const pkg of packagesFor(packages, "me")) {
+    for (const interval of ["yearly", "monthly"] as const) {
+      const price = shownPrice(pkg, interval);
+      if (price && (lowest === null || price.cents < lowest.price.cents)) {
+        lowest = { interval, pkg, price };
+      }
+    }
+  }
+  return lowest;
+}
+
 const AMOUNT = new Intl.NumberFormat("en-US", {
   maximumFractionDigits: 2,
   minimumFractionDigits: 2,
@@ -275,11 +305,20 @@ export function formatMoney(cents: number, currency: string): string {
   return `${currency}\u00a0${formatAmount(cents)}`;
 }
 
-/**
- * The link behind a buy button: BisBig's sign-up page, with its buy page and
- * this choice as the return address (relay-pass.md, the buy-page link).
- * BisBig forwards someone who is already signed in.
- */
+/** BisBig's sign-up page, returning to its buy page with these choices made
+    (the relay pass contract in docs/superpowers/specs, "Buying"). BisBig
+    forwards someone who is already signed in. */
+function signUpUrl(buyPage: URLSearchParams): string {
+  const redirect = encodeURIComponent(`/subscriptions?${buyPage}`);
+  return `${BISBIG_PLATFORM_URL}/sign-up?redirect=${redirect}`;
+}
+
+/** BisBig's own buy page for the relay, with nothing chosen yet. */
+export const RELAY_BUY_PAGE_URL = signUpUrl(
+  new URLSearchParams({ module: RELAY_MODULE })
+);
+
+/** The link behind a buy button: BisBig's buy page with this choice made. */
 export function relayBuyUrl(choice: {
   code: string;
   interval: RelayInterval;
@@ -293,8 +332,14 @@ export function relayBuyUrl(choice: {
   if (choice.team) {
     buyPage.set("for", "team");
   }
-  const redirect = encodeURIComponent(`/subscriptions?${buyPage}`);
-  return `${BISBIG_PLATFORM_URL}/sign-up?redirect=${redirect}`;
+  return signUpUrl(buyPage);
+}
+
+/** What a package's buy button says: its free trial, or its name. */
+export function buyLabel(pkg: RelayPackage): string {
+  return pkg.trialDays === null
+    ? `GET ${pkg.name.toUpperCase()}`
+    : `START ${trialLength(pkg.trialDays).toUpperCase()} FREE`;
 }
 
 /** A shown price as a phrase: "USD 4.00 a month". */
