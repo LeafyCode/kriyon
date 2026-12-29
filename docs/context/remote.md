@@ -73,18 +73,24 @@ Part of the Kriyon glossary. The index and the naming rule are in [`CONTEXT.md`]
   session or anyone else. The [PTY daemon] does it for the app (ADR-0059), and the [Host] for each
   [Remote device]. Both use `kriyon_core::skip_ahead`.
 - **Relay pass** — a signed, short-lived pass from a BisBig subscription, bound to one [Device
-  key], that our relay checks by itself. Opaque to the app: stored, sent, never parsed. Its format
-  is the relay contract's (`docs/superpowers/specs/2026-11-13-relay-pass-contract.md`). _Avoid_:
-  ticket (iroh uses that for addresses), token.
+  key], that our relay checks by itself. It lasts three days at most, and never more than an hour
+  past the paid time. Opaque to the app: stored, sent, never parsed. Its format is the relay
+  contract's (`docs/superpowers/specs/2026-11-13-relay-pass-contract.md`). _Avoid_: ticket (iroh
+  uses that for addresses), token.
 - **Pass keeper** (`kriyon_relay_client::keeper::PassKeeper`) — keeps this device's [Relay pass]
   fresh and in use, the same on the desktop and the phone: renews it when due (or once per ten
   minutes when the relay refused it), and rebuilds the endpoint with a newer one at a quiet moment
-  or before the one in use runs out. Each app binds its endpoint through `Rebind`. _Avoid_: pass
-  manager, renewer.
-- **Relay account** — the BisBig subscriber a [Relay pass] names (16 random bytes, not the BisBig
-  user id). Our relay only forwards between devices of the same relay account, so a [Host] and
-  every [Remote device] that reaches it through our relay sign in with the same BisBig account.
-  _Avoid_: relay user, subscription (that is what pays for it).
+  or in the last day of the one in use. Each app binds its endpoint through `Rebind`. _Avoid_:
+  pass manager, renewer.
+- **Relay account** — the person a [Relay pass] names (16 random bytes, not the BisBig user id):
+  one per person, also in a team. Our relay only forwards between devices of the same relay
+  account, so a [Host] and every [Remote device] that reaches it through our relay sign in with
+  the same BisBig account. _Avoid_: relay user, subscription (that is what pays for it).
+- **Relay package** (`RelayPackage` on the website) — what BisBig sells to use our relay: a name,
+  its prices, how many devices each person may have and the free trial, for one person or a team.
+  BisBig decides all of it; Kriyon reads it and never writes a number down. _Avoid_: plan, tier.
+- **Relay seat** — one person's right to use our relay, from their own subscription or handed out
+  by a team that pays for several. Without one there is no [Relay pass]. _Avoid_: license, slot.
 - **Device sign-in** — signing Kriyon in to BisBig with a device code (OAuth device grant, RFC
   8628): the app shows a short code and opens the BisBig sign-in page in the browser; the person
   approves there. The app never sees a password. Its access token is kept in the keychain (on

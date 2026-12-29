@@ -5,14 +5,22 @@
  * the pass and decides.
  */
 import { type CSSProperties, useEffect, useState } from "react";
-import { onRelayChanged, type RelayDevice } from "../ipc/bridge.ts";
-import { sameNameNote } from "../remote/relayWords.ts";
 import {
-  paid,
+  onRelayChanged,
+  type RelayAccount,
+  type RelayDevice,
+} from "../ipc/bridge.ts";
+import {
+  deviceCountWords,
+  deviceLimitNotes,
+  sameNameNote,
+} from "../remote/relayWords.ts";
+import {
   RECHECK_EVERY_MS,
   SAME_ACCOUNT_NOTE,
   subscribeLabel,
   subscriptionLine,
+  turnsOnOncePaid,
   useRelay,
 } from "../state/relay.ts";
 import { button } from "../theme/recipes.ts";
@@ -52,6 +60,11 @@ const userCodeStyle: CSSProperties = {
 
 const monoStyle: CSSProperties = {
   fontFamily: tokens.font.mono,
+};
+
+/** A line of its own under a row's hint. */
+const hintLineStyle: CSSProperties = {
+  display: "block",
 };
 
 /** Signed out: one action sets the relay up (sign in, register, turn on),
@@ -175,6 +188,13 @@ function RelayDevices() {
   // Two of one name (an old install on the same computer) say when each
   // last used the relay, so the right one is removed.
   const now = Date.now();
+  // The package's limit and the daily limit on new devices, each in its own
+  // words (the relay contract: "Show both limits").
+  const limitNotes = deviceLimitNotes({
+    deviceLimit: account.deviceLimit,
+    newDeviceLimitReached: account.newDeviceLimitReached,
+    used: account.devices.length,
+  });
   return (
     <>
       {account.devices.map((device) => {
@@ -200,7 +220,18 @@ function RelayDevices() {
       })}
       <SettingRow
         control={null}
-        hint={`${account.devices.length} of ${account.deviceLimit} devices.`}
+        hint={
+          <>
+            <span style={hintLineStyle}>
+              {deviceCountWords(account.devices.length, account.deviceLimit)}
+            </span>
+            {limitNotes.map((note) => (
+              <span key={note} style={hintLineStyle}>
+                {note}
+              </span>
+            ))}
+          </>
+        }
         label="Devices on the relay account"
       />
       {removing ? (
@@ -220,20 +251,33 @@ function RelayDevices() {
   );
 }
 
+/** What the relay's switch does as it stands. On without a subscription in
+ * order, it is not claimed to work: the subscription's row says why. */
+function switchHint(on: boolean, account: RelayAccount | null): string {
+  if (!on) {
+    return "Off: devices reach this computer directly only.";
+  }
+  return account === null || account.mayUse
+    ? "On: devices that can't reach this computer directly go through our relay."
+    : "On, but it can't be used until the subscription below is in order.";
+}
+
 /** Signed in: the switch, the subscription and the devices. */
 function SignedInBlock({ on }: { on: boolean }) {
   const account = useRelay((state) => state.account);
   const { openSubscriptions, setOn, signOut } = useRelay.getState();
   useRecheckAfterSubscribing();
   // Signed in but not paid: subscribing is the one thing left to do.
-  const unpaid = account !== null && !on && !paid(account);
+  const unpaid = account !== null && !on && !account.mayUse;
   return (
     <>
       {unpaid ? (
         <div style={blockStyle}>
           <span style={rowHintStyle}>{subscriptionLine(account)}</span>
           <span style={rowHintStyle}>
-            Kriyon turns the relay on as soon as your subscription starts.
+            {turnsOnOncePaid(account)
+              ? "Kriyon turns the relay on as soon as your subscription starts."
+              : "Once it is paid, turn the relay on with its switch."}
           </span>
           <div style={actionsStyle}>
             <button
@@ -259,11 +303,7 @@ function SignedInBlock({ on }: { on: boolean }) {
             }}
           />
         }
-        hint={
-          on
-            ? "On: devices that can't reach this computer directly go through our relay."
-            : "Off: devices reach this computer directly only."
-        }
+        hint={switchHint(on, account)}
         label="Our relay"
       />
       <SettingRow

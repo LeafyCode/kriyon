@@ -16,11 +16,17 @@ their usual names as a safety net.
 |---|---|---|
 | `development` | A development build (dev client), installable on your devices | Working on the app with Metro |
 | `preview` | A release build shared by link (`.apk` on Android, ad hoc on iPhone) | Trying a build on real phones before a release |
+| `staging` | Store builds named "Kriyon Staging", on a test relay | TestFlight and Google Play's internal testing, before a release |
 | `production` | Store builds (`.aab`, App Store `.ipa`); the build number goes up by one each time | The stores |
 
 The app's version is the release's (`pnpm release` sets it in `mobile/app/app.json`); the
 stores get its plain `x.y.z` (a pre-release's suffix is dropped). Build numbers and version
 codes are kept by EAS (`appVersionSource: remote`).
+
+A staging build is the same store app as the real one, so the stores are set up once. It reads
+the `preview` environment's addresses, never production's. **Never promote one to the public**:
+in Google Play leave it on the internal testing track, and in App Store Connect never choose it
+for a review or a release.
 
 ## Set up once
 
@@ -65,6 +71,9 @@ codes are kept by EAS (`appVersionSource: remote`).
   Production builds start only from `main`, so a store build number always belongs to
   released code; preview and development builds start from any branch.
 - Never on every change to `dev`, to stay inside the monthly limit.
+- **Staging builds are started by hand from a computer**, from any branch with everything
+  committed: `npx eas-cli@27.2.0 build --profile staging --platform all` in `mobile/app`, then
+  `npx eas-cli@27.2.0 submit --profile staging -p ios|android --latest`.
 - Uploading to the stores is a separate step: `npx eas-cli@27.2.0 submit -p ios|android
   --latest` from `mobile/app`, until store review is routine enough to add `--auto-submit`.
 

@@ -22,8 +22,8 @@ Read the root `AGENTS.md` first. These crates live here:
 - **`kriyon-remote-link`**: the network side over iroh: the endpoint, the host's accept loop,
   the host runtime (`host_runtime`: serving paired devices, the app behind `ServeHost`), the
   device runtime, keys behind the `SecretVault` trait. The phone and the desktop both use it.
-  Shared loopback fakes for tests are behind its `test-support` feature; its relay tests run a
-  local iroh relay (a dev-dependency only).
+  Shared loopback fakes for tests are behind its `test-support` feature, and a local iroh relay
+  behind `test-relay`; neither is ever in a build of the app.
 - **`kriyon-relay-client`**: our relay as an app uses it (the relay pass contract): device
   sign-in, the relay API calls, this device's pass, and its `PassKeeper` (when to renew the pass
   and rebuild the endpoint with it; each app binds its endpoint through `Rebind`). The desktop
@@ -41,8 +41,9 @@ Read the root `AGENTS.md` first. These crates live here:
 ## Rules
 
 - **Keep the remote crates' layers.** `kriyon-remote` stays pure; anything that needs the
-  network goes in `kriyon-remote-link`; nothing BisBig-specific (hostnames, keys) goes anywhere
-  in this repo, only build-time config.
+  network goes in `kriyon-remote-link`; nothing BisBig-specific (hostnames, keys) goes in the
+  apps or crates, only build-time config. The website may name BisBig's public addresses, never a
+  key: every visitor's browser shows them anyway.
 - **Keep `kriyon-core` free of Tauri and app state.** Take inputs as arguments and return
   values. A function that needs the app to run can't be tested here.
 - **Parse defensively.** Anything read from Claude Code (transcript lines, hook payloads, the

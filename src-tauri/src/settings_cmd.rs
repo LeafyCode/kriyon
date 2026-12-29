@@ -125,8 +125,11 @@ pub fn preview_notify_sound(
         NotifySoundKind::Silent => return Ok(()),
         NotifySoundKind::System => {
             // Default: no bundled file — approximate the system alert.
-            app.run_on_main_thread(|| NSBeep())
-                .map_err(|e| e.to_string())?;
+            // `NSBeep` is a C function, which can't be passed as the closure.
+            app.run_on_main_thread(|| {
+                NSBeep();
+            })
+            .map_err(|e| e.to_string())?;
             return Ok(());
         }
         NotifySoundKind::Bundled(name) => name,

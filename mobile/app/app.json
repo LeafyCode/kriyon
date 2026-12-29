@@ -44,6 +44,12 @@
           "barcodeScannerEnabled": true
         }
       ]
-    ]
+    ],
+    "extra": {
+      "eas": {
+        "projectId": "0e2bcd4c-60fc-4e49-809f-aa61634b4c64"
+      }
+    },
+    "owner": "leafy-code-international"
   }
 }

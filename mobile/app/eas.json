@@ -26,6 +26,14 @@
         "buildType": "apk"
       }
     },
+    "staging": {
+      "extends": "base",
+      "autoIncrement": true,
+      "environment": "preview",
+      "env": {
+        "KRIYON_STAGING": "1"
+      }
+    },
     "production": {
       "extends": "base",
       "autoIncrement": true,
@@ -33,6 +41,11 @@
     }
   },
   "submit": {
+    "staging": {
+      "android": {
+        "track": "internal"
+      }
+    },
     "production": {}
   }
 }
