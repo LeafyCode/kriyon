@@ -197,13 +197,13 @@ test("with nothing on sale it says so and shows no prices", () => {
   show(ready());
 
   expect(
-    screen.getByText("Kriyon relay isn't on sale for individuals yet.")
+    screen.getByText("Kriyon relay isn't available for individuals right now.")
   ).toBeTruthy();
 
   fireEvent.click(screen.getByRole("button", { name: "My team" }));
 
   expect(
-    screen.getByText("Kriyon relay isn't on sale for teams yet.")
+    screen.getByText("Kriyon relay isn't available for teams right now.")
   ).toBeTruthy();
 });
 

@@ -173,8 +173,8 @@ function statusLine(
     return "Prices loaded.";
   }
   return buyer === "me"
-    ? "Kriyon relay isn't on sale for individuals yet."
-    : "Kriyon relay isn't on sale for teams yet.";
+    ? "Kriyon relay isn't available for individuals right now."
+    : "Kriyon relay isn't available for teams right now.";
 }
 
 /** The line under the price: what is charged, and what a year saves. */
@@ -230,7 +230,7 @@ function cellsFor(pkg: RelayPackage, team: boolean): Cell[] {
       label: "Free trial",
       value: trialLength(pkg.trialDays),
       note: team
-        ? "The card is saved, and charged when it ends."
+        ? "Once per team, person and card. The card is charged when it ends."
         : "Once per person and per card.",
       tone: "tone-green",
     });
