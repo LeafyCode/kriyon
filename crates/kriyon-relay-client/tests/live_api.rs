@@ -27,10 +27,11 @@
 //!
 //! Removing a device also ends the sign-in it last registered or fetched a
 //! pass with. So the sign-in above (the token, or the script's) only reads,
-//! approves and removes; each test signs its devices in with a new one, which
-//! it approves the way a computer signs a phone in. `BisBig` limits
-//! such approvals per network address: past that a test waits.
-//! The free account's token is used for its one device, so it is spent by a run.
+//! approves and removes; the other tests sign their devices in with a new one,
+//! which it approves the way a computer signs a phone in. `BisBig` limits such
+//! approvals per network address: past that a test waits. The free and the
+//! blocked account's tokens are each used for that account's one device, so a
+//! run spends them.
 
 use std::process::Command;
 use std::time::Duration;
