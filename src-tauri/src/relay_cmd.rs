@@ -428,12 +428,12 @@ pub async fn relay_answer_sign_in_ask(
     user_code: String,
     yes: bool,
 ) -> Result<String, String> {
-    use kriyon_remote::message::{Role, SignInAnswer};
+    use kriyon_remote::message::Role;
     if !kriyon_remote::authorize::sign_in_code_ok(&user_code) {
         return Err("That isn't a sign-in code".to_string());
     }
     let store = app.clone();
-    let answer = app
+    let end = app
         .state::<SharedSignIn>()
         .answer(
             &app.state::<RelayRuntime>(),
@@ -451,13 +451,5 @@ pub async fn relay_answer_sign_in_ask(
         .await
         .ok_or("That sign-in is no longer waiting. Ask again from the device")?;
     changed(&app);
-    Ok(match answer {
-        SignInAnswer::Approved => "Signed in",
-        SignInAnswer::Declined => "Not signed in",
-        SignInAnswer::HostSignedOut => "Sign this computer in to our relay first",
-        SignInAnswer::Failed | SignInAnswer::Unknown => {
-            "Our relay's service didn't accept the code. Try again from the device"
-        }
-    }
-    .to_string())
+    Ok(end.words().to_string())
 }

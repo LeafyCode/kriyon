@@ -8,13 +8,13 @@
 
 use std::time::{Duration, SystemTime};
 
-use kriyon_remote::message::SignInAnswer;
 use kriyon_remote::relay::{parse_utc, pass_due, ApiRefusal, RelayAction, SignInPoll};
 use kriyon_remote_link::RelayAccess;
 use serde::{Deserialize, Serialize};
 use tokio::sync::Mutex;
 
 use crate::api::{ApiError, PassReply, RelayApi, RelayStatus};
+use crate::share::SharedSignInEnd;
 use kriyon_remote_link::keys::SecretVault;
 
 /// Where the API (and, on the desktop, the website) are, from the app's
@@ -825,20 +825,18 @@ impl RelayRuntime {
 
     /// Sign a paired device in to this computer's relay account by approving
     /// its `user_code` ([Shared sign-in], ADR-0067), once the person said yes.
-    pub async fn approve_for_device(&self, user_code: &str) -> SignInAnswer {
-        if !kriyon_remote::authorize::sign_in_code_ok(user_code) {
-            return SignInAnswer::Failed;
-        }
+    pub async fn approve_for_device(&self, user_code: &str) -> SharedSignInEnd {
         let Ok(api) = self.signed_in_api().await else {
-            return SignInAnswer::HostSignedOut;
+            return SharedSignInEnd::HostSignedOut;
         };
         match api.approve(user_code).await {
-            Ok(()) => SignInAnswer::Approved,
+            Ok(()) => SharedSignInEnd::Approved,
             Err(ApiError::Refused(ApiRefusal::SignedOut, _)) => {
                 self.signed_out().await;
-                SignInAnswer::HostSignedOut
+                SharedSignInEnd::HostSignedOut
             }
-            Err(_) => SignInAnswer::Failed,
+            Err(ApiError::Refused(ApiRefusal::RateLimited, _)) => SharedSignInEnd::SlowDown,
+            Err(_) => SharedSignInEnd::Failed,
         }
     }
 
@@ -1329,20 +1327,20 @@ mod tests {
                 RelayRuntime::new(Some(setup(&base)), Box::new(Memory::default())).polling_fast();
             assert_eq!(
                 signed_out.approve_for_device("GOODCODE").await,
-                SignInAnswer::HostSignedOut
+                SharedSignInEnd::HostSignedOut
             );
             let relay = signed_in(&base, &Memory::default(), true);
             assert_eq!(
                 relay.approve_for_device("GOODCODE").await,
-                SignInAnswer::Approved
+                SharedSignInEnd::Approved
             );
             assert_eq!(
                 relay.approve_for_device("BADCODE1").await,
-                SignInAnswer::Failed
+                SharedSignInEnd::Failed
             );
             assert_eq!(
                 relay.approve_for_device("no good").await,
-                SignInAnswer::Failed,
+                SharedSignInEnd::Failed,
                 "never sent"
             );
         });
@@ -1369,7 +1367,7 @@ mod tests {
             let relay = signed_in(&base, &Memory::default(), true);
             assert_eq!(
                 relay.approve_for_device("GOODCODE").await,
-                SignInAnswer::HostSignedOut
+                SharedSignInEnd::HostSignedOut
             );
             assert!(!relay.view().await.signed_in, "the dead token is forgotten");
         });

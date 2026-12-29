@@ -78,8 +78,7 @@ These replies follow the OAuth spec, not BisBig's envelope.
 A signed-in computer can approve a phone's code itself (Kriyon ADR 0067), with its own Bearer
 token: `GET /device?user_code=<code>`, then `POST /device/approve` with
 `{ "userCode": "<code>" }`. The look-up is needed: it ties the code to the account, and only
-that account can approve it (since 27 Dec 2026). Look-ups are limited to 5 in 10 minutes per
-network address.
+that account can approve it (since 27 Dec 2026). Look-ups are limited per network address.
 
 ### Buying
 
