@@ -14,8 +14,8 @@ it by itself, with no call to BisBig.
 - It names one **device key**: the device's iroh endpoint id (its Ed25519 public key, 32 bytes).
   The relay only accepts the pass from the endpoint that proves it holds that key during the
   relay handshake. A copied pass is useless on another device.
-- It has a start time and an expiry. Expiry is at most **30 days** after issue, and never later
-  than the end of the paid period plus **3 days' grace**.
+- It has a start time and an expiry. Expiry is at most **3 days** after issue, and never later
+  than **one hour** after the end of the paid period (time for the renewal to be charged).
 
 To the app the pass is **opaque**. The app stores it, sends it, and reads `expires_at` and
 `renew_after` from the API reply. It never parses or checks the pass itself.
@@ -77,6 +77,54 @@ The apps don't take payments. The desktop app opens `<BisBig website>/subscripti
 browser to subscribe, change or cancel, and reads the result from `/status`. The phone app
 has no buy button (Apple's rules); it only shows the status.
 
+A link can open the relay's buy page with choices already made. All are optional, and one
+that doesn't fit is ignored. They survive the sign-in redirect.
+
+`<BisBig website>/subscriptions?module=kriyon_relay&package=relay&interval=yearly`
+
+| Parameter | Meaning |
+| --- | --- |
+| `module` | `kriyon_relay`. Without it the page lists every product. |
+| `package` | A package code from the public prices list, such as `relay` or `relay_team`. |
+| `interval` | `monthly` or `yearly`. |
+| `seats` | Seats to start on, for a team package. |
+| `coupon` | A coupon code to fill in. |
+| `for` | `team`: the buyer wants a team package; the page picks their first team. |
+| `org` | A team's id, when the link knows it. |
+
+#### The public page and its prices (added 28 Dec 2026)
+
+The relay's public page, with its prices, is on Kriyon's site: `https://kriyonapp.com/relay`.
+BisBig's old page at `<BisBig website>/kriyon-relay` answers `301` to it. There is one page
+to keep up to date.
+
+The page reads its prices in the visitor's browser, never at build time or from a server:
+BisBig prices the list from the visitor's own connection (rupees for a buyer in Sri Lanka,
+dollars anywhere else), so only the visitor's browser gets the right answer.
+
+`GET /api/v1/billing/kriyon_relay/packages` — public, no sign-in. Send a plain `fetch(url)`:
+no cookies and no extra headers. Any website may read it that way; a request with cookies
+or extra headers from a site that isn't BisBig's is refused by the browser.
+
+- `?country=LK` is optional (a two-letter country code). Send it only when the device is on
+  Sri Lankan time (`Asia/Colombo`); otherwise send nothing. Never offer a currency switch.
+- Each package: `code`, `name`, `description` (or null), `audience` (`personal`, `team` or
+  `any`), `currency` (`LKR` or `USD`), `monthlyCents` and `yearlyCents` (null: not sold for
+  that interval), `limits` (`{ "devices": 10 }`, per person; null means no limit) and
+  `trialDays` (null: no free trial). Ignore `features` and any key you don't know.
+- An empty list means the relay isn't on sale to this visitor. Show no prices.
+- Write amounts with the currency code and two decimals: `LKR 980.00`, `USD 5.00`.
+- Prices, limits and the trial length always come from this list. Don't type them into
+  the page.
+
+`GET /api/v1/billing-currency` answers `{ "currency": "LKR" | "USD" }` for the same visitor,
+open to any website in the same way.
+
+Buy buttons lead to BisBig's sign-up with the buy page as the return address; someone
+already signed in is sent straight on:
+
+`<BisBig website>/sign-up?redirect=<the buy-page link above, without the host, URL-encoded>`
+
 Replies use BisBig's envelope: success is `{ "data": …, "meta": { … } }` (the examples below
 show `data` only); errors are `{ "error": { "code", "message", "details" } }`.
 
@@ -92,6 +140,15 @@ Registers this device for the signed-in user. Safe to repeat (same key, same res
 user and in admin.
 
 Reply `200`: `{ "deviceId": "<uuid>", "deviceKey": "…", "name": "…", "platform": "…" }`.
+
+One person can add at most 30 **new** devices in 24 hours (added 27 Dec 2026). Past that the
+reply is `429 RATE_LIMITED` until the day has moved on. A device that was registered before
+and comes back is not new and is never refused for this. Adding and removing is also slowed
+to 30 calls an hour per sign-in, with the same reply.
+
+For the daily limit the reply's `message` is "You've added 30 devices today. Try again
+tomorrow." (wording set 27 Dec 2026). Show it as it is. `/status` says the same ahead of
+time with `newDeviceLimitReached`.
 
 ### `POST /api/v1/kriyon-relay/passes`
 
@@ -119,11 +176,12 @@ Reply `200`:
   "subscription": { "state": "active", "plan": "monthly", "paidUntil": "2026-12-13T00:00:00.000Z" },
   "devices": [{ "deviceId": "…", "deviceKey": "…", "name": "…", "platform": "macos", "lastPassAt": "…" }],
   "deviceLimit": 10,
+  "newDeviceLimitReached": false,
   "blocked": false
 }
 ```
 
-`subscription` is `null` when the person never subscribed. Otherwise `state` is one of:
+`subscription` is the subscription behind the person's relay seat: their own, or a team's that gave them a seat. It is `null` when they hold no seat (never subscribed, or a team took the seat back). A subscription an admin has suspended gives no seat, and nor does one in a suspended organisation. Otherwise `state` is one of:
 
 | `state` | Meaning |
 |---|---|
@@ -131,16 +189,41 @@ Reply `200`:
 | `active` | Paid; renews automatically |
 | `past_due` | A renewal was declined; we retry for a few days |
 | `canceled` | Renewal stopped; paid time still counts |
-| `expired` | Renewal failed for good |
+| `expired` | Renewal failed for good, or the paid time ran out after cancelling |
 
-Whatever the state, a pass is issued only while `paidUntil` + 3 days is in the future.
+A pass is issued only while `paidUntil` + 1 hour is in the future; once the state is
+`expired` there is no extra hour. A declined renewal therefore ends relay access until it is
+paid. Passes already issued stop working when the seat goes (see the block list in
+`relay-ops.md`).
+
+Someone with seats in several organisations gets the highest `deviceLimit` among them.
+
+`deviceLimit` comes from the person's package: how many devices they may register. It is
+`null` when their package sets no limit. With no seat it is the default, 10.
+
+`newDeviceLimitReached` (added 27 Dec 2026) is `true` once the person has added 30 new
+devices in the last 24 hours: a new device would be refused until the day has moved on. An
+app that doesn't know the field can ignore it.
+
+**Show both limits** (decided 27 Dec 2026). Where the app lists devices, show how many are
+used out of `deviceLimit`. At the total, show: "You've used all 10 devices in your
+package. Remove one to add another. Need more than 10 devices per person? Contact us." At the daily
+limit, show: "You've added 30 devices today. Try again tomorrow." Take the number from
+`deviceLimit`, never a fixed 10: packages differ. The API's error `message` carries the same
+words with the right number, so showing it is enough.
 
 ### `DELETE /api/v1/kriyon-relay/devices/{deviceId}`
 
 Removes a device. Its passes stop working at the relay within about a minute.
 
-This only stops that device using **our relay**. It does not unpair it from any host; unpairing
-is done on the host. Same Wi-Fi and Tailscale links keep working until then.
+It also ends the BisBig sign-in that device last registered or fetched a pass with, when one
+is on record (added 27 Dec 2026), so a lost device can't add itself back. The removed app's
+next call then gets `401 UNAUTHORIZED` and it must sign in again; only then can it see
+`RELAY_DEVICE_REMOVED` or register again. No sign-in is on record for a device registered
+before this change, or one that has signed in again and not yet fetched a pass.
+
+Apart from that it only stops the device using **our relay**. It does not unpair it from any
+host; unpairing is done on the host. Same Wi-Fi and Tailscale links keep working until then.
 
 ### Errors
 
@@ -153,7 +236,8 @@ Errors use BisBig's usual error body. The app branches on `code`:
 | 403 | `RELAY_ACCOUNT_BLOCKED` | "Relay access is suspended for this account" |
 | 403 | `RELAY_DEVICE_REMOVED` | "This device was removed from your relay account" |
 | 404 | `RELAY_DEVICE_UNKNOWN` | Register the device (`POST /devices`), then ask again |
-| 409 | `RELAY_DEVICE_LIMIT` | "You already use 10 devices. Remove one first" |
+| 409 | `RELAY_DEVICE_LIMIT` | The reply's `message`: "You've used all N devices in your package. Remove one to add another. Need more than N devices per person? Contact us." (N from the package; with a limit of 1 it reads "You've used the 1 device in your package. Remove it to add another. Need more than 1 device per person? Contact us.") |
+| 429 | `RATE_LIMITED` | "Too many tries. Try again later" (do not retry in a loop). From `POST /devices`, show the reply's `message` when it is the daily limit on new devices (see above) |
 | 400 | `VALIDATION_ERROR` | Bug in the app; log it |
 
 ## When the app renews
@@ -166,23 +250,32 @@ Errors use BisBig's usual error body. The app branches on `code`:
   relay connection (upstream issue n0-computer/iroh#4642, draft PR #4643, both open on 12 Nov).
   If that lands, a relay reconnect will be enough. So: phone — fetch at launch; desktop
   host — rebuild the endpoint at a quiet moment (no session being watched), and force it when
-  under 7 days remain.
-- If the API is down, keep using the pass you have. It has weeks left.
+  under 1 day remains. The relay cuts a link when its pass runs out (changed 14 Dec 2026).
+- If the API is down, keep using the pass you have. It has up to 3 days left; after that
+  the relay can't be used until the API answers again.
 
 ## How the app presents it to the relay
 
 - Set it as the relay auth token: `RelayConfig { url, .. }.with_auth_token(pass)`. iroh sends
   it as `Authorization: Bearer <pass>` on the relay connection.
 - The relay checks: signature, `not_before - 60 s ≤ now ≤ expires_at + 60 s`, lifetime not
-  over 33 days, `device` equals the endpoint id proved in the handshake, not on the block
+  over 4 days, `device` equals the endpoint id proved in the handshake, not on the block
   list, and the device limit.
 
 ### What the relay says when it refuses
 
-A pass that isn't a signed pass, or whose time window runs backwards or is over 33 days long,
+A pass that isn't a signed pass, or whose time window runs backwards or is over 4 days long,
 gets **HTTP 401** before the relay handshake (no reason text). A new pass would not help: it
-is a bug at BisBig's end, so the app reports it and does not loop. Any other refusal comes
-after the handshake, readable in the app through
+is a bug at BisBig's end, so the app reports it and does not loop.
+
+A relay that has just started and has not yet loaded its block list answers **HTTP 503**
+before the handshake (added 27 Dec 2026; it used to say `pass-expired`). Nothing is wrong
+with the pass, and a new one would not help. It lasts a moment: iroh tries again by itself,
+and the app does nothing but wait, as for a relay that is briefly down.
+
+Any other refusal comes after the handshake, because that is the only place a reason can be
+sent. An expired pass is among them on purpose: the app must be told to fetch a new one, and
+a 401 would tell it not to. They are readable in the app through
 `RelayStatus::auth_denied_reason()` (iroh 1.4.1, `src/endpoint.rs:1990`; seen working in the
 relay prototype on 12 Nov):
 
@@ -192,16 +285,21 @@ relay prototype on 12 Nov):
 | `pass-wrong-device` | Pass belongs to another device key | Fetch a pass for this device |
 | `account-blocked` | Account banned (also used for a refund or an early end) | Call `/status`, show its message |
 | `device-removed` | This device was removed | Show "removed"; offer to register again |
-| `device-limit` | 10 devices of this account are already connected, or this device already has too many open links | Say so; retry later |
+| `device-limit` | Too many devices of this account are connected at once (the relay's ceiling, 100), or this device already has too many open links | Say so; retry later |
 
 Reason strings are stable; new ones may be added. Treat an unknown one like `account-blocked`.
 
 ## Limits
 
-- **Device limit: 10** per relay account. Checked when a device registers (API) and when a
-  device connects (relay: at most 10 different endpoint ids connected at once).
+- **New devices: 30 a day per person**, whatever the package (`POST /devices` above).
+- **Device limit: from the person's package** (10 today; `deviceLimit` in `/status`). BisBig
+  checks it when a device registers and each time it asks for a pass, so the number lives in
+  one place. The relay only has a safety ceiling of its own, far above any package: at most
+  100 different endpoint ids of one account connected at once (changed 27 Dec 2026; it used
+  to repeat the 10).
 - **Speed cap: about 200 KB a second per connection** (204,800 bytes a second, burst
-  256 KiB). It slows the connection; it never cuts it. A terminal needs far less.
+  2 MiB, so a one-off load such as a long scrollback is not slowed). It slows the connection;
+  it never cuts it. A terminal needs far less.
 - **No monthly quota.**
 - The relay only forwards between devices of the **same relay account**. A device of another
   account can't be reached through it (iroh shows a connect timeout). So the host and every
@@ -210,7 +308,8 @@ Reason strings are stable; new ones may be added. Treat an unknown one like `acc
 
 ## Decided in Kriyon's review (13 Nov)
 
-1. Grace after the paid period ends: **3 days.**
+1. Grace after the paid period ends: **3 days.** Changed on 6 Dec 2026 to **one hour**: a
+   declined renewal must end access (ADR-0025).
 2. `deviceKey` is the iroh endpoint id on every platform, one key per install, kept in the
    keychain of that device only (Kriyon ADR 0057).
 3. Apps sign in with a device code (above), then a Bearer token. (Changed from the emailed code

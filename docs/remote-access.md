@@ -93,7 +93,8 @@ Kriyon picks the best way that works, by itself.
    - On the phone: **Settings › Reach from anywhere › Sign in**. "Subscriptions are managed
      on your computer. Sign in with the same account there."
    - Sign in with the **same account** on every device: "our relay only joins devices of one
-     account." An account can have up to 10 devices on the relay.
+     account." Your package sets how many devices each person can have on the relay (10
+     today); **Devices on the relay account** shows how many you use.
    - Turn the relay on or off with its switch. Off: "devices reach this computer directly
      only."
 
@@ -226,10 +227,15 @@ in, or what a paired device did.
   - "Our relay needs a subscription": subscribe on the computer with **Subscribe**.
   - "Relay access is suspended for this account": the account is blocked from the relay.
   - "This device was removed from your relay account": sign in on it again to add it back.
-  - "You already use 10 devices. Remove one first": remove one under **Devices on the relay
-    account**.
-  - "Too many devices are connected through our relay. Kriyon tries again later": nothing to
-    do, it retries.
+    Removing a device also signs it out, so it asks to "Sign in again" first.
+  - "You've used all 10 devices in your package. Remove one to add another. Need more than 10
+    devices per person? Contact us.": remove one under **Devices on the relay account**. The
+    number is your package's.
+  - "You've added 30 devices today. Try again tomorrow.": one person can add 30 new devices
+    in a day. A device you used before still works.
+  - "Too many tries. Try again later": wait a while; Kriyon doesn't keep asking.
+  - "Too many of your devices, or too many links from this one, are connected through our
+    relay. Kriyon tries again later": nothing to do, it retries.
   - "Can't reach our relay's service. Try again later": the service is down or out of reach.
   - "Our relay refused this computer's pass, and a new pass won't help. Please report this":
     tell us.
