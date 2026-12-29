@@ -7,9 +7,12 @@
 /** What the words need: whether the account is blocked, and its state. */
 export interface SubscriptionFacts {
   blocked: boolean;
-  /** Its paid-until time, as the API gives it; null when never subscribed. */
+  /** Its paid-until time, as the API gives it; null with no seat, or not paid yet. */
   paidUntil: string | null;
-  /** `pending | active | past_due | canceled | expired`; null: never subscribed. */
+  /**
+   * `pending | active | past_due | canceled | expired`; null: no seat (never
+   * subscribed, or a team took the seat back).
+   */
   state: string | null;
 }
 
@@ -28,20 +31,60 @@ export function subscriptionWords(facts: SubscriptionFacts): string {
   }
   switch (facts.state) {
     case null:
-      return "No subscription yet.";
+      return "No subscription, and no seat from a team.";
     case "pending":
       return "A first payment is waiting to be confirmed.";
     case "active":
       return `Active, renews automatically. Paid until ${day(facts.paidUntil)}.`;
     case "past_due":
-      return "A renewal payment was declined. It is tried again for a few days.";
+      // A declined renewal ends relay access until it is paid (the contract).
+      return "A renewal payment was declined, so our relay is off until it is paid. It is tried again for a few days.";
     case "canceled":
       return `Canceled. Paid time until ${day(facts.paidUntil)} still counts.`;
     case "expired":
-      return "Expired: the renewal failed.";
+      return "Ended: the renewal failed, or the paid time ran out after a cancel.";
     default:
       return "";
   }
+}
+
+/** How many devices the relay account uses, out of what its package allows. */
+export interface DeviceFacts {
+  /** The package's limit, from the API (never a fixed number); null: no limit. */
+  deviceLimit: number | null;
+  /** 30 new devices were added in the last day; an older API says nothing. */
+  newDeviceLimitReached?: boolean;
+  /** How many devices are registered now. */
+  used: number;
+}
+
+/** The devices used, out of the package's limit when it has one. */
+export function deviceCountWords(used: number, limit: number | null): string {
+  if (limit === null) {
+    return `${used} ${used === 1 ? "device" : "devices"}. Your package sets no limit.`;
+  }
+  return `${used} of ${limit} ${limit === 1 ? "device" : "devices"}.`;
+}
+
+/**
+ * What stops a new device now, in the relay contract's words ("Show both
+ * limits"): the package's limit reached, and the daily limit on new devices.
+ * Each stands by itself; none when a device can be added.
+ */
+export function deviceLimitNotes(facts: DeviceFacts): string[] {
+  const notes: string[] = [];
+  const limit = facts.deviceLimit;
+  if (limit !== null && facts.used >= limit) {
+    notes.push(
+      limit === 1
+        ? "You've used the 1 device in your package. Remove it to add another. Need more than 1 device per person? Contact us."
+        : `You've used all ${limit} devices in your package. Remove one to add another. Need more than ${limit} devices per person? Contact us.`
+    );
+  }
+  if (facts.newDeviceLimitReached) {
+    notes.push("You've added 30 devices today. Try again tomorrow.");
+  }
+  return notes;
 }
 
 /** What [`sameNameNote`] reads of a relay device. */

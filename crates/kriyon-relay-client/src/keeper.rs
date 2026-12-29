@@ -19,9 +19,10 @@ use crate::runtime::{RelayRuntime, ThisDevice};
 pub const FORCED_RENEW_GAP_S: u64 = 10 * 60;
 
 /// How long after a renewal failed (the API refused it, or couldn't be
-/// reached) the next is tried (seconds): a pass is due days before it runs
-/// out, so there is no hurry, and an account whose subscription lapsed
-/// would otherwise ask every minute for as long as the app runs.
+/// reached) the next is tried (seconds): a pass is due about two days before
+/// it runs out, so there is no hurry, and an account whose subscription
+/// lapsed or that was told to slow down (`RATE_LIMITED`) would otherwise ask
+/// every minute for as long as the app runs.
 pub const RENEW_AGAIN_AFTER_S: u64 = 10 * 60;
 
 /// How often an app checks the pass: renews it when due, and puts a newer
@@ -429,8 +430,9 @@ mod tests {
 
     /// Unix seconds of 2026-11-15T00:00:00Z: each pass here renews then.
     const NOV_15: u64 = 1_794_700_800;
-    /// Unix seconds of 2026-12-14T00:00:00Z: each pass here expires then.
-    const DEC_14: u64 = 1_797_206_400;
+    /// Unix seconds of 2026-11-17T00:00:00Z: each pass here expires then,
+    /// three days after it was issued (the longest a pass lasts).
+    const NOV_17: u64 = 1_794_873_600;
 
     /// A fake API handing out passes, each with its own relay address so
     /// a new one is told apart; and how many it handed out.
@@ -449,7 +451,7 @@ mod tests {
                 (
                     200,
                     format!(
-                        r#"{{"data":{{"pass":"{}","expiresAt":"2026-12-14T00:00:00.000Z","renewAfter":"2026-11-15T00:00:00.000Z","relayUrl":"https://relay{n}.example.test/"}},"meta":{{}}}}"#,
+                        r#"{{"data":{{"pass":"{}","expiresAt":"2026-11-17T00:00:00.000Z","renewAfter":"2026-11-15T00:00:00.000Z","relayUrl":"https://relay{n}.example.test/"}},"meta":{{}}}}"#,
                         crate::api::test_api::TEST_PASS
                     ),
                 )
@@ -473,12 +475,14 @@ mod tests {
                     url: "https://old.example.test/".parse().expect("url"),
                     pass: "old".into(),
                 },
-                DEC_14,
+                NOV_17,
             ));
             keeper.check(NOV_15 - 1, &endpoint).await;
-            assert_eq!(endpoint.rebuilds(), 0, "waits while busy");
-            // The one in use is about to run out: rebuilt, busy or not.
-            keeper.check(DEC_14 - 60, &endpoint).await;
+            assert_eq!(endpoint.rebuilds(), 0, "waits while busy: two days left");
+            keeper.check(NOV_17 - 86_400, &endpoint).await;
+            assert_eq!(endpoint.rebuilds(), 0, "still a whole day left");
+            // The one in use is in its last day: rebuilt, busy or not.
+            keeper.check(NOV_17 - 86_400 + 60, &endpoint).await;
             assert_eq!(endpoint.rebuilds(), 1, "rebuilt before it runs out");
         });
     }
@@ -529,7 +533,7 @@ mod tests {
                     (
                         200,
                         format!(
-                            r#"{{"data":{{"pass":"{}","expiresAt":"2026-12-14T00:00:00.000Z","renewAfter":"2026-11-15T00:00:00.000Z","relayUrl":"https://relay.example.test/"}},"meta":{{}}}}"#,
+                            r#"{{"data":{{"pass":"{}","expiresAt":"2026-11-17T00:00:00.000Z","renewAfter":"2026-11-15T00:00:00.000Z","relayUrl":"https://relay.example.test/"}},"meta":{{}}}}"#,
                             crate::api::test_api::TEST_PASS
                         ),
                     )

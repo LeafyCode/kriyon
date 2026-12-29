@@ -37,6 +37,7 @@ const MINE = "ab".repeat(32);
 const ACTIVE = /^Active, renews automatically/;
 const THIS_MAC = /This Mac \(this computer\)/;
 const PHONE = /^Phone/;
+const PACKAGE_LIMIT = /in your package/;
 
 const view = (over: Partial<RelayView> = {}): RelayView => ({
   available: true,
@@ -52,6 +53,7 @@ const view = (over: Partial<RelayView> = {}): RelayView => ({
 const account: RelayAccount = {
   blocked: false,
   deviceLimit: 10,
+  newDeviceLimitReached: false,
   devices: [
     { deviceId: "d1", deviceKey: MINE, name: "This Mac", platform: "macos" },
     {
@@ -166,6 +168,41 @@ test("signed in, it shows the subscription, the devices and this computer", asyn
   expect(screen.getByText(PHONE)).toBeInTheDocument();
   fireEvent.click(screen.getByRole("button", { name: "Manage subscription" }));
   expect(relayOpenSubscriptions).toHaveBeenCalled();
+});
+
+test("the device count is out of the package's own limit", async () => {
+  vi.mocked(relayView).mockResolvedValue(view({ on: true, signedIn: true }));
+  vi.mocked(relayAccount).mockResolvedValue({ ...account, deviceLimit: 25 });
+  render(<RelaySection />);
+  expect(await screen.findByText("2 of 25 devices.")).toBeInTheDocument();
+  expect(screen.queryByText(PACKAGE_LIMIT)).not.toBeInTheDocument();
+});
+
+test("a package with no device limit says so", async () => {
+  vi.mocked(relayView).mockResolvedValue(view({ on: true, signedIn: true }));
+  vi.mocked(relayAccount).mockResolvedValue({ ...account, deviceLimit: null });
+  render(<RelaySection />);
+  expect(
+    await screen.findByText("2 devices. Your package sets no limit.")
+  ).toBeInTheDocument();
+});
+
+test("the package's limit and the daily limit each show in their own words", async () => {
+  vi.mocked(relayView).mockResolvedValue(view({ on: true, signedIn: true }));
+  vi.mocked(relayAccount).mockResolvedValue({
+    ...account,
+    deviceLimit: 2,
+    newDeviceLimitReached: true,
+  });
+  render(<RelaySection />);
+  expect(
+    await screen.findByText(
+      "You've used all 2 devices in your package. Remove one to add another. Need more than 2 devices per person? Contact us."
+    )
+  ).toBeInTheDocument();
+  expect(
+    screen.getByText("You've added 30 devices today. Try again tomorrow.")
+  ).toBeInTheDocument();
 });
 
 test("two devices of one name say when each last used the relay", async () => {

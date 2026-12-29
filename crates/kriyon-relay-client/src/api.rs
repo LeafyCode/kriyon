@@ -19,8 +19,10 @@ const RELAY: &str = "/api/v1/kriyon-relay";
 /// Why a call didn't give its answer.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ApiError {
-    /// The API answered with a refusal the contract names.
-    Refused(ApiRefusal),
+    /// The API answered with a refusal the contract names; with it, the
+    /// API's own words where the contract has the app show them as they are
+    /// (`ApiRefusal::api_words`: the device limit and the rate limit).
+    Refused(ApiRefusal, Option<String>),
     /// The API couldn't be reached, or answered something unreadable: keep
     /// the pass in hand.
     Unreachable(String),
@@ -72,7 +74,8 @@ pub struct RelayDevice {
     pub last_pass_at: Option<String>,
 }
 
-/// The relay account's subscription.
+/// The subscription behind the person's relay seat: their own, or a team's
+/// that gave them a seat.
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct Subscription {
@@ -88,9 +91,17 @@ pub struct Subscription {
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct RelayStatus {
+    /// None when the person holds no seat: never subscribed, or a team took
+    /// the seat back.
     pub subscription: Option<Subscription>,
     pub devices: Vec<RelayDevice>,
-    pub device_limit: u32,
+    /// How many devices the person's package lets them register; `None`: no
+    /// limit. Never assumed: packages differ.
+    pub device_limit: Option<u32>,
+    /// The person added 30 new devices in the last day: a new one is refused
+    /// until the day has moved on. An API from before this says nothing.
+    #[serde(default)]
+    pub new_device_limit_reached: bool,
     pub blocked: bool,
 }
 
@@ -116,7 +127,21 @@ struct ErrorBody {
 
 #[derive(Deserialize)]
 struct ErrorCode {
-    code: String,
+    #[serde(default)]
+    code: Option<String>,
+    #[serde(default)]
+    message: Option<String>,
+}
+
+/// The refusal an HTTP `status` with this error `body` means, with the API's
+/// own words where the contract has them shown.
+fn refused(status: reqwest::StatusCode, body: &[u8]) -> ApiError {
+    let error = serde_json::from_slice::<ErrorBody>(body)
+        .ok()
+        .map(|body| body.error);
+    let (code, message) = error.map_or((None, None), |error| (error.code, error.message));
+    let refusal = ApiRefusal::from_reply(status.as_u16(), code.as_deref());
+    ApiError::Refused(refusal, refusal.api_words(message.as_deref()))
 }
 
 /// A device-code token reply: the token, or an OAuth error.
@@ -230,13 +255,7 @@ impl RelayApi {
                 .map(|envelope| envelope.data)
                 .map_err(unreachable);
         }
-        let code = serde_json::from_slice::<ErrorBody>(&bytes)
-            .ok()
-            .map(|body| body.error.code);
-        Err(ApiError::Refused(ApiRefusal::from_reply(
-            status.as_u16(),
-            code.as_deref(),
-        )))
+        Err(refused(status, &bytes))
     }
 
     /// Calls made with the [Device sign-in]'s access token.
@@ -259,10 +278,7 @@ impl RelayApi {
             .await
             .map_err(unreachable)?;
         if !reply.status().is_success() {
-            return Err(ApiError::Refused(ApiRefusal::from_reply(
-                reply.status().as_u16(),
-                None,
-            )));
+            return Err(refused(reply.status(), b""));
         }
         reply.json().await.map_err(unreachable)
     }
@@ -308,10 +324,7 @@ impl RelayApi {
         if reply.status().is_success() {
             return Ok(());
         }
-        Err(ApiError::Refused(ApiRefusal::from_reply(
-            reply.status().as_u16(),
-            None,
-        )))
+        Err(refused(reply.status(), b""))
     }
 
     /// Register this device (`device_key`: its endpoint id, hex). Safe to
@@ -369,7 +382,7 @@ impl RelayApi {
                 .bytes()
                 .all(|b| b.is_ascii_alphanumeric() || b == b'-');
         if !is_id {
-            return Err(ApiError::Refused(ApiRefusal::Invalid));
+            return Err(ApiError::Refused(ApiRefusal::Invalid, None));
         }
         Self::call::<serde_json::Value>(self.request(
             reqwest::Method::DELETE,
@@ -389,7 +402,7 @@ pub mod test_api {
     use std::sync::{Arc, Mutex};
 
     /// The valid pass of the contract's test vectors (fixed test keys).
-    pub const TEST_PASS: &str = "kp1.AQ8eLTxLWml4h5altMPS4fCgmqX0emdZgC_5VfjcLSoUpcmdI76X-GQSf_k4NFWk8AAAAABq96SAAAAAAGsfMYA.vg7dZ8vaIGxbWpMVoOvTHz28Lbk9B9LnD9v15n4spiy5_rxih0c_gDHWoz9M5OnDnn3vuuPcF_qIBrPzSEvMDA";
+    pub const TEST_PASS: &str = "kp1.AQ8eLTxLWml4h5altMPS4fCgmqX0emdZgC_5VfjcLSoUpcmdI76X-GQSf_k4NFWk8AAAAABq96SAAAAAAGr7mQA.3mxNc4BFFmxkynybdLrvh-PAaaRJYeqMYYKhri1_RRcDlTmfKolRjjyP--Kz2pvCrr0Wk2hOz0jQesqEmk1oCg";
 
     /// One request the fake API saw.
     #[derive(Clone, Debug)]
@@ -532,7 +545,7 @@ mod tests {
     #[test]
     fn the_pass_comes_back_exactly_as_the_api_sent_it() {
         let reply = format!(
-            r#"{{"data":{{"pass":"{TEST_PASS}","expiresAt":"2026-12-14T00:00:00.000Z","renewAfter":"2026-11-15T00:00:00.000Z","relayUrl":"https://relay.example.test/"}},"meta":{{}}}}"#
+            r#"{{"data":{{"pass":"{TEST_PASS}","expiresAt":"2026-11-17T00:00:00.000Z","renewAfter":"2026-11-15T00:00:00.000Z","relayUrl":"https://relay.example.test/"}},"meta":{{}}}}"#
         );
         let (base, seen) = fake_api(move |line, _| match line {
             "POST /api/v1/kriyon-relay/passes" => (200, reply.clone()),
@@ -567,13 +580,83 @@ mod tests {
             let api = RelayApi::new(&base, DESKTOP_CLIENT_ID)
                 .expect("api")
                 .signed_in("tok");
+            // Its words are the contract's, not the body's.
             assert_eq!(
                 api.pass(KEY).await,
-                Err(ApiError::Refused(ApiRefusal::NoSubscription))
+                Err(ApiError::Refused(ApiRefusal::NoSubscription, None))
             );
             assert_eq!(
                 api.status().await,
-                Err(ApiError::Refused(ApiRefusal::SignedOut))
+                Err(ApiError::Refused(ApiRefusal::SignedOut, None))
+            );
+        });
+    }
+
+    #[test]
+    fn the_device_limit_and_the_daily_limit_come_with_the_apis_own_words() {
+        const PACKAGE: &str = "You've used all 25 devices in your package. Remove one to add another. Need more than 25 devices per person? Contact us.";
+        const DAILY: &str = "You've added 30 devices today. Try again tomorrow.";
+        let (base, _) = fake_api(|line, _| match line {
+            "POST /api/v1/kriyon-relay/passes" => (
+                409,
+                format!(
+                    r#"{{"error":{{"code":"RELAY_DEVICE_LIMIT","message":"{PACKAGE}","details":null}}}}"#
+                ),
+            ),
+            "POST /api/v1/kriyon-relay/devices" => (
+                429,
+                format!(
+                    r#"{{"error":{{"code":"RATE_LIMITED","message":"{DAILY}","details":null}}}}"#
+                ),
+            ),
+            // Something in front of the API answered: no envelope.
+            "GET /api/v1/kriyon-relay/status" => (429, "slow down".into()),
+            _ => (404, "{}".into()),
+        });
+        run(async {
+            let api = RelayApi::new(&base, DESKTOP_CLIENT_ID)
+                .expect("api")
+                .signed_in("tok");
+            assert_eq!(
+                api.pass(KEY).await,
+                Err(ApiError::Refused(
+                    ApiRefusal::DeviceLimit,
+                    Some(PACKAGE.into())
+                ))
+            );
+            assert_eq!(
+                api.register(KEY, "Mac", "macos").await,
+                Err(ApiError::Refused(
+                    ApiRefusal::RateLimited,
+                    Some(DAILY.into())
+                ))
+            );
+            assert_eq!(
+                api.status().await,
+                Err(ApiError::Refused(ApiRefusal::RateLimited, None))
+            );
+        });
+    }
+
+    #[test]
+    fn the_status_says_a_plan_without_a_limit_and_the_daily_limit_on_new_devices() {
+        let (base, _) = fake_api(|_, _| {
+            (
+                200,
+                r#"{"data":{"subscription":null,"devices":[],"deviceLimit":null,"newDeviceLimitReached":true,"blocked":false},"meta":{}}"#.into(),
+            )
+        });
+        run(async {
+            let api = RelayApi::new(&base, DESKTOP_CLIENT_ID)
+                .expect("api")
+                .signed_in("tok");
+            let status = api.status().await.expect("status reads");
+            assert_eq!(status.device_limit, None, "no limit");
+            assert!(status.new_device_limit_reached);
+            assert_eq!(
+                serde_json::to_value(&status).expect("json")["newDeviceLimitReached"],
+                true,
+                "as the settings read it"
             );
         });
     }
@@ -599,6 +682,9 @@ mod tests {
                 .expect("api")
                 .signed_in("tok");
             let status = api.status().await.expect("status");
+            assert_eq!(status.device_limit, Some(10));
+            // An API from before the daily limit doesn't send the field.
+            assert!(!status.new_device_limit_reached);
             assert_eq!(status.subscription.expect("subscribed").state, "active");
             assert_eq!(status.devices[0].device_id, "d1");
             assert_eq!(
@@ -645,7 +731,7 @@ mod tests {
         for bad in ["", "../status", "d1/x", "d1?x=1", "d 1", "%2e%2e"] {
             assert_eq!(
                 run(api.remove_device(bad)),
-                Err(ApiError::Refused(ApiRefusal::Invalid)),
+                Err(ApiError::Refused(ApiRefusal::Invalid, None)),
                 "{bad:?}"
             );
         }

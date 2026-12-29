@@ -2003,8 +2003,12 @@ export interface RelayDevice {
 /** The relay account's status (`GET /status`). */
 export interface RelayAccount {
   blocked: boolean;
-  deviceLimit: number;
+  /** How many devices the package allows; null: no limit. Never assumed. */
+  deviceLimit: number | null;
   devices: RelayDevice[];
+  /** 30 new devices were added in the last day: a new one is refused. */
+  newDeviceLimitReached: boolean;
+  /** Null with no seat: never subscribed, or a team took the seat back. */
   subscription: {
     /** Null while the first payment is pending. */
     paidUntil: string | null;

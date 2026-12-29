@@ -93,7 +93,11 @@ impl RelaySetup {
     /// Where the person subscribes, changes or cancels; none on the phone.
     #[must_use]
     pub fn subscriptions_url(&self) -> Option<String> {
-        self.web.as_ref().map(|web| format!("{web}/subscriptions"))
+        // `module`: the relay's own buy page (the contract, "Buying");
+        // without it the page lists every product.
+        self.web
+            .as_ref()
+            .map(|web| format!("{web}/subscriptions?module=kriyon_relay"))
     }
 }
 
@@ -129,10 +133,11 @@ impl std::fmt::Debug for Saved {
 }
 
 /// What went wrong last, as the person sees it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum RelayProblem {
-    /// The API refused.
-    Api(ApiRefusal),
+    /// The API refused; with its own words, where the contract has them
+    /// shown as they are (`ApiError::Refused`).
+    Api(ApiRefusal, Option<String>),
     /// The relay refused.
     Relay(RelayAction),
     /// The person said no in the browser.
@@ -156,9 +161,9 @@ pub enum ProblemKind {
 impl RelayProblem {
     /// Its kind, for the settings to decide by.
     #[must_use]
-    pub fn kind(self) -> ProblemKind {
+    pub fn kind(&self) -> ProblemKind {
         match self {
-            Self::Api(_) => ProblemKind::Api,
+            Self::Api(..) => ProblemKind::Api,
             Self::Relay(_) => ProblemKind::Relay,
             Self::SignInDenied => ProblemKind::SignInDenied,
             Self::SignInExpired => ProblemKind::SignInExpired,
@@ -167,20 +172,30 @@ impl RelayProblem {
 
     /// The message the person sees.
     #[must_use]
-    pub fn message(self) -> String {
+    pub fn message(&self) -> String {
         let text = match self {
-            Self::Api(refusal) => refusal.message().unwrap_or(match refusal {
-                ApiRefusal::Unavailable => "Can't reach our relay's service. Try again later",
-                _ => "Our relay's service turned down a request from Kriyon",
-            }),
+            Self::Api(refusal, words) => {
+                return refusal.shown(words.as_deref()).unwrap_or_else(|| {
+                    match refusal {
+                        ApiRefusal::Unavailable => {
+                            "Can't reach our relay's service. Try again later"
+                        }
+                        _ => "Our relay's service turned down a request from Kriyon",
+                    }
+                    .to_string()
+                });
+            }
             Self::Relay(action) => match action {
                 RelayAction::Renew => {
                     "Our relay turned down this computer's pass. Getting a new one"
                 }
                 RelayAction::CheckStatus => "Relay access is suspended for this account",
                 RelayAction::Removed => "This device was removed from your relay account",
+                // The relay's own ceiling, or this device's open links:
+                // neither is the package's device limit, so no number here.
                 RelayAction::RetryLater => {
-                    "Too many devices are connected through our relay. Kriyon tries again later"
+                    "Too many of your devices, or too many links from this one, are \
+                     connected through our relay. Kriyon tries again later"
                 }
                 RelayAction::Report => {
                     "Our relay refused this computer's pass, and a new pass won't help. \
@@ -243,8 +258,8 @@ struct State {
 /// The words for a call that didn't give its answer.
 fn error_text(error: &ApiError) -> String {
     match error {
-        ApiError::Refused(refusal) => RelayProblem::Api(*refusal).message(),
-        ApiError::Unreachable(_) => RelayProblem::Api(ApiRefusal::Unavailable).message(),
+        ApiError::Refused(refusal, words) => RelayProblem::Api(*refusal, words.clone()).message(),
+        ApiError::Unreachable(_) => RelayProblem::Api(ApiRefusal::Unavailable, None).message(),
     }
 }
 
@@ -351,15 +366,16 @@ impl RelayRuntime {
     /// works until it expires); anything else is shown.
     async fn refused(&self, error: &ApiError) {
         match error {
-            ApiError::Refused(ApiRefusal::SignedOut) => {
+            ApiError::Refused(ApiRefusal::SignedOut, _) => {
                 self.with_saved(|saved| saved.token = None).await;
-                self.set_problem(Some(RelayProblem::Api(ApiRefusal::SignedOut)))
+                self.set_problem(Some(RelayProblem::Api(ApiRefusal::SignedOut, None)))
                     .await;
             }
-            ApiError::Refused(refusal) => {
-                self.set_problem(Some(RelayProblem::Api(*refusal))).await;
+            ApiError::Refused(refusal, words) => {
+                self.set_problem(Some(RelayProblem::Api(*refusal, words.clone())))
+                    .await;
             }
-            // Keep the pass in hand: it has weeks left.
+            // Keep the pass in hand: it has up to three days left.
             ApiError::Unreachable(_) => {}
         }
     }
@@ -367,7 +383,7 @@ impl RelayRuntime {
     /// Fetch this device's pass, registering it first when `register` or
     /// when the API doesn't know it, and keep it.
     async fn fetch_pass(&self, device: &ThisDevice, register: bool) -> Result<(), ApiError> {
-        let signed_out = || ApiError::Refused(ApiRefusal::SignedOut);
+        let signed_out = || ApiError::Refused(ApiRefusal::SignedOut, None);
         let token = self.saved().await.token.ok_or_else(signed_out)?;
         let api = self.api(Some(&token)).map_err(|_| signed_out())?;
         let register_now = || api.register(&device.key_hex, &device.name, device.platform);
@@ -376,7 +392,7 @@ impl RelayRuntime {
                 register_now().await?;
             }
             match api.pass(&device.key_hex).await {
-                Err(ApiError::Refused(ApiRefusal::DeviceUnknown)) if !register => {
+                Err(ApiError::Refused(ApiRefusal::DeviceUnknown, _)) if !register => {
                     register_now().await?;
                     api.pass(&device.key_hex).await
                 }
@@ -419,8 +435,8 @@ impl RelayRuntime {
             signed_in: saved.token.is_some(),
             on: saved.on,
             sign_in: state.sign_in.clone(),
-            problem: state.problem.map(RelayProblem::message),
-            problem_kind: state.problem.map(RelayProblem::kind),
+            problem: state.problem.as_ref().map(RelayProblem::message),
+            problem_kind: state.problem.as_ref().map(RelayProblem::kind),
             pass_expires_at: saved.pass.and_then(|pass| parse_utc(&pass.expires_at)),
         }
     }
@@ -550,7 +566,7 @@ impl RelayRuntime {
                 }
                 Ok(SignInPoll::Denied) => RelayProblem::SignInDenied,
                 Ok(SignInPoll::Expired) => RelayProblem::SignInExpired,
-                Err(ApiError::Refused(refusal)) => RelayProblem::Api(refusal),
+                Err(ApiError::Refused(refusal, words)) => RelayProblem::Api(refusal, words),
             };
             self.end_sign_in(code, Some(problem)).await;
             return false;
@@ -706,7 +722,7 @@ impl RelayRuntime {
         };
         match api.approve(user_code).await {
             Ok(()) => SignInAnswer::Approved,
-            Err(error @ ApiError::Refused(ApiRefusal::SignedOut)) => {
+            Err(error @ ApiError::Refused(ApiRefusal::SignedOut, _)) => {
                 self.refused(&error).await;
                 SignInAnswer::HostSignedOut
             }
@@ -719,7 +735,7 @@ impl RelayRuntime {
     pub async fn relay_refused(&self, action: RelayAction) -> bool {
         // Signed out, no new pass can come: say what would bring one.
         if self.saved().await.token.is_none() {
-            self.set_problem(Some(RelayProblem::Api(ApiRefusal::SignedOut)))
+            self.set_problem(Some(RelayProblem::Api(ApiRefusal::SignedOut, None)))
                 .await;
             return false;
         }
@@ -787,7 +803,7 @@ mod tests {
 
     fn pass_reply(renew_after: &str) -> String {
         format!(
-            r#"{{"data":{{"pass":"{TEST_PASS}","expiresAt":"2026-12-14T00:00:00.000Z","renewAfter":"{renew_after}","relayUrl":"https://relay.example.test/"}},"meta":{{}}}}"#
+            r#"{{"data":{{"pass":"{TEST_PASS}","expiresAt":"2026-11-17T00:00:00.000Z","renewAfter":"{renew_after}","relayUrl":"https://relay.example.test/"}},"meta":{{}}}}"#
         )
     }
 
@@ -846,7 +862,8 @@ mod tests {
             RelaySetup::desktop(Some("https://api.test"), Some("https://web.test/")).expect("both");
         assert_eq!(
             setup.subscriptions_url().as_deref(),
-            Some("https://web.test/subscriptions")
+            Some("https://web.test/subscriptions?module=kriyon_relay"),
+            "the relay's own buy page, not every product"
         );
         assert_eq!(setup.client_id, "kriyon-desktop");
         run(async {
@@ -875,7 +892,7 @@ mod tests {
             "POST /api/v1/kriyon-relay/passes" => (
                 200,
                 format!(
-                    r#"{{"data":{{"pass":"{TEST_PASS}","expiresAt":"2026-12-14T00:00:00.000Z","renewAfter":"2026-11-15T00:00:00.000Z","relayUrl":"http://relay.example.test/"}},"meta":{{}}}}"#
+                    r#"{{"data":{{"pass":"{TEST_PASS}","expiresAt":"2026-11-17T00:00:00.000Z","renewAfter":"2026-11-15T00:00:00.000Z","relayUrl":"http://relay.example.test/"}},"meta":{{}}}}"#
                 ),
             ),
             _ => (404, "{}".into()),
@@ -894,7 +911,7 @@ mod tests {
             on: true,
             pass: Some(crate::api::PassReply {
                 pass: "secret-pass".into(),
-                expires_at: "2026-12-14T00:00:00.000Z".into(),
+                expires_at: "2026-11-17T00:00:00.000Z".into(),
                 renew_after: "2026-11-15T00:00:00.000Z".into(),
                 relay_url: "https://relay.example.test/".into(),
             }),
@@ -1103,7 +1120,7 @@ mod tests {
             let (access, expires) = relay.access().await.expect("a pass");
             assert_eq!(access.pass, TEST_PASS);
             assert_eq!(access.url.to_string(), "https://relay.example.test/");
-            assert_eq!(expires, 1_797_206_400);
+            assert_eq!(expires, 1_794_873_600);
         });
         // Kept: a new runtime on the same keychain item has it all.
         let again = RelayRuntime::new(Some(setup(&base)), Box::new(vault)).polling_fast();
@@ -1280,6 +1297,61 @@ mod tests {
     }
 
     #[test]
+    fn a_plan_with_every_device_used_says_so_in_the_apis_words() {
+        const PACKAGE: &str = "You've used all 25 devices in your package. Remove one to add another. Need more than 25 devices per person? Contact us.";
+        let (base, _) = fake_api(|line, _| match line {
+            "POST /api/v1/kriyon-relay/devices" => (
+                409,
+                format!(
+                    r#"{{"error":{{"code":"RELAY_DEVICE_LIMIT","message":"{PACKAGE}","details":null}}}}"#
+                ),
+            ),
+            _ => (404, "{}".into()),
+        });
+        let relay = signed_in(&base, &Memory::default(), false);
+        run(async {
+            assert_eq!(
+                relay.set_on(true, &device()).await,
+                Err(PACKAGE.to_string())
+            );
+            let view = relay.view().await;
+            assert!(!view.on, "stays off");
+            assert_eq!(view.problem.as_deref(), Some(PACKAGE));
+            assert_eq!(view.problem_kind, Some(ProblemKind::Api));
+        });
+    }
+
+    #[test]
+    fn the_daily_limit_on_new_devices_is_said_once_and_not_asked_again() {
+        const DAILY: &str = "You've added 30 devices today. Try again tomorrow.";
+        let (base, seen) = fake_api(|line, _| match line {
+            "POST /api/v1/kriyon-relay/devices" => (
+                429,
+                format!(
+                    r#"{{"error":{{"code":"RATE_LIMITED","message":"{DAILY}","details":null}}}}"#
+                ),
+            ),
+            _ => (404, "{}".into()),
+        });
+        let relay = signed_in(&base, &Memory::default(), false);
+        run(async {
+            assert_eq!(relay.set_on(true, &device()).await, Err(DAILY.to_string()));
+            assert_eq!(relay.view().await.problem.as_deref(), Some(DAILY));
+            assert!(relay.view().await.signed_in, "still signed in");
+        });
+        assert_eq!(seen.lock().expect("seen").len(), 1, "asked once, no loop");
+        // Without the API's words (something in front of it answered), ours.
+        let (wordless, _) = fake_api(|_, _| (429, String::new()));
+        let relay = signed_in(&wordless, &Memory::default(), false);
+        run(async {
+            assert_eq!(
+                relay.set_on(true, &device()).await,
+                Err("Too many tries. Try again later".to_string())
+            );
+        });
+    }
+
+    #[test]
     fn a_pass_is_renewed_once_due_and_kept_when_the_api_is_down() {
         let (base, seen) = fake_api(|line, _| match line {
             "POST /api/v1/kriyon-relay/devices" => (200, DEVICE_REPLY.into()),
@@ -1371,7 +1443,7 @@ mod tests {
             on: true,
             pass: Some(PassReply {
                 pass: TEST_PASS.into(),
-                expires_at: "2026-12-14T00:00:00.000Z".into(),
+                expires_at: "2026-11-17T00:00:00.000Z".into(),
                 renew_after: "2026-11-15T00:00:00.000Z".into(),
                 relay_url: "https://relay.example.test/".into(),
             }),
@@ -1400,6 +1472,12 @@ mod tests {
                 Some("This device was removed from your relay account")
             );
             assert!(!relay.relay_refused(RelayAction::Report).await);
+            // The relay's own ceiling, or this device's links: no package's
+            // number in it.
+            assert!(!relay.relay_refused(RelayAction::RetryLater).await);
+            let later = relay.view().await.problem.expect("said");
+            assert!(!later.contains("10"), "{later}");
+            assert!(later.contains("tries again later"), "{later}");
         });
     }
 

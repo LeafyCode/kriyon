@@ -24,6 +24,13 @@
 //! account's devices are left as they were. The relay tests reach the relay
 //! named in the pass reply; a removed device is dropped by it within about a
 //! minute, so that test waits up to two.
+//!
+//! Not run since the contract changed on 27 Dec 2026. Removing a device now
+//! also ends the sign-in that device last used, and these tests register and
+//! remove with one sign-in: if the API ends that sign-in too, the first
+//! removal signs the test out, and it needs a sign-in of its own per device
+//! (the approval script) rather than one token. After a removal the tests
+//! therefore take "signed out" as well as "removed".
 
 use std::process::Command;
 use std::time::Duration;
@@ -32,7 +39,7 @@ use iroh::endpoint::presets;
 use iroh::{Endpoint, EndpointAddr, RelayConfig, RelayMode, RelayUrl, SecretKey, TransportAddr};
 use kriyon_relay_client::api::{ApiError, PassReply, RelayApi, DESKTOP_CLIENT_ID};
 use kriyon_remote::message::hex;
-use kriyon_remote::relay::{ApiRefusal, RelayAction, SignInPoll};
+use kriyon_remote::relay::{parse_utc, ApiRefusal, RelayAction, SignInPoll};
 use kriyon_remote_link::endpoint::{bind, generate_secret_key, public_id, LinkConfig};
 use kriyon_remote_link::RelayAccess;
 
@@ -114,9 +121,18 @@ async fn free_account(base: &str) -> Option<RelayApi> {
 
 fn refused(result: Result<impl std::fmt::Debug, ApiError>) -> ApiRefusal {
     match result {
-        Err(ApiError::Refused(why)) => why,
+        Err(ApiError::Refused(why, _)) => why,
         other => panic!("expected a refusal, got {other:?}"),
     }
+}
+
+/// Whether the API turned a removed device away: as removed, or (when the
+/// removal ended the sign-in it used) as signed out. See the file's header.
+fn removed_or_signed_out(result: Result<impl std::fmt::Debug, ApiError>) -> bool {
+    matches!(
+        refused(result),
+        ApiRefusal::DeviceRemoved | ApiRefusal::SignedOut
+    )
 }
 
 /// A test device: a fresh device key, registered under the account.
@@ -285,7 +301,12 @@ async fn a_subscribed_account_signs_in_registers_gets_a_pass_and_removes_the_dev
         .subscription
         .expect("the test account has a subscription");
     assert_eq!(sub.state, "active");
-    assert_eq!(status.device_limit, 10);
+    // The package's own limit, whatever it is (none: no limit).
+    assert!(status.device_limit.is_none_or(|limit| limit >= 1));
+    assert!(
+        !status.new_device_limit_reached,
+        "under 30 new devices today"
+    );
     assert!(!status.blocked);
 
     let device = register(&api, "Kriyon test").await;
@@ -301,15 +322,20 @@ async fn a_subscribed_account_signs_in_registers_gets_a_pass_and_removes_the_dev
     assert!(pass.pass.len() <= 512, "within the relay's size limit");
     assert!(pass.relay_url.starts_with("https://"));
     assert!(pass.renew_after < pass.expires_at);
+    // A pass lasts three days at most (a minute's slack for the clocks).
+    let expires = parse_utc(&pass.expires_at).expect("the API's time format");
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .expect("a clock")
+        .as_secs();
+    assert!(expires > now, "not yet expired");
+    assert!(expires <= now + 3 * 86_400 + 60, "three days at most");
 
     let listed = api.status().await.expect("status");
     assert!(listed.devices.iter().any(|d| d.device_key == device.key));
 
     remove(&api, &[&device]).await;
-    assert_eq!(
-        refused(api.pass(&device.key).await),
-        ApiRefusal::DeviceRemoved
-    );
+    assert!(removed_or_signed_out(api.pass(&device.key).await));
 }
 
 #[tokio::test]
@@ -353,7 +379,13 @@ async fn the_device_limit_is_refused_as_named() {
         return;
     };
     let status = api.status().await.expect("status");
-    let room = status.device_limit as usize - status.devices.len();
+    let Some(limit) = status.device_limit else {
+        eprintln!("skipped: the test account's package has no device limit");
+        return;
+    };
+    // Each run adds up to `limit` new devices, and one person may add 30 a
+    // day: a few runs in a day end in `RateLimited` instead.
+    let room = (limit as usize).saturating_sub(status.devices.len());
     let mut added = Vec::new();
     for _ in 0..room {
         added.push(register(&api, "Kriyon limit test").await);
@@ -361,7 +393,13 @@ async fn the_device_limit_is_refused_as_named() {
     let over = hex(&public_id(&generate_secret_key()));
     let result = api.register(&over, "Kriyon limit test", "macos").await;
     remove(&api, &added.iter().collect::<Vec<_>>()).await;
-    assert_eq!(refused(result), ApiRefusal::DeviceLimit);
+    // Refused as named, in the API's own words with the package's number.
+    match result {
+        Err(ApiError::Refused(ApiRefusal::DeviceLimit, Some(words))) => {
+            assert!(words.contains(&limit.to_string()), "{words}");
+        }
+        other => panic!("expected the device limit in the API's words, got {other:?}"),
+    }
 }
 
 #[tokio::test]
@@ -444,7 +482,7 @@ async fn the_relay_refuses_as_the_contract_says() {
         Ok(())
     );
     remove(&api, &[&one, &other]).await;
-    assert_eq!(refused(api.pass(&one.key).await), ApiRefusal::DeviceRemoved);
+    assert!(removed_or_signed_out(api.pass(&one.key).await));
     tokio::time::sleep(Duration::from_secs(75)).await;
     let fresh = relay_only(one.secret, &url, Some(&pass.pass)).await;
     let fresh_word = relay_word(&fresh, Duration::from_secs(20)).await;

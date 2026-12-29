@@ -11,6 +11,7 @@ import {
 } from "../ipc/bridge.ts";
 import {
   consentLines,
+  paid,
   RELAY_CONSENT_LINE,
   subscribeLabel,
   subscriptionLine,
@@ -48,6 +49,7 @@ const account = (
 ): RelayAccount => ({
   blocked: false,
   deviceLimit: 10,
+  newDeviceLimitReached: false,
   devices: [
     {
       deviceId: "d1",
@@ -82,15 +84,56 @@ test("each subscription state reads in plain words", () => {
     subscriptionLine(
       account({ paidUntil: "2026-12-13T00:00:00.000Z", plan: "monthly", state })
     );
-  expect(subscriptionLine(account())).toBe("No subscription yet.");
+  expect(subscriptionLine(account())).toBe(
+    "No subscription, and no seat from a team."
+  );
   expect(paid("pending")).toBe("A first payment is waiting to be confirmed.");
   expect(paid("active")).toMatch(ACTIVE);
   expect(paid("past_due")).toMatch(DECLINED);
   expect(paid("canceled")).toMatch(CANCELED);
-  expect(paid("expired")).toBe("Expired: the renewal failed.");
+  expect(paid("expired")).toBe(
+    "Ended: the renewal failed, or the paid time ran out after a cancel."
+  );
   expect(subscriptionLine({ ...account(), blocked: true })).toBe(
     "Relay access is suspended for this account."
   );
+});
+
+test("a declined renewal no longer counts as paid", () => {
+  const at = (state: NonNullable<RelayAccount["subscription"]>["state"]) =>
+    paid(
+      account({ paidUntil: "2026-12-13T00:00:00.000Z", plan: "monthly", state })
+    );
+  expect(at("active")).toBe(true);
+  // Cancelled with paid time left; once that runs out the state is expired.
+  expect(at("canceled")).toBe(true);
+  // A declined renewal ends relay access until it is paid: no days of grace.
+  expect(at("past_due")).toBe(false);
+  expect(at("expired")).toBe(false);
+  expect(at("pending")).toBe(false);
+  // No seat: never subscribed, or a team took it back.
+  expect(paid(account())).toBe(false);
+  expect(
+    paid({
+      ...account({ paidUntil: "x", plan: "monthly", state: "active" }),
+      blocked: true,
+    })
+  ).toBe(false);
+});
+
+test("a call that signed this computer out shows it signed out", async () => {
+  // Removed from the relay account on another device: its sign-in is ended
+  // too, so the account read answers "Sign in again".
+  vi.mocked(relayView)
+    .mockResolvedValueOnce(view({ on: true, signedIn: true }))
+    .mockResolvedValue(view({ on: true, problem: "Sign in again" }));
+  vi.mocked(relayAccount).mockRejectedValue("Sign in again");
+  vi.mocked(relayThisDevice).mockResolvedValue({ deviceKey: "ab".repeat(32) });
+  await useRelay.getState().load();
+  const state = useRelay.getState();
+  expect(state.error).toBe("Sign in again");
+  expect(state.view?.signedIn).toBe(false);
+  expect(state.account).toBeNull();
 });
 
 test("the website button subscribes when there is nothing to manage", () => {

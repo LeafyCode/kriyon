@@ -6,7 +6,11 @@
  */
 import { type CSSProperties, useEffect, useState } from "react";
 import { onRelayChanged, type RelayDevice } from "../ipc/bridge.ts";
-import { sameNameNote } from "../remote/relayWords.ts";
+import {
+  deviceCountWords,
+  deviceLimitNotes,
+  sameNameNote,
+} from "../remote/relayWords.ts";
 import {
   paid,
   RECHECK_EVERY_MS,
@@ -52,6 +56,11 @@ const userCodeStyle: CSSProperties = {
 
 const monoStyle: CSSProperties = {
   fontFamily: tokens.font.mono,
+};
+
+/** A line of its own under a row's hint. */
+const hintLineStyle: CSSProperties = {
+  display: "block",
 };
 
 /** Signed out: one action sets the relay up (sign in, register, turn on),
@@ -175,6 +184,13 @@ function RelayDevices() {
   // Two of one name (an old install on the same computer) say when each
   // last used the relay, so the right one is removed.
   const now = Date.now();
+  // The package's limit and the daily limit on new devices, each in its own
+  // words (the relay contract: "Show both limits").
+  const limitNotes = deviceLimitNotes({
+    deviceLimit: account.deviceLimit,
+    newDeviceLimitReached: account.newDeviceLimitReached,
+    used: account.devices.length,
+  });
   return (
     <>
       {account.devices.map((device) => {
@@ -200,7 +216,18 @@ function RelayDevices() {
       })}
       <SettingRow
         control={null}
-        hint={`${account.devices.length} of ${account.deviceLimit} devices.`}
+        hint={
+          <>
+            <span style={hintLineStyle}>
+              {deviceCountWords(account.devices.length, account.deviceLimit)}
+            </span>
+            {limitNotes.map((note) => (
+              <span key={note} style={hintLineStyle}>
+                {note}
+              </span>
+            ))}
+          </>
+        }
         label="Devices on the relay account"
       />
       {removing ? (

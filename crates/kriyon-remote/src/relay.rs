@@ -7,8 +7,12 @@
 use std::time::Duration;
 
 /// How long before a pass expires the endpoint is rebuilt with a new one even
-/// while someone is watching a session.
-pub const FORCE_REBUILD_UNDER: Duration = Duration::from_hours(7 * 24);
+/// while someone is watching a session. A pass lasts three days at most and a
+/// new one is due about daily, so this is its last day.
+pub const FORCE_REBUILD_UNDER: Duration = Duration::from_hours(24);
+
+/// The longest message of the API's that is shown as it is (characters).
+pub const API_WORDS_AT_MOST: usize = 300;
 
 /// A refusal from the `BisBig` API, by its HTTP status and error `code`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -23,8 +27,11 @@ pub enum ApiRefusal {
     DeviceRemoved,
     /// The device isn't registered: register it, then ask again.
     DeviceUnknown,
-    /// The relay account already has 10 devices.
+    /// The person already has every device their package allows.
     DeviceLimit,
+    /// Asked too often, or 30 new devices were added today: wait, never
+    /// ask again in a loop.
+    RateLimited,
     /// The app sent something the API refused: a bug, logged.
     Invalid,
     /// Anything else: the API is down or changed. Keep the pass we have.
@@ -42,12 +49,14 @@ impl ApiRefusal {
             (403, Some("RELAY_DEVICE_REMOVED")) => Self::DeviceRemoved,
             (404, Some("RELAY_DEVICE_UNKNOWN")) => Self::DeviceUnknown,
             (409, Some("RELAY_DEVICE_LIMIT")) => Self::DeviceLimit,
+            (429, _) => Self::RateLimited,
             (400, Some("VALIDATION_ERROR")) => Self::Invalid,
             _ => Self::Unavailable,
         }
     }
 
-    /// What the app tells the person, or `None` when it acts instead.
+    /// What the app tells the person in its own words, or `None` when it
+    /// acts instead. [`Self::shown`] is what they see.
     #[must_use]
     pub fn message(self) -> Option<&'static str> {
         match self {
@@ -55,9 +64,39 @@ impl ApiRefusal {
             Self::NoSubscription => Some("Our relay needs a subscription"),
             Self::AccountBlocked => Some("Relay access is suspended for this account"),
             Self::DeviceRemoved => Some("This device was removed from your relay account"),
-            Self::DeviceLimit => Some("You already use 10 devices. Remove one first"),
+            // No number here: the package's limit is the API's to say.
+            Self::DeviceLimit => {
+                Some("You've used all the devices in your package. Remove one to add another")
+            }
+            Self::RateLimited => Some("Too many tries. Try again later"),
             Self::DeviceUnknown | Self::Invalid | Self::Unavailable => None,
         }
+    }
+
+    /// The API's own `message` for this refusal, when the contract has the
+    /// app show it as it is: the device limit and the rate limit, whose
+    /// words carry the package's number and the daily limit on new devices.
+    /// Only plain text of a few lines' length; `None` for anything else, and
+    /// for every other refusal.
+    #[must_use]
+    pub fn api_words(self, api_message: Option<&str>) -> Option<String> {
+        api_message
+            .filter(|_| matches!(self, Self::DeviceLimit | Self::RateLimited))
+            .map(str::trim)
+            .filter(|text| {
+                !text.is_empty()
+                    && text.chars().count() <= API_WORDS_AT_MOST
+                    && !text.chars().any(char::is_control)
+            })
+            .map(str::to_string)
+    }
+
+    /// What the person sees, given the `message` the API sent with the
+    /// refusal: [`Self::api_words`] when there are any, else ours.
+    #[must_use]
+    pub fn shown(self, api_message: Option<&str>) -> Option<String> {
+        self.api_words(api_message)
+            .or_else(|| self.message().map(str::to_string))
     }
 }
 
@@ -70,7 +109,9 @@ pub enum RelayAction {
     CheckStatus,
     /// Say this device was removed; offer to register it again.
     Removed,
-    /// Say too many devices are connected; try again later.
+    /// Say too many devices are connected (the relay's own ceiling, far
+    /// above any package's limit), or this device has too many links open; try
+    /// again later.
     RetryLater,
     /// The relay turned the pass away before its handshake (HTTP 401): a
     /// bug at the pass issuer's end. Report it; a new pass wouldn't help, so no loop.
@@ -96,7 +137,10 @@ impl RelayAction {
     /// What the relay's connection status calls for: its refusal `reason`,
     /// else the text of its last `error`. A refusal before the handshake has
     /// no reason, only an HTTP 401 in the upgrade error; any other error is the
-    /// network's, which iroh retries by itself, so it calls for nothing.
+    /// network's, which iroh retries by itself, so it calls for nothing. That
+    /// includes the HTTP 503 of a relay that has just started and hasn't
+    /// loaded its block list yet: the pass is fine, and a new one wouldn't
+    /// help.
     #[must_use]
     pub fn from_status(reason: Option<&str>, error: Option<&str>) -> Option<Self> {
         match (reason, error) {
@@ -346,9 +390,13 @@ mod tests {
             (403, Some("RELAY_DEVICE_REMOVED"), ApiRefusal::DeviceRemoved),
             (404, Some("RELAY_DEVICE_UNKNOWN"), ApiRefusal::DeviceUnknown),
             (409, Some("RELAY_DEVICE_LIMIT"), ApiRefusal::DeviceLimit),
+            (429, Some("RATE_LIMITED"), ApiRefusal::RateLimited),
             (400, Some("VALIDATION_ERROR"), ApiRefusal::Invalid),
             // A 401 means signed out whatever its body says.
             (401, None, ApiRefusal::SignedOut),
+            // A 429 means slow down whatever its body says: something in
+            // front of the API may have answered.
+            (429, None, ApiRefusal::RateLimited),
             (500, Some("INTERNAL"), ApiRefusal::Unavailable),
             (503, None, ApiRefusal::Unavailable),
             (403, Some("SOMETHING_NEW"), ApiRefusal::Unavailable),
@@ -368,9 +416,14 @@ mod tests {
             ApiRefusal::NoSubscription.message(),
             Some("Our relay needs a subscription")
         );
+        // No number of our own: the package's limit is the API's to say.
         assert_eq!(
             ApiRefusal::DeviceLimit.message(),
-            Some("You already use 10 devices. Remove one first")
+            Some("You've used all the devices in your package. Remove one to add another")
+        );
+        assert_eq!(
+            ApiRefusal::RateLimited.message(),
+            Some("Too many tries. Try again later")
         );
         assert_eq!(
             ApiRefusal::DeviceRemoved.message(),
@@ -386,6 +439,57 @@ mod tests {
             None,
             "acted on, not shown"
         );
+    }
+
+    #[test]
+    fn the_device_limit_and_the_rate_limit_are_said_in_the_apis_own_words() {
+        // They carry the package's number and the day's count, which only the
+        // API knows.
+        let limit = "You've used all 25 devices in your package. Remove one to add another. \
+                     Need more than 25 devices per person? Contact us.";
+        assert_eq!(
+            ApiRefusal::DeviceLimit.shown(Some(limit)).as_deref(),
+            Some(limit)
+        );
+        let daily = "You've added 30 devices today. Try again tomorrow.";
+        assert_eq!(
+            ApiRefusal::RateLimited.shown(Some(daily)).as_deref(),
+            Some(daily)
+        );
+        // Without them, ours.
+        assert_eq!(
+            ApiRefusal::RateLimited.shown(None).as_deref(),
+            ApiRefusal::RateLimited.message()
+        );
+        assert_eq!(
+            ApiRefusal::DeviceLimit.shown(Some("  ")).as_deref(),
+            ApiRefusal::DeviceLimit.message()
+        );
+        // Any other refusal keeps the contract's words, whatever the body says.
+        assert_eq!(
+            ApiRefusal::NoSubscription
+                .shown(Some("Payment required"))
+                .as_deref(),
+            ApiRefusal::NoSubscription.message()
+        );
+        assert_eq!(ApiRefusal::DeviceUnknown.shown(Some("x")), None);
+        assert_eq!(ApiRefusal::NoSubscription.api_words(Some("x")), None);
+    }
+
+    #[test]
+    fn an_api_message_that_isnt_plain_short_text_is_not_shown() {
+        let ours = ApiRefusal::RateLimited.message();
+        for bad in [
+            "line one\nline two".to_string(),
+            "bell\u{7}".to_string(),
+            "x".repeat(API_WORDS_AT_MOST + 1),
+        ] {
+            assert_eq!(
+                ApiRefusal::RateLimited.shown(Some(&bad)).as_deref(),
+                ours,
+                "{bad:?}"
+            );
+        }
     }
 
     #[test]
@@ -433,9 +537,11 @@ mod tests {
 
     #[test]
     fn the_endpoint_is_rebuilt_at_a_quiet_moment_or_when_the_pass_runs_low() {
-        let week = FORCE_REBUILD_UNDER.as_secs();
+        // A pass lasts three days at most; the last day forces the rebuild.
+        assert_eq!(FORCE_REBUILD_UNDER, Duration::from_hours(24));
+        let day = FORCE_REBUILD_UNDER.as_secs();
         let now = 1_000_000;
-        let far = Some(now + 20 * 24 * 3600);
+        let far = Some(now + 2 * 24 * 3600);
         assert!(!rebuild_due(now, far, false, true), "nothing newer");
         assert!(rebuild_due(now, far, true, true), "newer, and quiet");
         assert!(
@@ -443,8 +549,8 @@ mod tests {
             "newer, but someone watches"
         );
         assert!(
-            rebuild_due(now, Some(now + week - 1), true, false),
-            "under a week left"
+            rebuild_due(now, Some(now + day - 1), true, false),
+            "under a day left"
         );
         assert!(rebuild_due(now, None, true, false), "no pass in use yet");
     }
@@ -495,6 +601,18 @@ mod tests {
             RelayAction::from_status(None, Some("connection timed out")),
             None
         );
+        // A relay that has just started answers 503 until it has its block
+        // list: nothing is wrong with the pass, and iroh tries again itself.
+        for starting in [
+            "dial: Unexpected status during upgrade: 503 Service Unavailable",
+            "Failed to connect to relay server: unable to connect: expected HTTP 101 Switching Protocols, got status code 503",
+        ] {
+            assert_eq!(
+                RelayAction::from_status(None, Some(starting)),
+                None,
+                "{starting}"
+            );
+        }
         assert_eq!(RelayAction::from_status(None, None), None, "connected");
     }
 }

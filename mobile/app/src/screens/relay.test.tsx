@@ -35,6 +35,7 @@ const MANAGED_THERE = /^Subscriptions are managed on your computer\./;
 const native = jest.mocked(KriyonNative);
 const BUY = /Subscribe|Manage/;
 const ACTIVE = /^Active, renews automatically/;
+const PACKAGE_LIMIT = /in your package/;
 
 const view = (over: Partial<PhoneRelay> = {}): PhoneRelay => ({
   available: true,
@@ -155,14 +156,89 @@ test("signed in, it shows the subscription only, with no way to buy", async () =
   native.relayAccount.mockResolvedValue({
     blocked: false,
     deviceLimit: 10,
+    newDeviceLimitReached: false,
     devices: [],
     paidUntil: null,
     state: null,
   });
   await render(<RelaySection />);
-  expect(await screen.findByText("No subscription yet.")).toBeOnTheScreen();
+  expect(
+    await screen.findByText("No subscription, and no seat from a team.")
+  ).toBeOnTheScreen();
   expect(screen.queryByText(BUY)).toBeNull();
   expect(screen.getByText(MANAGED_THERE)).toBeOnTheScreen();
+});
+
+test("the devices used are out of the package's own limit, and both limits show", async () => {
+  const device = (n: number) => ({
+    deviceId: `d${n}`,
+    deviceKey: String(n).repeat(64),
+    lastPassAt: null,
+    name: `Phone ${n}`,
+    platform: "ios",
+    thisPhone: n === 1,
+  });
+  native.relay.mockResolvedValue(view({ on: true, signedIn: true }));
+  native.relayAccount.mockResolvedValue({
+    blocked: false,
+    deviceLimit: 25,
+    devices: [device(1), device(2)],
+    newDeviceLimitReached: false,
+    paidUntil: "2027-11-14T00:00:00Z",
+    state: "active",
+  });
+  await render(<RelaySection />);
+  expect(await screen.findByText("2 of 25 devices.")).toBeOnTheScreen();
+  expect(screen.queryByText(PACKAGE_LIMIT)).toBeNull();
+
+  // At the package's limit, and past the day's limit on new devices: each in
+  // its own words, with the package's number.
+  native.relayAccount.mockResolvedValue({
+    blocked: false,
+    deviceLimit: 2,
+    devices: [device(1), device(2)],
+    newDeviceLimitReached: true,
+    paidUntil: "2027-11-14T00:00:00Z",
+    state: "active",
+  });
+  await useRelay.getState().load();
+  expect(
+    await screen.findByText(
+      "You've used all 2 devices in your package. Remove one to add another. Need more than 2 devices per person? Contact us."
+    )
+  ).toBeOnTheScreen();
+  expect(
+    screen.getByText("You've added 30 devices today. Try again tomorrow.")
+  ).toBeOnTheScreen();
+
+  // A package with no limit says so.
+  native.relayAccount.mockResolvedValue({
+    blocked: false,
+    deviceLimit: null,
+    devices: [device(1), device(2)],
+    newDeviceLimitReached: false,
+    paidUntil: "2027-11-14T00:00:00Z",
+    state: "active",
+  });
+  await useRelay.getState().load();
+  expect(
+    await screen.findByText("2 devices. Your package sets no limit.")
+  ).toBeOnTheScreen();
+});
+
+test("a phone removed from the relay account is shown signed out, to sign in again", async () => {
+  // Removing a device also ends its sign-in: the next call answers
+  // "Sign in again", and Rust forgets the token.
+  native.relay
+    .mockResolvedValueOnce(view({ on: true, signedIn: true }))
+    .mockResolvedValue(view({ on: true, problem: "Sign in again" }));
+  native.relayAccount.mockRejectedValue(new Error("Sign in again"));
+  await render(<RelaySection />);
+  expect(
+    await screen.findByRole("button", { name: "Sign in" })
+  ).toBeOnTheScreen();
+  expect(screen.getByText("Sign in again")).toBeOnTheScreen();
+  expect(screen.queryByRole("switch", { name: "Our relay" })).toBeNull();
 });
 
 test("a long subscription line can't squeeze its label to nothing", async () => {
@@ -173,6 +249,7 @@ test("a long subscription line can't squeeze its label to nothing", async () => 
   native.relayAccount.mockResolvedValue({
     blocked: false,
     deviceLimit: 10,
+    newDeviceLimitReached: false,
     devices: [],
     paidUntil: "2027-11-14T00:00:00Z",
     state: "active",
@@ -192,6 +269,7 @@ test("turning the relay off asks Rust, and a refusal shows in its words", async 
   native.relayAccount.mockResolvedValue({
     blocked: false,
     deviceLimit: 10,
+    newDeviceLimitReached: false,
     devices: [],
     paidUntil: null,
     state: null,
@@ -266,6 +344,7 @@ test("turning the relay on reads the account again; a reload keeps the old until
   const account = {
     blocked: false,
     deviceLimit: 10,
+    newDeviceLimitReached: false,
     devices: [],
     paidUntil: null,
     state: null,
@@ -274,7 +353,7 @@ test("turning the relay on reads the account again; a reload keeps the old until
   native.relayAccount.mockResolvedValue(account);
   native.relaySetOn.mockResolvedValue(view({ on: true, signedIn: true }));
   await render(<RelaySection />);
-  await screen.findByText("No subscription yet.");
+  await screen.findByText("No subscription, and no seat from a team.");
   native.relayAccount.mockResolvedValue({
     ...account,
     state: "active",
@@ -367,6 +446,7 @@ test("a computer on the relay account that isn't paired here can be paired witho
   native.relayAccount.mockResolvedValue({
     blocked: false,
     deviceLimit: 10,
+    newDeviceLimitReached: false,
     devices: [
       {
         deviceId: "d1",
@@ -418,6 +498,7 @@ test("two computers of one name on the account say when each last used the relay
   native.relayAccount.mockResolvedValue({
     blocked: false,
     deviceLimit: 10,
+    newDeviceLimitReached: false,
     devices: [
       {
         deviceId: "d1",
@@ -460,6 +541,7 @@ test("a computer already paired here isn't offered again", async () => {
   native.relayAccount.mockResolvedValue({
     blocked: false,
     deviceLimit: 10,
+    newDeviceLimitReached: false,
     devices: [
       {
         deviceId: "d1",

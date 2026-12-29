@@ -45,7 +45,8 @@ export interface PhoneRelay {
 /** The relay account, status only (Rust `RelayAccount`). */
 export interface RelayAccount {
   blocked: boolean;
-  deviceLimit: number;
+  /** How many devices the package allows; null: no limit. Never assumed. */
+  deviceLimit: number | null;
   devices: {
     deviceId: string;
     /** Its endpoint id (64 hex). */
@@ -56,8 +57,13 @@ export interface RelayAccount {
     platform: string;
     thisPhone: boolean;
   }[];
+  /** 30 new devices were added in the last day: a new one is refused. */
+  newDeviceLimitReached: boolean;
   paidUntil: string | null;
-  /** `pending | active | past_due | canceled | expired`; null: never subscribed. */
+  /**
+   * `pending | active | past_due | canceled | expired`; null: no seat (never
+   * subscribed, or a team took the seat back).
+   */
   state: string | null;
 }
 

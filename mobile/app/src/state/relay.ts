@@ -73,6 +73,20 @@ export const useRelay = create<RelayStore>((set, get) => {
       set({ error: null });
     } catch (error) {
       set({ error: wordsOf(error) });
+      // The refusal may have signed this phone out (its sign-in ran out, or
+      // it was removed from the relay account, which ends its sign-in): show
+      // the relay as Rust has it now.
+      try {
+        const view = await KriyonNative.relay();
+        if (view) {
+          set({ view });
+          if (!view.signedIn) {
+            set({ account: null });
+          }
+        }
+      } catch {
+        // What is shown stays: the call's own error is already kept.
+      }
     }
   }
 

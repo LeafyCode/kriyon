@@ -63,6 +63,17 @@ export const useRelay = create<RelayStore>((set, get) => {
       set({ error: null });
     } catch (error) {
       set({ error: failureMessage(error) });
+      // The refusal may have signed this computer out (its sign-in ran out,
+      // or it was removed from the relay account, which ends its sign-in):
+      // show the relay as Rust has it now.
+      try {
+        const view = await relayView();
+        if (view) {
+          set({ view });
+        }
+      } catch {
+        // What is shown stays: the command's own error is already kept.
+      }
     }
   }
 
@@ -141,13 +152,13 @@ export const useRelay = create<RelayStore>((set, get) => {
   };
 });
 
-/** Whether the account's subscription gives passes now. */
+/**
+ * Whether the account's subscription gives passes now. A declined renewal
+ * (`past_due`) doesn't: the relay contract ends access until it is paid.
+ */
 export function paid(account: RelayAccount): boolean {
   const state = account.subscription?.state;
-  return (
-    !account.blocked &&
-    (state === "active" || state === "past_due" || state === "canceled")
-  );
+  return !account.blocked && (state === "active" || state === "canceled");
 }
 
 /** Said on the consent screen while our relay is on. */
