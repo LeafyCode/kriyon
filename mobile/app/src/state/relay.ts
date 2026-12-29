@@ -62,6 +62,11 @@ export const useRelay = create<RelayStore>((set, get) => {
   async function readAccount(): Promise<void> {
     if (get().view?.signedIn) {
       set({ account: await KriyonNative.relayAccount() });
+      // The account just read may have ended a limit Rust still reported
+      // (a device was removed, the day moved on).
+      if (get().view?.problem) {
+        set({ view: await KriyonNative.relay() });
+      }
     } else {
       set({ account: null });
     }

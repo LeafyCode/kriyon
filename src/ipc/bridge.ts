@@ -1978,7 +1978,13 @@ export interface RelayView {
    * The kind of `problem` (Rust `ProblemKind`): what the settings decide
    * by, never its words. After `signInExpired` a new code is the way on.
    */
-  problemKind: "api" | "relay" | "signInDenied" | "signInExpired" | null;
+  problemKind:
+    | "api"
+    | "rateLimited"
+    | "relay"
+    | "signInDenied"
+    | "signInExpired"
+    | null;
   signedIn: boolean;
   signIn: RelaySignIn | null;
 }

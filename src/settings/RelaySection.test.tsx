@@ -38,6 +38,7 @@ const ACTIVE = /^Active, renews automatically/;
 const THIS_MAC = /This Mac \(this computer\)/;
 const PHONE = /^Phone/;
 const PACKAGE_LIMIT = /in your package/;
+const GO_THROUGH = /go through our relay/;
 
 const view = (over: Partial<RelayView> = {}): RelayView => ({
   available: true,
@@ -185,6 +186,25 @@ test("a package with no device limit says so", async () => {
   expect(
     await screen.findByText("2 devices. Your package sets no limit.")
   ).toBeInTheDocument();
+});
+
+test("on with a declined renewal, the switch doesn't claim the relay works", async () => {
+  vi.mocked(relayView).mockResolvedValue(view({ on: true, signedIn: true }));
+  vi.mocked(relayAccount).mockResolvedValue({
+    ...account,
+    subscription: {
+      paidUntil: "2026-12-13T00:00:00.000Z",
+      plan: "monthly",
+      state: "past_due",
+    },
+  });
+  render(<RelaySection />);
+  expect(
+    await screen.findByText(
+      "On, but it can't be used until the subscription below is in order."
+    )
+  ).toBeInTheDocument();
+  expect(screen.queryByText(GO_THROUGH)).not.toBeInTheDocument();
 });
 
 test("the package's limit and the daily limit each show in their own words", async () => {

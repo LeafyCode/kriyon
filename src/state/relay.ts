@@ -36,7 +36,7 @@ interface RelayStore {
    * relay turns on by itself once the subscription starts. */
   openSubscriptions: () => Promise<void>;
   /** Signed in, off, not paid: read the account again, and turn the relay
-   * on if it is paid now (back from the website). */
+   * on if a subscription started (back from the website). */
   recheck: () => Promise<void>;
   removeDevice: (deviceId: string) => Promise<void>;
   setOn: (on: boolean) => Promise<void>;
@@ -69,7 +69,7 @@ export const useRelay = create<RelayStore>((set, get) => {
       try {
         const view = await relayView();
         if (view) {
-          set({ view });
+          set(view.signedIn ? { view } : { account: null, view });
         }
       } catch {
         // What is shown stays: the command's own error is already kept.
@@ -77,12 +77,21 @@ export const useRelay = create<RelayStore>((set, get) => {
     }
   }
 
+  /** Read the account, and with it the relay when it reported a problem: the
+   * account's reply may have ended that (a device was removed, the day moved
+   * on). Every read of the account goes through here. */
+  async function readStatus(): Promise<RelayAccount> {
+    const account = await relayAccount();
+    set({ account });
+    if (get().view?.problem) {
+      set({ view: await relayView() });
+    }
+    return account;
+  }
+
   async function readAccount(): Promise<void> {
-    const [account, me] = await Promise.all([
-      relayAccount(),
-      relayThisDevice(),
-    ]);
-    set({ account, thisDeviceKey: me.deviceKey });
+    const [, me] = await Promise.all([readStatus(), relayThisDevice()]);
+    set({ thisDeviceKey: me.deviceKey });
   }
 
   return {
@@ -113,20 +122,27 @@ export const useRelay = create<RelayStore>((set, get) => {
       if (!(view?.signedIn && !view.on) || (account && paid(account))) {
         return;
       }
+      const turnOn = turnsOnOncePaid(account);
       await attempt(async () => {
-        const fresh = await relayAccount();
-        set({ account: fresh });
-        if (!paid(fresh)) {
+        if (!paid(await readStatus())) {
           return;
         }
-        set({ watchUntil: null, view: await relaySetEnabled(true) });
+        set({ watchUntil: null });
+        if (!turnOn) {
+          return;
+        }
+        set({ view: await relaySetEnabled(true) });
         await readAccount();
       });
+      // The contract: told to slow down, never ask again in a loop.
+      if (get().view?.problemKind === "rateLimited") {
+        set({ watchUntil: null });
+      }
     },
     removeDevice: (deviceId) =>
       attempt(async () => {
         await relayRemoveDevice(deviceId);
-        set({ account: await relayAccount() });
+        await readStatus();
       }),
     setOn: (on) =>
       attempt(async () => {
@@ -159,6 +175,15 @@ export const useRelay = create<RelayStore>((set, get) => {
 export function paid(account: RelayAccount): boolean {
   const state = account.subscription?.state;
   return !account.blocked && (state === "active" || state === "canceled");
+}
+
+/**
+ * Whether the relay, off now, turns on by itself once `account` is paid. Off
+ * with a declined renewal, the person turned it off: the payment going through
+ * after all is no reason to turn it on again.
+ */
+export function turnsOnOncePaid(account: RelayAccount | null): boolean {
+  return account?.subscription?.state !== "past_due";
 }
 
 /** Said on the consent screen while our relay is on. */

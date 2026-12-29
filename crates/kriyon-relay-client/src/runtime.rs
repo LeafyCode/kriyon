@@ -6,6 +6,8 @@
 //! Kept free of Tauri types so it is tested against a fake API; `relay_cmd`
 //! wires it to the app, its endpoint and its windows.
 
+use std::time::{Duration, SystemTime};
+
 use kriyon_remote::message::SignInAnswer;
 use kriyon_remote::relay::{parse_utc, pass_due, ApiRefusal, RelayAction, SignInPoll};
 use kriyon_remote_link::RelayAccess;
@@ -132,6 +134,10 @@ impl std::fmt::Debug for Saved {
     }
 }
 
+/// After this long, a "slow down" that wasn't the daily limit on new devices
+/// is over: the contract's other limits run by the hour.
+const HOURLY_LIMIT_OVER: Duration = Duration::from_hours(1);
+
 /// What went wrong last, as the person sees it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum RelayProblem {
@@ -153,6 +159,8 @@ pub enum RelayProblem {
 #[serde(rename_all = "camelCase")]
 pub enum ProblemKind {
     Api,
+    /// The API said to slow down: ask no more by itself.
+    RateLimited,
     Relay,
     SignInDenied,
     SignInExpired,
@@ -163,10 +171,29 @@ impl RelayProblem {
     #[must_use]
     pub fn kind(&self) -> ProblemKind {
         match self {
+            Self::Api(ApiRefusal::RateLimited, _) => ProblemKind::RateLimited,
             Self::Api(..) => ProblemKind::Api,
             Self::Relay(_) => ProblemKind::Relay,
             Self::SignInDenied => ProblemKind::SignInDenied,
             Self::SignInExpired => ProblemKind::SignInExpired,
+        }
+    }
+
+    /// Whether `status` shows this no longer holds: the package has room
+    /// again, or a new device may be added again. A "slow down" doesn't say
+    /// which limit it was and the status tells only the day's, so one met
+    /// `rate_limited_for` ago stays until the hour's is over too. Every other
+    /// problem ends with what caused it (a pass that came, a new sign-in).
+    fn settled_by(&self, status: &RelayStatus, rate_limited_for: Option<Duration>) -> bool {
+        match self {
+            Self::Api(ApiRefusal::DeviceLimit, _) => status
+                .device_limit
+                .is_none_or(|limit| status.devices.len() < limit as usize),
+            Self::Api(ApiRefusal::RateLimited, _) => {
+                !status.new_device_limit_reached
+                    && rate_limited_for.is_some_and(|time| time >= HOURLY_LIMIT_OVER)
+            }
+            _ => false,
         }
     }
 
@@ -253,6 +280,8 @@ struct State {
     saved: Option<Saved>,
     sign_in: Option<SignInView>,
     problem: Option<RelayProblem>,
+    /// When the API last said to slow down ([`HOURLY_LIMIT_OVER`]).
+    rate_limited_at: Option<SystemTime>,
 }
 
 /// The words for a call that didn't give its answer.
@@ -372,6 +401,9 @@ impl RelayRuntime {
                     .await;
             }
             ApiError::Refused(refusal, words) => {
+                if *refusal == ApiRefusal::RateLimited {
+                    self.state.lock().await.rate_limited_at = Some(SystemTime::now());
+                }
                 self.set_problem(Some(RelayProblem::Api(*refusal, words.clone())))
                     .await;
             }
@@ -687,14 +719,22 @@ impl RelayRuntime {
         self.fetch_pass(device, false).await.is_ok()
     }
 
-    /// The relay account's subscription and devices.
+    /// The relay account's subscription and devices. A device or daily limit
+    /// they show is over is no longer the problem.
     ///
     /// # Errors
     /// Not signed in, or the API refused or can't be reached.
     pub async fn account(&self) -> Result<RelayStatus, String> {
         let result = self.signed_in_api().await?.status().await;
-        if let Err(error) = &result {
-            self.refused(error).await;
+        match &result {
+            Ok(status) => {
+                let mut state = self.state.lock().await;
+                let limited_for = state.rate_limited_at.and_then(|at| at.elapsed().ok());
+                state
+                    .problem
+                    .take_if(|problem| problem.settled_by(status, limited_for));
+            }
+            Err(error) => self.refused(error).await,
         }
         result.map_err(|e| error_text(&e))
     }
@@ -747,6 +787,7 @@ impl RelayRuntime {
 #[cfg(test)]
 mod tests {
     use std::sync::{Arc, Mutex as StdMutex};
+    use std::time::SystemTime;
 
     use super::*;
     use crate::api::test_api::{fake_api, run, TEST_PASS};
@@ -1347,6 +1388,103 @@ mod tests {
             assert_eq!(
                 relay.set_on(true, &device()).await,
                 Err("Too many tries. Try again later".to_string())
+            );
+        });
+    }
+
+    /// A status reply with `used` of `limit` devices.
+    fn status_reply(used: usize, limit: &str, daily: bool) -> String {
+        let devices = vec![DEVICE_REPLY_BODY; used].join(",");
+        format!(
+            r#"{{"data":{{"subscription":null,"devices":[{devices}],"deviceLimit":{limit},"newDeviceLimitReached":{daily},"blocked":false}},"meta":{{}}}}"#
+        )
+    }
+
+    const DEVICE_REPLY_BODY: &str =
+        r#"{"deviceId":"d1","deviceKey":"k","name":"Mac","platform":"macos"}"#;
+
+    /// A signed-in relay whose turning on was refused with `code` (HTTP
+    /// `http`), and whose status answers `status`.
+    fn limited(http: u16, code: &str, status: String) -> RelayRuntime {
+        let refusal =
+            format!(r#"{{"error":{{"code":"{code}","message":"Limit words","details":null}}}}"#);
+        let (base, _) = fake_api(move |line, _| match line {
+            "POST /api/v1/kriyon-relay/devices" => (http, refusal.clone()),
+            "GET /api/v1/kriyon-relay/status" => (200, status.clone()),
+            _ => (404, "{}".into()),
+        });
+        let relay = signed_in(&base, &Memory::default(), false);
+        run(async {
+            assert!(relay.set_on(true, &device()).await.is_err());
+            assert!(relay.view().await.problem.is_some(), "said");
+        });
+        relay
+    }
+
+    #[test]
+    fn a_limit_is_no_longer_said_once_the_status_shows_room() {
+        for (http, code, status, stays) in [
+            (409, "RELAY_DEVICE_LIMIT", status_reply(2, "2", false), true),
+            (
+                409,
+                "RELAY_DEVICE_LIMIT",
+                status_reply(1, "2", false),
+                false,
+            ),
+            (
+                409,
+                "RELAY_DEVICE_LIMIT",
+                status_reply(2, "null", false),
+                false,
+            ),
+            (429, "RATE_LIMITED", status_reply(1, "2", true), true),
+            (429, "RATE_LIMITED", status_reply(1, "2", false), false),
+        ] {
+            let relay = limited(http, code, status.clone());
+            run(async {
+                // Long enough ago for the hour's limit to be over.
+                relay.state.lock().await.rate_limited_at =
+                    Some(SystemTime::now() - HOURLY_LIMIT_OVER);
+                relay.account().await.expect("status");
+                assert_eq!(
+                    relay.view().await.problem.is_some(),
+                    stays,
+                    "{code}: {status}"
+                );
+            });
+        }
+    }
+
+    #[test]
+    fn a_rate_limit_just_met_stays_though_the_days_limit_isnt_reached() {
+        // It may be the hour's limit on adding and removing, which the
+        // status says nothing about: dropping it would leave the relay off
+        // with no reason given.
+        let relay = limited(429, "RATE_LIMITED", status_reply(1, "2", false));
+        run(async {
+            relay.account().await.expect("status");
+            assert!(relay.view().await.problem.is_some());
+        });
+    }
+
+    #[test]
+    fn another_problem_stays_when_the_status_is_read() {
+        let relay = limited(402, "RELAY_NO_SUBSCRIPTION", status_reply(0, "2", false));
+        run(async {
+            relay.account().await.expect("status");
+            assert!(relay.view().await.problem.is_some());
+        });
+    }
+
+    #[test]
+    fn a_rate_limit_is_a_kind_of_its_own_so_the_settings_stop_asking() {
+        let relay = limited(429, "RATE_LIMITED", status_reply(0, "2", true));
+        run(async {
+            let view = relay.view().await;
+            assert_eq!(view.problem_kind, Some(ProblemKind::RateLimited));
+            assert_eq!(
+                serde_json::to_value(&view).expect("json")["problemKind"],
+                "rateLimited"
             );
         });
     }

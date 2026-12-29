@@ -5,7 +5,11 @@
  * the pass and decides.
  */
 import { type CSSProperties, useEffect, useState } from "react";
-import { onRelayChanged, type RelayDevice } from "../ipc/bridge.ts";
+import {
+  onRelayChanged,
+  type RelayAccount,
+  type RelayDevice,
+} from "../ipc/bridge.ts";
 import {
   deviceCountWords,
   deviceLimitNotes,
@@ -17,6 +21,7 @@ import {
   SAME_ACCOUNT_NOTE,
   subscribeLabel,
   subscriptionLine,
+  turnsOnOncePaid,
   useRelay,
 } from "../state/relay.ts";
 import { button } from "../theme/recipes.ts";
@@ -247,6 +252,17 @@ function RelayDevices() {
   );
 }
 
+/** What the relay's switch does as it stands. On without a subscription in
+ * order, it is not claimed to work: the subscription's row says why. */
+function switchHint(on: boolean, account: RelayAccount | null): string {
+  if (!on) {
+    return "Off: devices reach this computer directly only.";
+  }
+  return account === null || paid(account)
+    ? "On: devices that can't reach this computer directly go through our relay."
+    : "On, but it can't be used until the subscription below is in order.";
+}
+
 /** Signed in: the switch, the subscription and the devices. */
 function SignedInBlock({ on }: { on: boolean }) {
   const account = useRelay((state) => state.account);
@@ -260,7 +276,9 @@ function SignedInBlock({ on }: { on: boolean }) {
         <div style={blockStyle}>
           <span style={rowHintStyle}>{subscriptionLine(account)}</span>
           <span style={rowHintStyle}>
-            Kriyon turns the relay on as soon as your subscription starts.
+            {turnsOnOncePaid(account)
+              ? "Kriyon turns the relay on as soon as your subscription starts."
+              : "Once it is paid, turn the relay on with its switch."}
           </span>
           <div style={actionsStyle}>
             <button
@@ -286,11 +304,7 @@ function SignedInBlock({ on }: { on: boolean }) {
             }}
           />
         }
-        hint={
-          on
-            ? "On: devices that can't reach this computer directly go through our relay."
-            : "Off: devices reach this computer directly only."
-        }
+        hint={switchHint(on, account)}
         label="Our relay"
       />
       <SettingRow

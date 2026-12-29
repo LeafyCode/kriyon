@@ -38,7 +38,7 @@ export function subscriptionWords(facts: SubscriptionFacts): string {
       return `Active, renews automatically. Paid until ${day(facts.paidUntil)}.`;
     case "past_due":
       // A declined renewal ends relay access until it is paid (the contract).
-      return "A renewal payment was declined, so our relay is off until it is paid. It is tried again for a few days.";
+      return "A renewal payment was declined, so our relay can't be used until it is paid. It is tried again for a few days.";
     case "canceled":
       return `Canceled. Paid time until ${day(facts.paidUntil)} still counts.`;
     case "expired":

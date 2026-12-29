@@ -68,6 +68,7 @@ beforeEach(() => {
     error: null,
     thisDeviceKey: null,
     view: null,
+    watchUntil: null,
   });
 });
 
@@ -134,6 +135,89 @@ test("a call that signed this computer out shows it signed out", async () => {
   expect(state.error).toBe("Sign in again");
   expect(state.view?.signedIn).toBe(false);
   expect(state.account).toBeNull();
+});
+
+const subscribed = (state: "active" | "past_due" | "expired") =>
+  account({ paidUntil: "2026-12-13T00:00:00.000Z", plan: "monthly", state });
+
+test("removing this computer from the account forgets the account's devices", async () => {
+  useRelay.setState({
+    account: subscribed("active"),
+    view: view({ on: true, signedIn: true }),
+  });
+  vi.mocked(relayRemoveDevice).mockResolvedValue(undefined);
+  vi.mocked(relayAccount).mockRejectedValue("Sign in again");
+  vi.mocked(relayView).mockResolvedValue(view({ problem: "Sign in again" }));
+  await useRelay.getState().removeDevice("d1");
+  expect(useRelay.getState().view?.signedIn).toBe(false);
+  expect(useRelay.getState().account).toBeNull();
+});
+
+test("removing a device reads the relay again, so a limit it freed is no longer said", async () => {
+  useRelay.setState({
+    account: subscribed("active"),
+    view: view({ problem: "You've used all 2 devices", signedIn: true }),
+  });
+  vi.mocked(relayRemoveDevice).mockResolvedValue(undefined);
+  vi.mocked(relayAccount).mockResolvedValue(subscribed("active"));
+  vi.mocked(relayView).mockResolvedValue(view({ signedIn: true }));
+  await useRelay.getState().removeDevice("d2");
+  expect(useRelay.getState().view?.problem).toBeNull();
+});
+
+test("a load shows the problem as it stands after the account was read", async () => {
+  vi.mocked(relayView)
+    .mockResolvedValueOnce(view({ problem: "Try tomorrow", signedIn: true }))
+    .mockResolvedValue(view({ signedIn: true }));
+  vi.mocked(relayAccount).mockResolvedValue(subscribed("active"));
+  vi.mocked(relayThisDevice).mockResolvedValue({ deviceKey: "ab".repeat(32) });
+  await useRelay.getState().load();
+  expect(useRelay.getState().view?.problem).toBeNull();
+});
+
+test("a new subscription turns the relay on; a renewal that went through after all doesn't", async () => {
+  vi.mocked(relayAccount).mockResolvedValue(subscribed("active"));
+  vi.mocked(relayThisDevice).mockResolvedValue({ deviceKey: "ab".repeat(32) });
+  vi.mocked(relayView).mockResolvedValue(view({ on: true, signedIn: true }));
+  vi.mocked(relaySetEnabled).mockResolvedValue(
+    view({ on: true, signedIn: true })
+  );
+
+  // The person turned it off, then a renewal was declined and later paid.
+  useRelay.setState({
+    account: subscribed("past_due"),
+    view: view({ signedIn: true }),
+  });
+  await useRelay.getState().recheck();
+  expect(relaySetEnabled).not.toHaveBeenCalled();
+  expect(useRelay.getState().account?.subscription?.state).toBe("active");
+
+  useRelay.setState({
+    account: subscribed("expired"),
+    view: view({ signedIn: true }),
+  });
+  await useRelay.getState().recheck();
+  expect(relaySetEnabled).toHaveBeenCalledWith(true);
+});
+
+test("told to slow down, it stops checking for the subscription", async () => {
+  const waiting = Date.now() + 60_000;
+  useRelay.setState({
+    account: account(),
+    view: view({ signedIn: true }),
+    watchUntil: waiting,
+  });
+  // A failed connection is no reason to stop.
+  vi.mocked(relayAccount).mockRejectedValue("Can't reach our relay's service");
+  vi.mocked(relayView).mockResolvedValue(view({ signedIn: true }));
+  await useRelay.getState().recheck();
+  expect(useRelay.getState().watchUntil).toBe(waiting);
+
+  vi.mocked(relayView).mockResolvedValue(
+    view({ problemKind: "rateLimited", signedIn: true })
+  );
+  await useRelay.getState().recheck();
+  expect(useRelay.getState().watchUntil).toBeNull();
 });
 
 test("the website button subscribes when there is nothing to manage", () => {

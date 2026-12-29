@@ -233,7 +233,7 @@ in, or what a paired device did.
     number is your package's.
   - "You've added 30 devices today. Try again tomorrow.": one person can add 30 new devices
     in a day. A device you used before still works.
-  - "Too many tries. Try again later": wait a while; Kriyon doesn't keep asking.
+  - "Too many tries. Try again later": wait a while, then try again.
   - "Too many of your devices, or too many links from this one, are connected through our
     relay. Kriyon tries again later": nothing to do, it retries.
   - "Can't reach our relay's service. Try again later": the service is down or out of reach.

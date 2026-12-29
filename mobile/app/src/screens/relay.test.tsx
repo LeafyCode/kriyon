@@ -226,6 +226,27 @@ test("the devices used are out of the package's own limit, and both limits show"
   ).toBeOnTheScreen();
 });
 
+test("a limit the account shows is over is no longer said", async () => {
+  native.relay
+    .mockResolvedValueOnce(
+      view({ on: true, problem: "Try again tomorrow.", signedIn: true })
+    )
+    .mockResolvedValue(view({ on: true, signedIn: true }));
+  native.relayAccount.mockResolvedValue({
+    blocked: false,
+    deviceLimit: 10,
+    devices: [],
+    newDeviceLimitReached: false,
+    paidUntil: "2027-11-14T00:00:00Z",
+    state: "active",
+  });
+  await render(<RelaySection />);
+  expect(await screen.findByText("0 of 10 devices.")).toBeOnTheScreen();
+  await waitFor(() =>
+    expect(screen.queryByText("Try again tomorrow.")).toBeNull()
+  );
+});
+
 test("a phone removed from the relay account is shown signed out, to sign in again", async () => {
   // Removing a device also ends its sign-in: the next call answers
   // "Sign in again", and Rust forgets the token.

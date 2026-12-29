@@ -98,7 +98,7 @@ test("no seat, a declined renewal and an ended subscription say what the contrac
   expect(words(null)).toBe("No subscription, and no seat from a team.");
   // A declined renewal ends relay access until it is paid.
   expect(words("past_due")).toBe(
-    "A renewal payment was declined, so our relay is off until it is paid. It is tried again for a few days."
+    "A renewal payment was declined, so our relay can't be used until it is paid. It is tried again for a few days."
   );
   // Expired: the renewal failed for good, or the paid time ran out after a cancel.
   expect(words("expired")).toBe(
