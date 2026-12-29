@@ -19,11 +19,28 @@ export const SECTIONS = [
   { id: "origin", label: "MADE IN SRI LANKA", inNav: false },
 ] as const;
 
+/**
+ * The relay page's sections (`/relay`), in page order, read the same way by
+ * its nav. The page has few enough links to show them all on any screen.
+ */
+export const RELAY_SECTIONS = [
+  { id: "price", label: "RELAY", inNav: true },
+  { id: "need", label: "DO I NEED IT", inNav: false },
+  { id: "private", label: "PRIVATE", inNav: false },
+  { id: "setup", label: "SET IT UP", inNav: false },
+  { id: "questions", label: "QUESTIONS", inNav: true },
+] as const;
+
+/** One section of a page, as its nav reads it. */
+export interface Section {
+  id: string;
+  inNav: boolean;
+  label: string;
+}
+
 export type SectionId = (typeof SECTIONS)[number]["id"];
 
 export const SECTION_IDS: readonly SectionId[] = SECTIONS.map((s) => s.id);
-
-export const NAV_SECTIONS = SECTIONS.filter((s) => s.inNav);
 
 export function sectionLabel(id: SectionId): string {
   return SECTIONS.find((s) => s.id === id)?.label ?? id;

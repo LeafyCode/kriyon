@@ -1,11 +1,9 @@
 import { render, screen, within } from "@testing-library/react";
 import { afterEach, expect, test } from "vitest";
-import { relayBuyUrl } from "../lib/relay.ts";
 import { Remote } from "./Remote.tsx";
 
-const BUY_YEARLY = /BUY YEARLY/;
-const MONTHLY = /MONTHLY/;
-const BUY_TEAM = /BUY FOR A TEAM/;
+const SEE_PRICES = /SEE RELAY PRICES/;
+const MONEY = /[$]|USD|LKR|Rs/;
 
 afterEach(() => {
   document.body.innerHTML = "";
@@ -18,21 +16,18 @@ test("the free ways to connect are named free, and only the relay costs", () => 
 
   expect(
     items.map((li) => li.querySelector("[data-cost]")?.textContent)
-  ).toEqual(["FREE", "FREE", "$5/MO · $48/YR"]);
+  ).toEqual(["FREE", "FREE", "PAID"]);
 });
 
-test("each buy button sends the buyer to BisBig with its plan chosen", () => {
+test("the relay's prices live on its own page, never typed in here", () => {
   render(<Remote />);
 
   expect(
-    screen.getByRole("link", { name: BUY_YEARLY }).getAttribute("href")
-  ).toBe(relayBuyUrl({ plan: "personal", interval: "yearly" }));
-  expect(screen.getByRole("link", { name: MONTHLY }).getAttribute("href")).toBe(
-    relayBuyUrl({ plan: "personal", interval: "monthly" })
-  );
-  expect(
-    screen.getByRole("link", { name: BUY_TEAM }).getAttribute("href")
-  ).toBe(relayBuyUrl({ plan: "team", interval: "yearly" }));
+    screen.getByRole("link", { name: SEE_PRICES }).getAttribute("href")
+  ).toBe("/relay");
+  // BisBig decides the currency per visitor: an amount written here would
+  // show dollars to a buyer in Sri Lanka.
+  expect(document.body.textContent).not.toMatch(MONEY);
 });
 
 test("the page says who sells the relay, the refund and the cancel rule", () => {

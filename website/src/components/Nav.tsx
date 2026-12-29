@@ -1,10 +1,5 @@
-import { useEffect, useRef, useState } from "react";
-import {
-  NAV_SECTIONS,
-  SECTION_IDS,
-  type SectionId,
-  sectionLabel,
-} from "../lib/sections.ts";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { SECTIONS, type Section } from "../lib/sections.ts";
 import { APP_VERSION, LATEST_RELEASE_URL } from "../lib/site.ts";
 import { currentTheme, pinTheme, type Theme } from "../lib/theme.ts";
 import { useActiveSection } from "../lib/useActiveSection.ts";
@@ -15,15 +10,26 @@ function index(i: number): string {
 
 /** The menu button names where you are: an indexed nav section, or a `§`
     section past the listed ones (install, origin). */
-function menuLabel(active: SectionId): string {
-  const i = NAV_SECTIONS.findIndex((s) => s.id === active);
-  return i === -1
-    ? `§ ${sectionLabel(active)}`
-    : `${index(i)} ${sectionLabel(active)}`;
+function menuLabel(active: string, sections: readonly Section[]): string {
+  const label = sections.find((s) => s.id === active)?.label ?? active;
+  const i = sections.filter((s) => s.inNav).findIndex((s) => s.id === active);
+  return i === -1 ? `§ ${label}` : `${index(i)} ${label}`;
 }
 
-export function Nav() {
-  const active = useActiveSection(SECTION_IDS);
+/** At most this many links sit in one row on anything wider than a phone. */
+const SHORT_NAV_LINKS = 3;
+
+interface NavProps {
+  /** Where the brand goes: the top of this page, or the home page. */
+  brandHref?: string;
+  /** The page's sections in page order; the ones `inNav` get a link. */
+  sections?: readonly Section[];
+}
+
+export function Nav({ brandHref = "#top", sections = SECTIONS }: NavProps) {
+  const ids = useMemo(() => sections.map((s) => s.id), [sections]);
+  const links = sections.filter((s) => s.inNav);
+  const active = useActiveSection(ids);
   const [open, setOpen] = useState(false);
   const navRef = useRef<HTMLElement>(null);
   const menuRef = useRef<HTMLButtonElement>(null);
@@ -54,8 +60,12 @@ export function Nav() {
   }, [open]);
 
   return (
-    <nav aria-label="Sections" className="nav" ref={navRef}>
-      <a className="nav-brand" href="#top">
+    <nav
+      aria-label="Sections"
+      className={links.length > SHORT_NAV_LINKS ? "nav" : "nav nav-short"}
+      ref={navRef}
+    >
+      <a className="nav-brand" href={brandHref}>
         KRIYON(1)
       </a>
       <button
@@ -66,13 +76,13 @@ export function Nav() {
         ref={menuRef}
         type="button"
       >
-        {menuLabel(active)}
+        {menuLabel(active, sections)}
         <span aria-hidden="true" className="nav-menu-caret">
           {open ? "▴" : "▾"}
         </span>
       </button>
       <ul className="nav-links" data-open={open} id="nav-sections">
-        {NAV_SECTIONS.map((s, i) => (
+        {links.map((s, i) => (
           <li key={s.id}>
             <a
               aria-current={s.id === active ? "location" : undefined}

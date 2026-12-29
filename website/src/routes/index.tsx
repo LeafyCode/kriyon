@@ -15,9 +15,12 @@ import { Source } from "../components/Source.tsx";
 import { Synopsis } from "../components/Synopsis.tsx";
 import { Ticker } from "../components/Ticker.tsx";
 import { Views } from "../components/Views.tsx";
+import { SITE_URL } from "../lib/site.ts";
 import { useScrollReveals } from "../lib/useScrollReveals.ts";
 
 export const Route = createFileRoute("/")({
+  // Each page names its own address; the root's would claim every page.
+  head: () => ({ links: [{ rel: "canonical", href: `${SITE_URL}/` }] }),
   component: Home,
 });
 

@@ -126,7 +126,6 @@ export const Route = createRootRoute({
         href: monoUrl,
         crossOrigin: "anonymous",
       },
-      { rel: "canonical", href: `${SITE_URL}/` },
       { rel: "icon", href: "/logo-steel.svg", type: "image/svg+xml" },
       { rel: "apple-touch-icon", href: "/apple-touch-icon.png" },
     ],
