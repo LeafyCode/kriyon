@@ -5,11 +5,14 @@
  * app builds and runs, and Settings says this build can't get alerts. On EAS
  * Build, GOOGLE_SERVICES_JSON is a file variable of the Expo project.
  *
+ * KRIYON_STAGING names a staging build as one (src/appName.ts).
+ *
  * The version is the release's (scripts/release.mjs sets it in app.json),
  * as the stores take it (src/storeVersion.ts).
  */
 import { relative, resolve } from "node:path";
 import type { ConfigContext, ExpoConfig } from "expo/config";
+import { appName } from "./src/appName.ts";
 import { storeVersion } from "./src/storeVersion.ts";
 
 export default ({ config }: ConfigContext): ExpoConfig => {
@@ -26,7 +29,7 @@ export default ({ config }: ConfigContext): ExpoConfig => {
       ...config.android,
       ...(googleServicesFile ? { googleServicesFile } : {}),
     },
-    name: config.name ?? "Kriyon",
+    name: appName(config.name ?? "Kriyon", process.env.KRIYON_STAGING),
     slug: config.slug ?? "kriyon",
     version: config.version ? storeVersion(config.version) : undefined,
   };
