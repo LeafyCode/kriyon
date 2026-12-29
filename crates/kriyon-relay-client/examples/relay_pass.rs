@@ -14,8 +14,8 @@
 //! `KRIYON_RELAY_PASS` and `KRIYON_RELAY_DEVICE` (the id `remove` takes). A
 //! refused pass removes the device again. `status` lists the account's
 //! subscription and devices.
-//! The secret and the pass are credentials: keep them out of files. A plan
-//! holds only so many devices (10 today) and a person may add 30 new ones a
+//! The secret and the pass are credentials: keep them out of files. A
+//! package holds only so many devices (10 today) and a person may add 30 new ones a
 //! day, so remove each one after the run. Removing a device also ends the
 //! sign-in it last used, so the token may need replacing after a `remove`.
 

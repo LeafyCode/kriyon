@@ -10,7 +10,9 @@ is in `relay-ops.md` and never goes in the Kriyon repo.
 A short signed string that lets one device use our relay. BisBig issues it. The relay checks
 it by itself, with no call to BisBig.
 
-- It names one **relay account** (16 random bytes, one per subscriber; not the BisBig user id).
+- It names one **relay account** (16 random bytes, one per person; not the BisBig user id).
+  A team that pays for many seats has no relay account of its own: each person on it has theirs,
+  so the relay never joins two people's devices.
 - It names one **device key**: the device's iroh endpoint id (its Ed25519 public key, 32 bytes).
   The relay only accepts the pass from the endpoint that proves it holds that key during the
   relay handshake. A copied pass is useless on another device.
@@ -161,7 +163,7 @@ Reply `200`:
 ```json
 {
   "pass": "kp1.…",
-  "expiresAt": "2026-12-14T00:00:00.000Z",
+  "expiresAt": "2026-11-17T00:00:00.000Z",
   "renewAfter": "2026-11-15T00:00:00.000Z",
   "relayUrl": "https://<relay host>/"
 }
@@ -193,8 +195,8 @@ Reply `200`:
 
 A pass is issued only while `paidUntil` + 1 hour is in the future; once the state is
 `expired` there is no extra hour. A declined renewal therefore ends relay access until it is
-paid. Passes already issued stop working when the seat goes (see the block list in
-`relay-ops.md`).
+paid. Passes already issued stop working when the seat goes: the relay
+keeps a list of accounts to refuse.
 
 Someone with seats in several organisations gets the highest `deviceLimit` among them.
 
@@ -309,7 +311,7 @@ Reason strings are stable; new ones may be added. Treat an unknown one like `acc
 ## Decided in Kriyon's review (13 Nov)
 
 1. Grace after the paid period ends: **3 days.** Changed on 6 Dec 2026 to **one hour**: a
-   declined renewal must end access (ADR-0025).
+   declined renewal must end access (BisBig's own decision record).
 2. `deviceKey` is the iroh endpoint id on every platform, one key per install, kept in the
    keychain of that device only (Kriyon ADR 0057).
 3. Apps sign in with a device code (above), then a Bearer token. (Changed from the emailed code
