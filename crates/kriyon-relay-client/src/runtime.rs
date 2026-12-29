@@ -881,18 +881,21 @@ impl RelayRuntime {
     /// The relay refused this device: remember why. Returns whether a new
     /// pass would help.
     pub async fn relay_refused(&self, action: RelayAction) -> bool {
-        // Signed out, no new pass can come: say what would bring one.
-        if self.saved().await.token.is_none() {
-            self.set_problem(Some(RelayProblem::Api(ApiRefusal::SignedOut, None)))
-                .await;
-            return false;
-        }
+        // Read from the keychain if it wasn't yet.
+        self.saved().await;
         let ended = {
-            // Under one lock: turning the relay off either comes first, and
-            // this says nothing, or comes after and ends what is said here.
+            // Under one lock: turning the relay off or signing out either
+            // comes first, and this says nothing, or comes after and ends
+            // what is said here.
             let mut state = self.state.lock().await;
-            if !state.saved.as_ref().is_some_and(|saved| saved.on) {
-                // Off: the endpoint closes a moment after the switch.
+            let Some(saved) = state.saved.as_ref().filter(|saved| saved.on) else {
+                // Off or signed out: the endpoint closes a moment later.
+                return false;
+            };
+            if saved.token.is_none() {
+                // The API ended the sign-in, so no new pass can come: say
+                // what would bring one.
+                state.problem = Some(RelayProblem::Api(ApiRefusal::SignedOut, None));
                 return false;
             }
             if action != RelayAction::CheckStatus {
@@ -2111,24 +2114,30 @@ mod tests {
     }
 
     #[test]
-    fn a_refusal_once_the_relay_is_off_is_not_said() {
-        // The endpoint closes a moment after the switch: its relay may still
-        // refuse it meanwhile.
-        let (relay, seen) = with_status(vec![account_reply("", false)]);
-        run(async {
-            relay.set_on(false, &device()).await.expect("off");
-            for action in [
-                RelayAction::CheckStatus,
-                RelayAction::Renew,
-                RelayAction::Removed,
-                RelayAction::RetryLater,
-                RelayAction::Report,
-            ] {
-                assert!(!relay.relay_refused(action).await, "{action:?}");
-                assert_eq!(relay.problem().await, None, "{action:?}");
-            }
-        });
-        assert!(seen.lock().expect("seen").is_empty(), "nothing asked");
+    fn a_refusal_once_the_relay_is_off_or_signed_out_is_not_said() {
+        // The endpoint closes a moment after: its relay may still refuse it
+        // meanwhile.
+        for signed_out in [false, true] {
+            let (relay, seen) = with_status(vec![account_reply("", false)]);
+            run(async {
+                if signed_out {
+                    relay.sign_out().await.expect("signed out");
+                } else {
+                    relay.set_on(false, &device()).await.expect("off");
+                }
+                for action in [
+                    RelayAction::CheckStatus,
+                    RelayAction::Renew,
+                    RelayAction::Removed,
+                    RelayAction::RetryLater,
+                    RelayAction::Report,
+                ] {
+                    assert!(!relay.relay_refused(action).await, "{action:?}");
+                    assert_eq!(relay.problem().await, None, "{action:?} {signed_out}");
+                }
+            });
+            assert!(seen.lock().expect("seen").is_empty(), "nothing asked");
+        }
     }
 
     #[test]
@@ -2231,11 +2240,13 @@ mod tests {
 
     #[test]
     fn signed_out_the_relays_refusal_asks_to_sign_in_again() {
-        let relay = RelayRuntime::new(
-            Some(setup("http://127.0.0.1:1")),
-            Box::new(Memory::default()),
-        )
-        .polling_fast();
+        // The API ended the sign-in: the relay is still on, with the pass in
+        // hand.
+        let vault = Memory::default();
+        vault
+            .write(br#"{"token":null,"on":true,"pass":null}"#)
+            .expect("write");
+        let relay = RelayRuntime::new(Some(setup("http://127.0.0.1:1")), Box::new(vault));
         run(async {
             assert!(
                 !relay.relay_refused(RelayAction::Renew).await,
