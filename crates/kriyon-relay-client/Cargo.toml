@@ -27,6 +27,9 @@ webpki-root-certs = "1"
 tokio = { version = "1", default-features = false, features = ["macros", "sync", "time"] }
 
 [dev-dependencies]
+# A local relay for tests/relay_refusal.rs, as kriyon-remote-link's tests have.
+iroh-relay = { version = "=1.4.1", features = ["server", "test-utils"] }
+kriyon-relay-client = { path = ".", features = ["test-support"] }
 tokio = { version = "1", default-features = false, features = ["macros", "rt-multi-thread", "sync", "time"] }
 
 [lints.clippy]

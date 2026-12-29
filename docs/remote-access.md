@@ -227,6 +227,8 @@ in, or what a paired device did.
   - "Sign in again": the sign-in ran out. Sign in again on that device.
   - "Our relay needs a subscription": subscribe on the computer with **Subscribe**.
   - "Relay access is suspended for this account": the account is blocked from the relay.
+  - "Our relay hasn't let this device in yet. Kriyon keeps trying": after you subscribe again
+    this can take about a minute. It goes away by itself.
   - "This device was removed from your relay account": sign in on it again to add it back.
     Removing a device also signs it out, so it asks to "Sign in again" first.
   - "You've used all 10 devices in your package. Remove one to add another. Need more than 10

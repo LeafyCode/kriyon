@@ -105,6 +105,22 @@ pub struct RelayStatus {
     pub blocked: bool,
 }
 
+impl RelayStatus {
+    /// Why the account may not use the relay now, as a pass would be refused;
+    /// `None` when it may. A canceled subscription counts until it expires,
+    /// and a state added later is not taken for an unpaid one.
+    #[must_use]
+    pub fn refusal(&self) -> Option<ApiRefusal> {
+        if self.blocked {
+            return Some(ApiRefusal::AccountBlocked);
+        }
+        match self.subscription.as_ref().map(|s| s.state.as_str()) {
+            None | Some("pending" | "past_due" | "expired") => Some(ApiRefusal::NoSubscription),
+            Some(_) => None,
+        }
+    }
+}
+
 /// The `BisBig` API, signed in or not.
 pub struct RelayApi {
     base: String,

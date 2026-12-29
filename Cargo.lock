@@ -3532,6 +3532,8 @@ name = "kriyon-relay-client"
 version = "0.16.0"
 dependencies = [
  "iroh",
+ "iroh-relay",
+ "kriyon-relay-client",
  "kriyon-remote",
  "kriyon-remote-link",
  "reqwest",

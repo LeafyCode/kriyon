@@ -295,9 +295,14 @@ relay prototype on 12 Nov):
 |---|---|---|
 | `pass-expired` | Pass is out of date | Fetch a new pass, rebuild the endpoint |
 | `pass-wrong-device` | Pass belongs to another device key | Fetch a pass for this device |
-| `account-blocked` | Account banned (also used for a refund or an early end) | Call `/status`, show its message |
+| `account-blocked` | Account banned, or its subscription ended before the pass did (a refund or an early end) | Call `/status` and show what it says. If it shows nothing wrong, say that the relay hasn't let the device in yet, and let iroh keep trying |
 | `device-removed` | This device was removed | Show "removed"; offer to register again |
 | `device-limit` | Too many devices of this account are connected at once (the relay's ceiling, 100), or this device already has too many open links | Say so; retry later |
+
+The relay reads its block list once a minute. A person who subscribes again gets a pass at
+once, and the relay may still answer `account-blocked` until it next reads the list. So the
+app never says "suspended" for this reason alone. It asks `/status` at most once in 10
+minutes while the refusals repeat.
 
 Reason strings are stable; new ones may be added. Treat an unknown one like `account-blocked`.
 

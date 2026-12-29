@@ -11,7 +11,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use kriyon_remote::relay::{rebuild_due, RelayAction};
 use kriyon_remote_link::RelayAccess;
 
-use crate::runtime::{RelayRuntime, ThisDevice};
+use crate::runtime::{RelayProblem, RelayRuntime, ThisDevice};
 
 /// The least time between two passes fetched because the relay refused the
 /// one in hand (seconds), so a relay that refuses every pass isn't asked in
@@ -245,39 +245,61 @@ impl PassKeeper {
     /// The relay said `action` about the endpoint (the contract's table):
     /// remembered for the settings, and a pass it won't take replaced.
     pub async fn refused<R: Rebind>(&self, now_s: u64, action: RelayAction, rebind: &R) {
+        let before = rebind.relay().problem().await;
         let renew = rebind.relay().relay_refused(action).await;
-        rebind.changed();
+        Self::tell_if_changed(rebind, before.as_ref()).await;
         if renew {
             self.force_wanted.store(true, Ordering::Release);
             self.check(now_s, rebind).await;
         }
     }
 
+    /// The relay let this device in: a refusal shown before is over.
+    pub async fn let_in<R: Rebind>(&self, rebind: &R) {
+        let before = rebind.relay().problem().await;
+        rebind.relay().relay_let_in().await;
+        Self::tell_if_changed(rebind, before.as_ref()).await;
+    }
+
+    /// Have the settings read the relay again if its problem isn't `before`
+    /// any more. They read the account too, so never for a refusal that only
+    /// repeats: iroh tries again every few seconds.
+    async fn tell_if_changed<R: Rebind>(rebind: &R, before: Option<&RelayProblem>) {
+        if rebind.relay().problem().await.as_ref() != before {
+            rebind.changed();
+        }
+    }
+
     /// Watch what the relay says about `endpoint` until it closes, and act on
-    /// each new refusal ([`Self::refused`]).
+    /// each new refusal ([`Self::refused`]) and on being let in
+    /// ([`Self::let_in`]).
     pub async fn watch<R: Rebind>(&self, endpoint: &iroh::Endpoint, rebind: &R) {
         use iroh::Watcher as _;
         let mut status = endpoint.home_relay_status();
         let mut last: Option<RelayAction> = None;
+        // As it stands first: it may have connected before this watch began.
+        let mut relays = status.get();
         loop {
-            let relays = tokio::select! {
+            if relays.iter().any(iroh::endpoint::RelayStatus::is_connected) {
+                self.let_in(rebind).await;
+            }
+            let action = relays.iter().find_map(|relay| {
+                let error = relay.last_error().map(|e| format!("{e:#}"));
+                RelayAction::from_status(relay.auth_denied_reason(), error.as_deref())
+            });
+            if action != last {
+                last = action;
+                if let Some(action) = action {
+                    self.refused(now_s(), action, rebind).await;
+                }
+            }
+            relays = tokio::select! {
                 () = endpoint.closed() => return,
                 next = status.updated() => match next {
                     Ok(relays) => relays,
                     Err(_) => return,
                 },
             };
-            let action = relays.iter().find_map(|relay| {
-                let error = relay.last_error().map(|e| format!("{e:#}"));
-                RelayAction::from_status(relay.auth_denied_reason(), error.as_deref())
-            });
-            if action == last {
-                continue;
-            }
-            last = action;
-            if let Some(action) = action {
-                self.refused(now_s(), action, rebind).await;
-            }
         }
     }
 }
