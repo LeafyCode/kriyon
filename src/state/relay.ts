@@ -116,12 +116,12 @@ export const useRelay = create<RelayStore>((set, get) => {
       }),
     recheck: async () => {
       const { account, view } = get();
-      if (!(view?.signedIn && !view.on) || (account && paid(account))) {
+      if (!(view?.signedIn && !view.on) || account?.mayUse) {
         return;
       }
       const turnOn = turnsOnOncePaid(account);
       await attempt(async () => {
-        if (!paid(await readStatus())) {
+        if (!(await readStatus()).mayUse) {
           return;
         }
         set({ watchUntil: null });
@@ -164,15 +164,6 @@ export const useRelay = create<RelayStore>((set, get) => {
     watchUntil: null,
   };
 });
-
-/**
- * Whether the account's subscription gives passes now. A declined renewal
- * (`past_due`) doesn't: the relay contract ends access until it is paid.
- */
-export function paid(account: RelayAccount): boolean {
-  const state = account.subscription?.state;
-  return !account.blocked && (state === "active" || state === "canceled");
-}
 
 /**
  * Whether the relay, off now, turns on by itself once `account` is paid. Off

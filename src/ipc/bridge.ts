@@ -2011,6 +2011,8 @@ export interface RelayAccount {
   /** How many devices the package allows; null: no limit. Never assumed. */
   deviceLimit: number | null;
   devices: RelayDevice[];
+  /** Whether the account may use the relay now, as Rust decides it. */
+  mayUse: boolean;
   /** 30 new devices were added in the last day: a new one is refused. */
   newDeviceLimitReached: boolean;
   /** Null with no seat: never subscribed, or a team took the seat back. */

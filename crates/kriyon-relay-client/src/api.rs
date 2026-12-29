@@ -4,7 +4,7 @@
 //! status, removing a device. The API's address comes from build-time
 //! configuration, never the source. The pass is opaque: carried, never read.
 
-use kriyon_remote::relay::{ApiRefusal, SignInPoll};
+use kriyon_remote::relay::{gives_access, ApiRefusal, SignInPoll};
 use serde::{Deserialize, Serialize};
 
 /// The desktop app's client id for device sign-in.
@@ -107,16 +107,16 @@ pub struct RelayStatus {
 
 impl RelayStatus {
     /// Why the account may not use the relay now, as a pass would be refused;
-    /// `None` when it may. A canceled subscription counts until it expires,
-    /// and a state added later is not taken for an unpaid one.
+    /// `None` when it may.
     #[must_use]
     pub fn refusal(&self) -> Option<ApiRefusal> {
+        let state = self.subscription.as_ref().map(|one| one.state.as_str());
         if self.blocked {
-            return Some(ApiRefusal::AccountBlocked);
-        }
-        match self.subscription.as_ref().map(|s| s.state.as_str()) {
-            None | Some("pending" | "past_due" | "expired") => Some(ApiRefusal::NoSubscription),
-            Some(_) => None,
+            Some(ApiRefusal::AccountBlocked)
+        } else if gives_access(state) {
+            None
+        } else {
+            Some(ApiRefusal::NoSubscription)
         }
     }
 }

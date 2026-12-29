@@ -11,7 +11,6 @@ import {
 } from "../ipc/bridge.ts";
 import {
   consentLines,
-  paid,
   RELAY_CONSENT_LINE,
   subscribeLabel,
   subscriptionLine,
@@ -59,6 +58,7 @@ const account = (
       platform: "macos",
     },
   ],
+  mayUse: subscription?.state === "active",
   subscription,
 });
 
@@ -99,28 +99,6 @@ test("each subscription state reads in plain words", () => {
   expect(subscriptionLine({ ...account(), blocked: true })).toBe(
     "Relay access is suspended for this account."
   );
-});
-
-test("a declined renewal no longer counts as paid", () => {
-  const at = (state: NonNullable<RelayAccount["subscription"]>["state"]) =>
-    paid(
-      account({ paidUntil: "2026-12-13T00:00:00.000Z", plan: "monthly", state })
-    );
-  expect(at("active")).toBe(true);
-  // Cancelled with paid time left; once that runs out the state is expired.
-  expect(at("canceled")).toBe(true);
-  // A declined renewal ends relay access until it is paid: no days of grace.
-  expect(at("past_due")).toBe(false);
-  expect(at("expired")).toBe(false);
-  expect(at("pending")).toBe(false);
-  // No seat: never subscribed, or a team took it back.
-  expect(paid(account())).toBe(false);
-  expect(
-    paid({
-      ...account({ paidUntil: "x", plan: "monthly", state: "active" }),
-      blocked: true,
-    })
-  ).toBe(false);
 });
 
 test("a call that signed this computer out shows it signed out", async () => {

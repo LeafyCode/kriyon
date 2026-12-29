@@ -100,6 +100,14 @@ impl ApiRefusal {
     }
 }
 
+/// Whether a subscription in `state` (`/status`; `None`: no seat) gives relay
+/// access now. A canceled one does until it expires; a declined renewal
+/// (`past_due`) doesn't until it is paid.
+#[must_use]
+pub fn gives_access(state: Option<&str>) -> bool {
+    matches!(state, Some("active" | "canceled"))
+}
+
 /// What the app does about a refusal from the relay itself.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RelayAction {
@@ -568,6 +576,23 @@ mod tests {
         );
         assert_eq!(parse_utc("2026-13-01T00:00:00Z"), None);
         assert_eq!(parse_utc(""), None);
+    }
+
+    #[test]
+    fn a_declined_renewal_gives_no_access_and_a_canceled_one_does() {
+        for (state, access) in [
+            (Some("active"), true),
+            // Cancelled with paid time left; once that runs out it is expired.
+            (Some("canceled"), true),
+            // No days of grace: access ends until the renewal is paid.
+            (Some("past_due"), false),
+            (Some("expired"), false),
+            (Some("pending"), false),
+            // No seat: never subscribed, or a team took it back.
+            (None, false),
+        ] {
+            assert_eq!(gives_access(state), access, "{state:?}");
+        }
     }
 
     #[test]

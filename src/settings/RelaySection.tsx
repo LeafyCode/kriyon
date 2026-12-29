@@ -16,7 +16,6 @@ import {
   sameNameNote,
 } from "../remote/relayWords.ts";
 import {
-  paid,
   RECHECK_EVERY_MS,
   SAME_ACCOUNT_NOTE,
   subscribeLabel,
@@ -258,7 +257,7 @@ function switchHint(on: boolean, account: RelayAccount | null): string {
   if (!on) {
     return "Off: devices reach this computer directly only.";
   }
-  return account === null || paid(account)
+  return account === null || account.mayUse
     ? "On: devices that can't reach this computer directly go through our relay."
     : "On, but it can't be used until the subscription below is in order.";
 }
@@ -269,7 +268,7 @@ function SignedInBlock({ on }: { on: boolean }) {
   const { openSubscriptions, setOn, signOut } = useRelay.getState();
   useRecheckAfterSubscribing();
   // Signed in but not paid: subscribing is the one thing left to do.
-  const unpaid = account !== null && !on && !paid(account);
+  const unpaid = account !== null && !on && !account.mayUse;
   return (
     <>
       {unpaid ? (

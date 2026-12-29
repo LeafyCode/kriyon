@@ -65,6 +65,7 @@ const account: RelayAccount = {
       platform: "ios",
     },
   ],
+  mayUse: true,
   subscription: {
     paidUntil: "2026-12-13T00:00:00.000Z",
     plan: "monthly",
@@ -142,7 +143,11 @@ test("a code that ran out offers a new one", async () => {
 
 test("signed in without a subscription, it offers to subscribe and turns on once paid", async () => {
   vi.mocked(relayView).mockResolvedValue(view({ signedIn: true }));
-  vi.mocked(relayAccount).mockResolvedValue({ ...account, subscription: null });
+  vi.mocked(relayAccount).mockResolvedValue({
+    ...account,
+    mayUse: false,
+    subscription: null,
+  });
   vi.mocked(relaySetEnabled).mockResolvedValue(
     view({ on: true, signedIn: true })
   );
@@ -193,6 +198,7 @@ test("on with a declined renewal, the switch doesn't claim the relay works", asy
   vi.mocked(relayView).mockResolvedValue(view({ on: true, signedIn: true }));
   vi.mocked(relayAccount).mockResolvedValue({
     ...account,
+    mayUse: false,
     subscription: {
       paidUntil: "2026-12-13T00:00:00.000Z",
       plan: "monthly",

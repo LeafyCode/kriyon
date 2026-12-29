@@ -308,13 +308,30 @@ pub async fn relay_set_enabled(app: tauri::AppHandle, enabled: bool) -> Result<R
     Ok(relay.view().await)
 }
 
+/// The relay account as the settings show it.
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RelayAccountView {
+    #[serde(flatten)]
+    status: RelayStatus,
+    /// Whether the account may use the relay now, so the settings never judge
+    /// the subscription's state themselves.
+    may_use: bool,
+}
+
 /// The relay account's subscription and devices.
 ///
 /// # Errors
 /// Not signed in, or the API refused or can't be reached.
 #[tauri::command]
-pub async fn relay_account(relay: tauri::State<'_, RelayRuntime>) -> Result<RelayStatus, String> {
-    relay.account().await
+pub async fn relay_account(
+    relay: tauri::State<'_, RelayRuntime>,
+) -> Result<RelayAccountView, String> {
+    let status = relay.account().await?;
+    Ok(RelayAccountView {
+        may_use: status.refusal().is_none(),
+        status,
+    })
 }
 
 /// Remove a device from the relay account. It stops using our relay; it
