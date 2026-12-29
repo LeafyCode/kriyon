@@ -887,18 +887,29 @@ impl RelayRuntime {
                 .await;
             return false;
         }
-        if action == RelayAction::CheckStatus {
-            self.ask_why().await;
-        } else {
-            self.set_problem(Some(RelayProblem::Relay(action))).await;
-        }
-        action == RelayAction::Renew
+        let ended = {
+            // Under one lock: turning the relay off either comes first, and
+            // this says nothing, or comes after and ends what is said here.
+            let mut state = self.state.lock().await;
+            if !state.saved.as_ref().is_some_and(|saved| saved.on) {
+                // Off: the endpoint closes a moment after the switch.
+                return false;
+            }
+            if action != RelayAction::CheckStatus {
+                state.problem = Some(RelayProblem::Relay(action));
+                return action == RelayAction::Renew;
+            }
+            state.refusals_ended
+        };
+        self.ask_why(ended).await;
+        false
     }
 
     /// The relay refused the account: read its status, and say what that
-    /// says; at most once every [`ASK_WHY_EVERY`].
-    async fn ask_why(&self) {
-        let (ask, ended) = {
+    /// says; at most once every [`ASK_WHY_EVERY`]. `ended`: the count of
+    /// refusals ended when this one came.
+    async fn ask_why(&self, ended: u64) {
+        let ask = {
             let mut state = self.state.lock().await;
             let ask = state
                 .asked_why
@@ -906,7 +917,7 @@ impl RelayRuntime {
             if ask {
                 state.asked_why = Some(Instant::now());
             }
-            (ask, state.refusals_ended)
+            ask
         };
         // Asked here, not through `account`: nobody asked to see the account,
         // so an API that is down or says to slow down is not the problem.
@@ -2097,6 +2108,27 @@ mod tests {
             .await;
             assert_eq!(relay.problem().await, None, "let in");
         });
+    }
+
+    #[test]
+    fn a_refusal_once_the_relay_is_off_is_not_said() {
+        // The endpoint closes a moment after the switch: its relay may still
+        // refuse it meanwhile.
+        let (relay, seen) = with_status(vec![account_reply("", false)]);
+        run(async {
+            relay.set_on(false, &device()).await.expect("off");
+            for action in [
+                RelayAction::CheckStatus,
+                RelayAction::Renew,
+                RelayAction::Removed,
+                RelayAction::RetryLater,
+                RelayAction::Report,
+            ] {
+                assert!(!relay.relay_refused(action).await, "{action:?}");
+                assert_eq!(relay.problem().await, None, "{action:?}");
+            }
+        });
+        assert!(seen.lock().expect("seen").is_empty(), "nothing asked");
     }
 
     #[test]
