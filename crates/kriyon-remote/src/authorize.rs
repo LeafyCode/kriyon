@@ -30,7 +30,7 @@ pub const MAX_TITLE: usize = 200;
 pub const MAX_SEALED_PUSH_TOKEN: usize = 2 * 1024;
 
 /// A [Device sign-in] user code a device may ask its host to approve: 4 to
-/// 16 ASCII letters, digits or dashes (`BisBig`'s are 8 letters and digits).
+/// 16 ASCII letters, digits or dashes (`BisBig`'s are 8 letters).
 /// It is shown to the person and sent to the API, so nothing else passes.
 #[must_use]
 pub fn sign_in_code_ok(code: &str) -> bool {

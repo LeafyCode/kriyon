@@ -67,6 +67,7 @@ const account: RelayAccount = {
   ],
   mayUse: true,
   subscription: {
+    onTrial: false,
     paidUntil: "2026-12-13T00:00:00.000Z",
     plan: "monthly",
     state: "active",
@@ -200,6 +201,7 @@ test("on with a declined renewal, the switch doesn't claim the relay works", asy
     ...account,
     mayUse: false,
     subscription: {
+      onTrial: false,
       paidUntil: "2026-12-13T00:00:00.000Z",
       plan: "monthly",
       state: "past_due",

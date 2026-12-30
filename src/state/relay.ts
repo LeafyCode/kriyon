@@ -199,6 +199,7 @@ export const SAME_ACCOUNT_NOTE =
 export function subscriptionLine(account: RelayAccount): string {
   return subscriptionWords({
     blocked: account.blocked,
+    onTrial: account.subscription?.onTrial ?? false,
     paidUntil: account.subscription?.paidUntil ?? null,
     state: account.subscription?.state ?? null,
   });

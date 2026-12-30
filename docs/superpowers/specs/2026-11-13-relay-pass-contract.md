@@ -62,7 +62,7 @@ The app never asks for a password or an emailed code. Paths are under the API's 
 `/api/v1/admin/auth`.
 
 1. `POST /device/code` with `{ "client_id": "kriyon-desktop" }` (phone: `"kriyon-mobile"`).
-   Reply: `device_code`, `user_code` (8 letters/digits), `verification_uri`,
+   Reply: `device_code`, `user_code` (8 letters), `verification_uri`,
    `verification_uri_complete`, `expires_in` (600 s), `interval` (5 s).
 2. Show `user_code` and open `verification_uri_complete` in the browser (on the phone: the
    phone's browser). The person signs in to BisBig there if needed and approves.
@@ -202,6 +202,11 @@ Reply `200`:
 | `past_due` | A renewal was declined; we retry for a few days |
 | `canceled` | Renewal stopped; paid time still counts |
 | `expired` | Renewal failed for good, or the paid time ran out after cancelling |
+
+`subscription.onTrial` (added 29 Dec 2026) is `true` during a free trial, cancelled or not:
+nothing has been paid yet, and `paidUntil` is when the trial ends. Afterwards it is `false`,
+whether the first payment was made or declined. Passes work the same. Say "Free trial until …",
+not "Paid until …". An app that doesn't know the field can ignore it.
 
 A pass is issued only while `paidUntil` + 1 hour is in the future; once the state is
 `expired` there is no extra hour. A declined renewal therefore ends relay access until it is

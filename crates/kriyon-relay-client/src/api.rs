@@ -82,9 +82,14 @@ pub struct Subscription {
     /// `pending | active | past_due | canceled | expired`.
     pub state: String,
     pub plan: String,
-    /// None while a subscription is pending (not paid yet).
+    /// None while a subscription is pending (not paid yet). On a free trial,
+    /// when the trial ends.
     #[serde(default)]
     pub paid_until: Option<String>,
+    /// A free trial, cancelled or not: nothing has been paid yet. An API from
+    /// before this says nothing.
+    #[serde(default)]
+    pub on_trial: bool,
 }
 
 /// `GET /status`.
@@ -740,7 +745,10 @@ mod tests {
             assert_eq!(status.device_limit, Some(10));
             // An API from before the daily limit doesn't send the field.
             assert!(!status.new_device_limit_reached);
-            assert_eq!(status.subscription.expect("subscribed").state, "active");
+            let subscription = status.subscription.expect("subscribed");
+            assert_eq!(subscription.state, "active");
+            // Nor does one from before free trials were told apart.
+            assert!(!subscription.on_trial);
             assert_eq!(status.devices[0].device_id, "d1");
             assert_eq!(
                 api.register(KEY, "Mac", "macos")
@@ -834,6 +842,26 @@ mod tests {
             let sub = status.subscription.expect("a subscription");
             assert_eq!(sub.state, "pending");
             assert_eq!(sub.paid_until, None);
+        });
+    }
+
+    #[test]
+    fn a_free_trial_is_told_apart_from_paid_time() {
+        let (base, _) = fake_api(|_, _| {
+            (
+                200,
+                r#"{"data":{"subscription":{"state":"active","plan":"monthly","paidUntil":"2026-12-13T00:00:00.000Z","onTrial":true},"devices":[],"deviceLimit":10,"blocked":false},"meta":{}}"#.into(),
+            )
+        });
+        run(async {
+            let api = RelayApi::new(&base, DESKTOP_CLIENT_ID)
+                .expect("api")
+                .signed_in("tok");
+            let status = api.status().await.expect("status reads");
+            // The desktop's settings read it under the API's own name.
+            let shown = serde_json::to_value(&status).expect("json");
+            assert_eq!(shown["subscription"]["onTrial"], true);
+            assert!(status.subscription.expect("a subscription").on_trial);
         });
     }
 }
