@@ -7,6 +7,8 @@
 /** What the words need: whether the account is blocked, and its state. */
 export interface SubscriptionFacts {
   blocked: boolean;
+  /** A free trial, cancelled or not: nothing is paid, `paidUntil` is its end. */
+  onTrial: boolean;
   /** Its paid-until time, as the API gives it; null with no seat, or not paid yet. */
   paidUntil: string | null;
   /**
@@ -35,12 +37,14 @@ export function subscriptionWords(facts: SubscriptionFacts): string {
     case "pending":
       return "A first payment is waiting to be confirmed.";
     case "active":
-      return `Active, renews automatically. Paid until ${day(facts.paidUntil)}.`;
+      return facts.onTrial
+        ? `Free trial until ${day(facts.paidUntil)}.`
+        : `Active, renews automatically. Paid until ${day(facts.paidUntil)}.`;
     case "past_due":
       // A declined renewal ends relay access until it is paid (the contract).
       return "A renewal payment was declined, so our relay can't be used until it is paid. It is tried again for a few days.";
     case "canceled":
-      return `Canceled. Paid time until ${day(facts.paidUntil)} still counts.`;
+      return `Canceled. ${facts.onTrial ? "Free trial" : "Paid time"} until ${day(facts.paidUntil)} still counts.`;
     case "expired":
       return "Ended: the renewal failed, or the paid time ran out after a cancel.";
     default:

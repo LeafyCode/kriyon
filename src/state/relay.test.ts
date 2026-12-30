@@ -30,6 +30,7 @@ vi.mock("../ipc/bridge.ts", async (importOriginal) => ({
 
 const ACTIVE = /^Active, renews automatically\. Paid until/;
 const DECLINED = /renewal payment was declined/;
+const TRIAL = /^Free trial until /;
 const CANCELED = /^Canceled\. Paid time until .* still counts\./;
 
 const view = (over: Partial<RelayView> = {}): RelayView => ({
@@ -84,7 +85,12 @@ test("the consent screen names the relay only while it is on", () => {
 test("each subscription state reads in plain words", () => {
   const paid = (state: NonNullable<RelayAccount["subscription"]>["state"]) =>
     subscriptionLine(
-      account({ paidUntil: "2026-12-13T00:00:00.000Z", plan: "monthly", state })
+      account({
+        onTrial: false,
+        paidUntil: "2026-12-13T00:00:00.000Z",
+        plan: "monthly",
+        state,
+      })
     );
   expect(subscriptionLine(account())).toBe(
     "No subscription, and no seat from a team."
@@ -96,6 +102,16 @@ test("each subscription state reads in plain words", () => {
   expect(paid("expired")).toBe(
     "Ended: the renewal failed, or the paid time ran out after a cancel."
   );
+  expect(
+    subscriptionLine(
+      account({
+        onTrial: true,
+        paidUntil: "2026-12-13T00:00:00.000Z",
+        plan: "monthly",
+        state: "active",
+      })
+    )
+  ).toMatch(TRIAL);
   expect(subscriptionLine({ ...account(), blocked: true })).toBe(
     "Relay access is suspended for this account."
   );
@@ -117,7 +133,12 @@ test("a call that signed this computer out shows it signed out", async () => {
 });
 
 const subscribed = (state: "active" | "past_due" | "expired") =>
-  account({ paidUntil: "2026-12-13T00:00:00.000Z", plan: "monthly", state });
+  account({
+    onTrial: false,
+    paidUntil: "2026-12-13T00:00:00.000Z",
+    plan: "monthly",
+    state,
+  });
 
 test("removing this computer from the account forgets the account's devices", async () => {
   useRelay.setState({
@@ -237,12 +258,22 @@ test("the website button subscribes when there is nothing to manage", () => {
   expect(subscribeLabel(account())).toBe("Subscribe");
   expect(
     subscribeLabel(
-      account({ paidUntil: "x", plan: "monthly", state: "expired" })
+      account({
+        onTrial: false,
+        paidUntil: "x",
+        plan: "monthly",
+        state: "expired",
+      })
     )
   ).toBe("Subscribe");
   expect(
     subscribeLabel(
-      account({ paidUntil: "x", plan: "monthly", state: "active" })
+      account({
+        onTrial: false,
+        paidUntil: "x",
+        plan: "monthly",
+        state: "active",
+      })
     )
   ).toBe("Manage subscription");
 });

@@ -91,6 +91,7 @@ test("no seat, a declined renewal and an ended subscription say what the contrac
   const words = (state: string | null) =>
     subscriptionWords({
       blocked: false,
+      onTrial: false,
       paidUntil: state === null ? null : "2026-12-13T00:00:00.000Z",
       state,
     });
@@ -103,5 +104,23 @@ test("no seat, a declined renewal and an ended subscription say what the contrac
   // Expired: the renewal failed for good, or the paid time ran out after a cancel.
   expect(words("expired")).toBe(
     "Ended: the renewal failed, or the paid time ran out after a cancel."
+  );
+});
+
+test("a free trial is never called paid, cancelled or not", () => {
+  // Nothing has been paid yet: the date is when the trial ends.
+  const paidUntil = "2026-12-13T00:00:00.000Z";
+  const day = new Date(paidUntil).toLocaleDateString();
+  const words = (state: string, onTrial: boolean) =>
+    subscriptionWords({ blocked: false, onTrial, paidUntil, state });
+  expect(words("active", true)).toBe(`Free trial until ${day}.`);
+  expect(words("canceled", true)).toBe(
+    `Canceled. Free trial until ${day} still counts.`
+  );
+  expect(words("active", false)).toBe(
+    `Active, renews automatically. Paid until ${day}.`
+  );
+  expect(words("canceled", false)).toBe(
+    `Canceled. Paid time until ${day} still counts.`
   );
 });

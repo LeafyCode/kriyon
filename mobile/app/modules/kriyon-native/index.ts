@@ -59,6 +59,8 @@ export interface RelayAccount {
   }[];
   /** 30 new devices were added in the last day: a new one is refused. */
   newDeviceLimitReached: boolean;
+  /** A free trial, cancelled or not: `paidUntil` is when it ends. */
+  onTrial: boolean;
   paidUntil: string | null;
   /**
    * `pending | active | past_due | canceled | expired`; null: no seat (never

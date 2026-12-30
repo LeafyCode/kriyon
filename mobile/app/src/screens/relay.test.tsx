@@ -34,6 +34,7 @@ const SAME_ACCOUNT = /Sign in with the same account on your computer\./;
 const MANAGED_THERE = /^Subscriptions are managed on your computer\./;
 const native = jest.mocked(KriyonNative);
 const BUY = /Subscribe|Manage/;
+const TRIAL = /^Free trial until /;
 const ACTIVE = /^Active, renews automatically/;
 const PACKAGE_LIMIT = /in your package/;
 
@@ -158,6 +159,7 @@ test("signed in, it shows the subscription only, with no way to buy", async () =
     deviceLimit: 10,
     newDeviceLimitReached: false,
     devices: [],
+    onTrial: false,
     paidUntil: null,
     state: null,
   });
@@ -167,6 +169,22 @@ test("signed in, it shows the subscription only, with no way to buy", async () =
   ).toBeOnTheScreen();
   expect(screen.queryByText(BUY)).toBeNull();
   expect(screen.getByText(MANAGED_THERE)).toBeOnTheScreen();
+});
+
+test("a free trial reads as a trial, not as paid", async () => {
+  native.relay.mockResolvedValue(view({ on: true, signedIn: true }));
+  native.relayAccount.mockResolvedValue({
+    blocked: false,
+    deviceLimit: 10,
+    devices: [],
+    newDeviceLimitReached: false,
+    onTrial: true,
+    paidUntil: "2027-11-14T00:00:00Z",
+    state: "active",
+  });
+  await render(<RelaySection />);
+  expect(await screen.findByText(TRIAL)).toBeOnTheScreen();
+  expect(screen.queryByText(ACTIVE)).toBeNull();
 });
 
 test("the devices used are out of the package's own limit, and both limits show", async () => {
@@ -184,6 +202,7 @@ test("the devices used are out of the package's own limit, and both limits show"
     deviceLimit: 25,
     devices: [device(1), device(2)],
     newDeviceLimitReached: false,
+    onTrial: false,
     paidUntil: "2027-11-14T00:00:00Z",
     state: "active",
   });
@@ -198,6 +217,7 @@ test("the devices used are out of the package's own limit, and both limits show"
     deviceLimit: 2,
     devices: [device(1), device(2)],
     newDeviceLimitReached: true,
+    onTrial: false,
     paidUntil: "2027-11-14T00:00:00Z",
     state: "active",
   });
@@ -217,6 +237,7 @@ test("the devices used are out of the package's own limit, and both limits show"
     deviceLimit: null,
     devices: [device(1), device(2)],
     newDeviceLimitReached: false,
+    onTrial: false,
     paidUntil: "2027-11-14T00:00:00Z",
     state: "active",
   });
@@ -237,6 +258,7 @@ test("a limit the account shows is over is no longer said", async () => {
     deviceLimit: 10,
     devices: [],
     newDeviceLimitReached: false,
+    onTrial: false,
     paidUntil: "2027-11-14T00:00:00Z",
     state: "active",
   });
@@ -272,6 +294,7 @@ test("a long subscription line can't squeeze its label to nothing", async () => 
     deviceLimit: 10,
     newDeviceLimitReached: false,
     devices: [],
+    onTrial: false,
     paidUntil: "2027-11-14T00:00:00Z",
     state: "active",
   });
@@ -292,6 +315,7 @@ test("turning the relay off asks Rust, and a refusal shows in its words", async 
     deviceLimit: 10,
     newDeviceLimitReached: false,
     devices: [],
+    onTrial: false,
     paidUntil: null,
     state: null,
   });
@@ -367,6 +391,7 @@ test("turning the relay on reads the account again; a reload keeps the old until
     deviceLimit: 10,
     newDeviceLimitReached: false,
     devices: [],
+    onTrial: false,
     paidUntil: null,
     state: null,
   };
@@ -378,6 +403,7 @@ test("turning the relay on reads the account again; a reload keeps the old until
   native.relayAccount.mockResolvedValue({
     ...account,
     state: "active",
+    onTrial: false,
     paidUntil: "2026-12-13T00:00:00.000Z",
   });
   await fireEvent(
@@ -486,6 +512,7 @@ test("a computer on the relay account that isn't paired here can be paired witho
         thisPhone: true,
       },
     ],
+    onTrial: false,
     paidUntil: "2027-11-29T00:00:00.000Z",
     state: "active",
   });
@@ -538,6 +565,7 @@ test("two computers of one name on the account say when each last used the relay
         thisPhone: false,
       },
     ],
+    onTrial: false,
     paidUntil: null,
     state: "active",
   });
@@ -573,6 +601,7 @@ test("a computer already paired here isn't offered again", async () => {
         thisPhone: false,
       },
     ],
+    onTrial: false,
     paidUntil: null,
     state: "active",
   });

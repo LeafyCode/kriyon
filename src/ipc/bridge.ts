@@ -2017,6 +2017,8 @@ export interface RelayAccount {
   newDeviceLimitReached: boolean;
   /** Null with no seat: never subscribed, or a team took the seat back. */
   subscription: {
+    /** A free trial, cancelled or not: `paidUntil` is when it ends. */
+    onTrial: boolean;
     /** Null while the first payment is pending. */
     paidUntil: string | null;
     plan: string;

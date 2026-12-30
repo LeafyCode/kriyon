@@ -101,6 +101,8 @@ pub struct RelayAccount {
     /// person holds no seat (never subscribed, or a team took it back).
     pub state: Option<String>,
     pub paid_until: Option<String>,
+    /// A free trial, cancelled or not: `paid_until` is when it ends.
+    pub on_trial: bool,
     pub blocked: bool,
     pub devices: Vec<RelayAccountDevice>,
     /// How many devices the person's package allows; none: no limit.
@@ -318,6 +320,7 @@ impl MobileDevice {
         let me = self.id();
         Ok(RelayAccount {
             state: status.subscription.as_ref().map(|one| one.state.clone()),
+            on_trial: status.subscription.as_ref().is_some_and(|one| one.on_trial),
             paid_until: status.subscription.and_then(|one| one.paid_until),
             blocked: status.blocked,
             devices: status
@@ -520,6 +523,7 @@ mod tests {
             async move { device.relay_account().await.expect("status") }
         });
         assert_eq!(account.state, None, "no seat");
+        assert!(!account.on_trial, "no seat, no trial");
         // The package's own limit, never a fixed 10, and the daily limit on
         // new devices, as the screens read them.
         assert_eq!(account.device_limit, Some(25));
@@ -544,5 +548,31 @@ mod tests {
                 .collect::<Vec<_>>(),
             [None, Some("2026-12-06T14:00:00.000Z")]
         );
+    }
+
+    #[test]
+    fn the_account_says_when_it_is_a_free_trial() {
+        let (base, _) = fake_api(|line, _| {
+            match line {
+            "GET /api/v1/kriyon-relay/status" => (
+                200,
+                r#"{"data":{"subscription":{"state":"active","plan":"monthly","paidUntil":"2026-12-13T00:00:00.000Z","onTrial":true},"devices":[],"deviceLimit":10,"blocked":false},"meta":{}}"#.into(),
+            ),
+            _ => (404, "{}".into()),
+        }
+        });
+        let store = Arc::new(Memory::default());
+        store
+            .write(
+                RELAY_KEY.into(),
+                br#"{"token":"tok","on":false,"pass":null}"#.to_vec(),
+            )
+            .expect("signed in");
+        let device = phone(&store, Some(&base));
+        let account = run(async move { device.relay_account().await.expect("status") });
+        let shown: serde_json::Value = serde_json::from_str(&json(&account)).expect("json");
+        assert_eq!(shown["state"], "active");
+        assert_eq!(shown["onTrial"], true);
+        assert_eq!(shown["paidUntil"], "2026-12-13T00:00:00.000Z");
     }
 }
