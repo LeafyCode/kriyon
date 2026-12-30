@@ -7,7 +7,8 @@
 // `windows_daemon.rs`.
 #![cfg(unix)]
 
-use std::io::Write;
+use std::io::{Read, Write};
+use std::net::Shutdown;
 use std::os::unix::net::UnixStream;
 use std::path::Path;
 use std::process::Command;
@@ -35,6 +36,36 @@ fn wait_for(path: &Path) {
         );
         std::thread::sleep(Duration::from_millis(50));
     }
+}
+
+/// Wait until the daemon answers on its bridge. The socket file appears a
+/// moment before the daemon notes that the file is its own, and it answers
+/// only after that: a test that takes the path over must not come in between.
+fn wait_until_served(bridge: &Path) {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while !answers(bridge) {
+        assert!(
+            Instant::now() < deadline,
+            "{} never answered",
+            bridge.display()
+        );
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+/// Whether a daemon replies on `bridge`, here to an empty post, which it
+/// turns down.
+fn answers(bridge: &Path) -> bool {
+    let Ok(mut stream) = UnixStream::connect(bridge) else {
+        return false;
+    };
+    let mut reply = Vec::new();
+    stream
+        .set_read_timeout(Some(Duration::from_secs(5)))
+        .and_then(|()| stream.shutdown(Shutdown::Write))
+        .and_then(|()| stream.read_to_end(&mut reply))
+        .is_ok()
+        && !reply.is_empty()
 }
 
 #[test]
@@ -127,7 +158,7 @@ fn a_daemon_leaves_a_bridge_socket_bound_over_its_own() {
             .expect("spawn daemon"),
     );
     wait_for(&socket);
-    wait_for(&bridge);
+    wait_until_served(&bridge);
     std::fs::remove_file(&bridge).expect("unlink the daemon's bridge");
     let _other = std::os::unix::net::UnixListener::bind(&bridge).expect("other bridge");
 
