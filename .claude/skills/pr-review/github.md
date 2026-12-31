@@ -91,6 +91,8 @@ In the pull request itself. The summary comment ends with:
 -->
 ```
 
+`notReviewed` lists the parts nobody has read yet; the next pass starts there.
+
 `process` is the pass's own record of which agents ran — finders, the architecture review,
 the scorer — as `post-review.mjs` checked it.
 

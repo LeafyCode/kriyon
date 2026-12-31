@@ -22,6 +22,7 @@ import {
   myLatestState,
   ownFilesOnly,
   prChecks,
+  reviewThreads,
 } from "./review-state.mjs";
 
 const [, , prNumber] = process.argv;
@@ -112,25 +113,7 @@ function myThreads(owner, name, viewer) {
     { json: true, allowFail: true }
   );
 
-  const page = result?.data?.repository?.pullRequest?.reviewThreads;
-  if (!page?.nodes || page.pageInfo?.hasNextPage) {
-    return null;
-  }
-  return page.nodes
-    .map((n) => {
-      const first = n.comments?.nodes?.[0];
-      return {
-        id: n.id,
-        isResolved: n.isResolved,
-        isOutdated: n.isOutdated,
-        path: n.path,
-        line: n.line,
-        databaseId: first?.databaseId ?? null,
-        author: first?.author?.login ?? null,
-        body: first?.body ?? "",
-      };
-    })
-    .filter((t) => t.author === viewer);
+  return reviewThreads(result)?.filter((t) => t.author === viewer) ?? null;
 }
 
 const WHITESPACE = /\s+/;
@@ -333,6 +316,9 @@ function briefLine() {
       `${state.priorFindings.length} prior finding(s)${heldBack ? `, ${heldBack} held back` : ""}`
     );
   }
+  if (state.notReviewed.length > 0) {
+    parts.push(`${state.notReviewed.length} part(s) not read last pass`);
+  }
   return parts.join(" · ");
 }
 
@@ -378,6 +364,8 @@ const payload = JSON.stringify(
     round: state.round + 1,
     reviewedSha: state.reviewedSha,
     priorFindings: state.priorFindings,
+    // Parts the last pass did not read. They are in scope for this one.
+    notReviewed: state.notReviewed,
     priorSummaryCommentId: state.commentId,
     // True when this reviewer worked on the PR before the skill existed.
     hasEarlierManualReview: state.round === 0 && myEarlierReviews > 0,

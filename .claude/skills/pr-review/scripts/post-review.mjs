@@ -20,6 +20,7 @@
 //         "title": "Session id read from the request body",
 //         "body": "full markdown comment", "severity": "important" }
 //     ],
+//     "notReviewed": ["website/"],  // required: in scope, not read; [] for none
 //     "evidenceCitations": ["src/b.ts:12"],   // cited as proof, not a finding
 //     "resolveThreadIds": ["PRRT_kw..."],
 //     "droppedFindings": [{ "fp": "a1b2c3d4e5f6", "reason": "fixed in 4f21a9c" }],
@@ -67,12 +68,14 @@ import {
   inlineCapFor,
   fingerprint as makeFingerprint,
   mergeFindings,
+  othersOpen,
   prChecks,
   processLine,
   proseFindings,
   reviewProcessProblems,
-  STATE_MARKER,
+  reviewThreads,
   splitByCap,
+  stateBlock,
   uncommentedPriorFindings,
   verdictLine,
   verdictPhrasesIn,
@@ -91,6 +94,7 @@ const {
   summary,
   findings = [],
   priorFindings = [],
+  notReviewed,
   evidenceCitations = [],
   resolveThreadIds = [],
   droppedFindings = [],
@@ -108,6 +112,13 @@ function fail(message, detail = "") {
 
 if (!(prNumber && reviewedSha && round)) {
   fail("input needs prNumber, reviewedSha and round");
+}
+// Asked for every time: leaving it out would forget what the last pass skipped.
+if (!Array.isArray(notReviewed)) {
+  fail(
+    'input needs "notReviewed", a list of the parts in scope nobody has read yet',
+    "Send [] when everything was read. The context file has the last pass's list."
+  );
 }
 
 function gh(args, { json = false, allowFail = false, input: stdin } = {}) {
@@ -153,19 +164,11 @@ function prFiles() {
 }
 
 /**
- * This reviewer's own review threads, with resolution state. `null` when the
- * answer cannot be trusted.
- *
- * Read after the resolve step so it reflects what is actually still open, and
- * scoped to the viewer because another person's unresolved thread is not this
- * review's business.
- *
- * It must fail closed. Treating a failed query as "no open threads" would let
- * a network blip print "Ready to merge" over a pull request nobody checked —
- * the exact failure this whole verdict exists to prevent. Same for a second
- * page: threads we did not fetch are threads we cannot vouch for.
+ * Every review thread on the pull request, with resolution state. `null` when
+ * the answer cannot be trusted. Read after the resolve step, so it reflects
+ * what is actually still open.
  */
-function myThreads() {
+function readThreads() {
   const query = `
     query($owner:String!,$repo:String!,$pr:Int!){
       repository(owner:$owner,name:$repo){
@@ -173,7 +176,7 @@ function myThreads() {
           reviewThreads(first:100){
             pageInfo{ hasNextPage }
             nodes{
-              id isResolved path line
+              id isResolved isOutdated path line
               comments(first:1){ nodes{ databaseId author{login} body } }
             }
           }
@@ -195,27 +198,7 @@ function myThreads() {
     ],
     { json: true, allowFail: true }
   );
-  const threads = result?.data?.repository?.pullRequest?.reviewThreads;
-  if (result?.__error || !threads?.nodes) {
-    return null;
-  }
-  if (threads.pageInfo?.hasNextPage) {
-    return null;
-  }
-  return threads.nodes
-    .map((n) => {
-      const first = n.comments?.nodes?.[0];
-      return {
-        id: n.id,
-        isResolved: n.isResolved,
-        path: n.path,
-        line: n.line,
-        databaseId: first?.databaseId ?? null,
-        author: first?.author?.login ?? null,
-        body: first?.body ?? "",
-      };
-    })
-    .filter((t) => t.author === viewer);
+  return reviewThreads(result);
 }
 
 const BOLD_TITLE = /\*\*(.+?)\*\*/;
@@ -408,7 +391,8 @@ if (currentHead && currentHead !== reviewedSha) {
     ],
     { json: true, allowFail: true }
   );
-  const aheadBy = compare?.ahead_by ?? 0;
+  // The head moved. When GitHub can't say how far, something is still unread.
+  const aheadBy = compare?.ahead_by ?? 1;
   if (aheadBy > 0) {
     unreviewed = { from: reviewedSha, to: currentHead, aheadBy };
     warnings.push(
@@ -518,11 +502,14 @@ for (const threadId of resolveThreadIds) {
 // still waiting on the author. This is the part the reviewer cannot fake: a
 // pass that found nothing new still has to answer for the comments earlier
 // passes left open.
-const threadsNow = myThreads();
+const threadsNow = readThreads();
 const threadsUnreadable = threadsNow === null;
 const justPosted = new Set(posted.map((p) => p.commentId).filter(Boolean));
 const resolvedNow = new Set(resolveThreadIds);
-const openThreads = (threadsNow ?? []).filter((t) => !t.isResolved);
+const openThreads = (threadsNow ?? []).filter(
+  (t) => t.author === viewer && !t.isResolved
+);
+const othersThreads = othersOpen(threadsNow, viewer);
 
 // A dry run has to predict the real run, not flatter it. Nothing was posted,
 // so this round's comments have no thread yet — count the ones that would have
@@ -608,6 +595,10 @@ if (unreviewed) {
   body += `\n\n_${unreviewed.aheadBy} commit(s) landed while this round was running (\`${unreviewed.from.slice(0, 8)}..${unreviewed.to.slice(0, 8)}\`). They were **not** reviewed — run this again to pick them up._\n`;
 }
 
+if (notReviewed.length > 0) {
+  body += `\n\n### Not read yet\n\n${notReviewed.map((part) => `- ${part}`).join("\n")}\n`;
+}
+
 if (failedChecks.length > 0) {
   body += `\n\n### Pull request checks\n\n${failedChecks.map((p) => `- ${p}`).join("\n")}\n`;
 }
@@ -621,20 +612,23 @@ if (checkedBy) {
 
 const result = computeVerdict({
   openThreads: openForVerdict,
+  othersOpen: othersThreads,
   heldBack,
   unanchored,
+  notReviewed,
+  unreviewedCommits: unreviewed?.aheadBy ?? 0,
   threadsUnreadable,
   prChecks: failedChecks,
   ci,
 });
-body += `\n\n---\n\n${verdictLine(result)}\n`;
+const verdictText = verdictLine(result, {
+  ownFixes: reviewProcess?.kind === "fix-recheck",
+});
+body += `\n\n---\n\n${verdictText}\n`;
 if (threadsUnreadable) {
   warnings.push(
     "could not read the review threads; the verdict cannot say the pull request is ready"
   );
-}
-if (unreviewed) {
-  body += "\nThis does not account for the commits that landed mid-round.\n";
 }
 
 const state = {
@@ -646,6 +640,7 @@ const state = {
   // How this pass was run, so a later reader can tell a real pass from a
   // quick look.
   process: reviewProcess ?? null,
+  notReviewed,
   findings: mergeFindings({
     prior: priorFindings,
     current: [
@@ -689,7 +684,7 @@ const state = {
   }),
 };
 
-body += `\n\n<!-- ${STATE_MARKER}\n${JSON.stringify(state)}\n-->`;
+body += `\n\n${stateBlock(state)}`;
 
 const summaryComment = dryRun
   ? { html_url: "(dry run — not posted)" }
@@ -734,7 +729,7 @@ process.stdout.write(
       warnings,
       verdict: {
         ...result,
-        line: verdictLine(result),
+        line: verdictText,
         stillOpenFromEarlierPasses: carriedThreads.map((t) => ({
           path: t.path,
           line: t.line,

@@ -11,14 +11,18 @@ import {
   inlineCapFor,
   mergeFindings,
   myLatestState,
+  othersOpen,
   ownFilesOnly,
   parseState,
   prChecks,
   processLine,
   proseFindings,
   reviewProcessProblems,
+  reviewThreads,
   STATE_MARKER,
+  securityReviewNeeded,
   splitByCap,
+  stateBlock,
   uncommentedPriorFindings,
   verdict,
   verdictLine,
@@ -82,6 +86,7 @@ test("no bookmark of my own means this is my first pass", () => {
     round: 0,
     reviewedSha: null,
     priorFindings: [],
+    notReviewed: [],
     commentId: null,
   });
 });
@@ -531,8 +536,11 @@ test("the verdict counts every kind of open thing at once", () => {
   assert.equal(v.total, 3);
   assert.deepEqual(v.blockers, {
     openThreads: 1,
+    othersOpen: 0,
     heldBack: 1,
     unanchored: 1,
+    notReviewed: 0,
+    unreviewedCommits: 0,
     prChecks: 0,
     ci: 0,
   });
@@ -609,7 +617,7 @@ const MENTIONS_FINDER = /finder/;
 const MENTIONS_ARCHITECTURE = /architecture/;
 const MENTIONS_SCORER = /scor/;
 const MENTIONS_KEPT = /kept/;
-const ONE_FINDER = /1 finder/;
+const TWO_FINDERS = /2 finders/;
 const MENTIONS_MAIN_SESSION = /main session/;
 const ARCHITECTURE_ANY_CASE = /architecture/i;
 const SCORED_AND_KEPT = /3 scored, 1 kept/;
@@ -629,8 +637,14 @@ const logicOnly = {
     ),
   ],
 };
+const securityFinder = {
+  agent: "Finder: security",
+  areas: ["security", "boundary"],
+  candidates: 0,
+};
 const ranEverything = {
   finders: [
+    securityFinder,
     { agent: "Finder: correctness and tests", areas: ["correctness", "tests"] },
   ],
   architecture: { ran: true, agent: "Architecture finder", candidates: 1 },
@@ -794,7 +808,10 @@ test("no scorer is needed when the finders found nothing", () => {
   const problems = reviewProcessProblems({
     scope: logicOnly,
     process: {
-      finders: [{ agent: "Finder", areas: ["correctness"], candidates: 0 }],
+      finders: [
+        securityFinder,
+        { agent: "Finder", areas: ["correctness"], candidates: 0 },
+      ],
       architecture: { ran: false, reason: "logic only" },
       scorer: null,
       candidates: 0,
@@ -814,7 +831,7 @@ test("a round cannot post more findings than the scorer kept", () => {
 
 test("the process line says who found, who checked the design, and who scored", () => {
   const line = processLine(ranEverything);
-  assert.match(line, ONE_FINDER);
+  assert.match(line, TWO_FINDERS);
   assert.match(line, ARCHITECTURE_ANY_CASE);
   assert.match(line, SCORED_AND_KEPT);
 });
@@ -826,7 +843,10 @@ test("findings carried over from an earlier pass are not counted against this pa
     reviewProcessProblems({
       scope: logicOnly,
       process: {
-        finders: [{ agent: "Finder", areas: ["correctness"], candidates: 0 }],
+        finders: [
+          securityFinder,
+          { agent: "Finder", areas: ["correctness"], candidates: 0 },
+        ],
         architecture: { ran: false, reason: "logic only" },
         scorer: null,
       },
@@ -876,7 +896,10 @@ test("a fixed finding that comes back is scored again", () => {
   const problems = reviewProcessProblems({
     scope: logicOnly,
     process: {
-      finders: [{ agent: "Finder", areas: ["correctness"], candidates: 0 }],
+      finders: [
+        securityFinder,
+        { agent: "Finder", areas: ["correctness"], candidates: 0 },
+      ],
       architecture: { ran: false, reason: "logic only" },
       scorer: null,
     },
@@ -1075,4 +1098,143 @@ test("a workflow beside real code still gets the review the code needs", () => {
     ],
   });
   assert.equal(needed.required, true);
+});
+
+const OTHERS_OPEN = /1 comment thread\(s\) open from other/;
+const TWO_PARTS = /2 part\(s\) not read yet/;
+const FORTY_COMMITS = /40 commit\(s\) not reviewed/;
+const READY_FOR_REVIEW = /^\*\*Ready for review/;
+const READY_TO_MERGE = /ready to merge/i;
+const SECURITY_SKIPPED = /security check did not run/;
+const SECURITY_SHARED = /security finder also covered correctness/;
+const threadNode = (id, login, isResolved = false) => ({
+  id,
+  isResolved,
+  isOutdated: false,
+  path: "src/a.ts",
+  line: 4,
+  comments: { nodes: [{ databaseId: 7, author: { login }, body: "issue" }] },
+});
+const threadsResult = (nodes, hasNextPage = false) => ({
+  data: {
+    repository: {
+      pullRequest: { reviewThreads: { pageInfo: { hasNextPage }, nodes } },
+    },
+  },
+});
+
+test("review threads fail closed: an error or an unread page is not an empty list", () => {
+  assert.equal(reviewThreads({ __error: "timeout" }), null);
+  assert.equal(reviewThreads(null), null);
+  assert.equal(reviewThreads(threadsResult([], true)), null);
+  assert.deepEqual(reviewThreads(threadsResult([])), []);
+});
+
+test("another reviewer's open thread blocks the merge", () => {
+  const threads = reviewThreads(
+    threadsResult([
+      threadNode("mine", "me"),
+      threadNode("open", "other"),
+      threadNode("done", "other", true),
+    ])
+  );
+  const theirs = othersOpen(threads, "me");
+  assert.deepEqual(
+    theirs.map((t) => t.id),
+    ["open"]
+  );
+  const result = verdict({ othersOpen: theirs });
+  assert.equal(result.ready, false);
+  assert.match(verdictLine(result), OTHERS_OPEN);
+});
+
+test("a part nobody read blocks the merge", () => {
+  const result = verdict({ notReviewed: ["website/", "mobile/app/"] });
+  assert.equal(result.ready, false);
+  assert.match(verdictLine(result), TWO_PARTS);
+});
+
+test("commits after the one that was read count as one thing to do", () => {
+  const result = verdict({ unreviewedCommits: 40 });
+  assert.equal(result.ready, false);
+  assert.equal(result.total, 1);
+  assert.match(verdictLine(result), FORTY_COMMITS);
+});
+
+test("a pr-fix pass is ready for review at best, never ready to merge", () => {
+  const line = verdictLine(verdict({}), { ownFixes: true });
+  assert.match(line, READY_FOR_REVIEW);
+  assert.doesNotMatch(line, READY_TO_MERGE);
+});
+
+test("the next pass knows which parts the last one did not read", () => {
+  const comments = [
+    {
+      id: 1,
+      user: { login: "me" },
+      created_at: "08:00",
+      body: marker({ round: 1, reviewedSha: "aaa", notReviewed: ["website/"] }),
+    },
+  ];
+  assert.deepEqual(myLatestState(comments, "me").notReviewed, ["website/"]);
+});
+
+test("a title cannot close the state block early", () => {
+  const state = { round: 1, findings: [{ title: "Close the --> comment" }] };
+  const block = stateBlock(state);
+  assert.equal(block.indexOf("-->"), block.length - 3);
+  assert.deepEqual(parseState(block), state);
+});
+
+test("code, packages, workflows and agent files need a security check; prose does not", () => {
+  const needs = (filename) => securityReviewNeeded({ files: [{ filename }] });
+  for (const filename of [
+    "crates/kriyon-remote/src/authorize.rs",
+    "package.json",
+    "Cargo.lock",
+    ".github/workflows/ci.yml",
+    "src-tauri/capabilities/default.json",
+    ".claude/skills/pr-review/SKILL.md",
+    "src/AGENTS.md",
+    "CLAUDE.md",
+    "lefthook.yml",
+  ]) {
+    assert.equal(needs(filename), true, filename);
+  }
+  for (const filename of ["README.md", "docs/AI.md", "website/og/card.png"]) {
+    assert.equal(needs(filename), false, filename);
+  }
+  assert.equal(securityReviewNeeded({ files: [] }), false);
+});
+
+const securityScope = {
+  kind: "incremental",
+  files: [{ filename: "src/a.ts", status: "modified", patch: "+x()" }],
+};
+const processWith = (...finders) => ({
+  finders: finders.map((areas, i) => ({
+    agent: `Finder ${i}`,
+    areas,
+    candidates: 0,
+  })),
+});
+const securityProblemsFor = (process) =>
+  reviewProcessProblems({ scope: securityScope, process });
+
+test("a pass over code cannot skip the security check", () => {
+  assert.match(
+    securityProblemsFor(processWith(["correctness"])).join(),
+    SECURITY_SKIPPED
+  );
+});
+
+test("the security finder takes the boundary area and nothing else", () => {
+  assert.deepEqual(
+    securityProblemsFor(processWith(["Security", "Boundary"], ["correctness"])),
+    []
+  );
+  assert.match(
+    securityProblemsFor(processWith(["security", "correctness"])).join(),
+    SECURITY_SHARED
+  );
 });

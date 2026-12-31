@@ -24,6 +24,7 @@ Read these, in the repo:
 1. `.claude/skills/pr-review/engine.md`, **Step 1 — Find**: the finder areas, how far to read
    past the diff, the architecture review and the fields every finding needs.
 2. `.claude/skills/pr-review/repo-rules.md` and the root `AGENTS.md`: the written rules.
+3. `.claude/skills/pr-review/security.md`, when security is one of your areas.
 
 Your brief names your areas (or the architecture review), the scope, the diff, and
 `HEAD_DIR`: the folder holding the pull request's head. **Open and search files only under
@@ -35,6 +36,8 @@ version.
 - **Follow the change out of the file.** For every export, constant, prop, effect dependency
   or return shape the diff changes, `grep` its users and check whether the change makes them
   wrong. When the diff guards on something, open its definition.
+- **Write up the whole rule, once.** List every state, way in and caller the rule covers, and send
+  one finding that names them all.
 - **Then stop.** Read what you need to be sure. No repo walk, no reading a file twice.
 - **Quote, don't recall.** `evidence` is the line copied from the file you opened, and `line`
   is where it sits now.

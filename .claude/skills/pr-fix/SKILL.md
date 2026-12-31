@@ -22,6 +22,7 @@ The rulebook is shared. Read all of it before starting:
 
 - `../pr-review/engine.md` — how a finding becomes real
 - `../pr-review/repo-rules.md` — what to check
+- `../pr-review/security.md` — who could abuse the change
 - `../pr-review/precedents.md` — false alarms already rejected
 - `../pr-review/writing.md` — how to word things
 
@@ -70,7 +71,7 @@ find, score, rank.
 request's branch at its head, and your fixes land there, so every agent in every pass reads
 the code as it now stands. Never make a separate checkout for `pr-fix`.
 
-Three changes for this skill:
+Four changes for this skill:
 
 - **Fix the pull request checks too.** Each `prChecks` entry is yours to fix: a title that
   is not a conventional commit (`gh pr edit <n> --title`), the wrong base
@@ -90,6 +91,9 @@ Three changes for this skill:
 Work through the findings, worst first. For each one:
 
 - Fix the cause, not the symptom. A guard that hides the problem is not a fix.
+- **Fix the whole rule.** List every state, way in and caller the rule covers, then make the
+  smallest change that holds for all of them. Fixing only the case the finding named brings it back
+  next pass.
 - Keep the change inside the scope of this pull request. A finding that needs a change
   somewhere else goes on the leftover list — do not widen the pull request.
 - Follow the repo rules while fixing (`engineering-workflow` skill): logic goes in
@@ -205,6 +209,7 @@ difference matters:
   "reviewedSha": "<pr.headSha from the reloaded context>",
   "round": 2,
   "priorFindings": "<copy from the reloaded context>",
+  "notReviewed": [],
   "summary": "## Review and fix — pass 2\n\nFixed 4 issues in 2 passes. All checks green.\n\n- ...",
   "fixedFindings": [
     { "path": "src-tauri/src/file_cmd.rs", "line": 42,
@@ -217,6 +222,7 @@ difference matters:
   "process": {
     "kind": "fix-recheck",
     "finders": [
+      { "agent": "<step 2 security finder>", "areas": ["security", "boundary"], "candidates": 1 },
       { "agent": "<step 2 finder description>", "areas": ["correctness", "tests"], "candidates": 5 },
       { "agent": "main session", "areas": ["step 5 re-check of the fixes"], "candidates": 0 }
     ],
@@ -247,7 +253,7 @@ needs a paragraph, it was a finding and should have been fixed, not written up.
 ## Step 8 — Report back
 
 ```
-PR 97 · fixed 4 in 2 passes · checks green · CI green · pushed · not ready to merge (1 open)
+PR 97 · fixed 4 in 2 passes · checks green · CI green · pushed · not ready (1 open)
 - src-tauri/src/file_cmd.rs — rename target now goes through the sandbox
 - crates/kriyon-ptyd/src/main.rs — retry now stops after 5 tries
 
@@ -257,6 +263,7 @@ Left alone: 1
 
 The verdict comes from the script, never from you. Fixing everything you found does not make
 the pull request ready — a comment from an earlier pass that nobody resolved keeps it open,
-and so does anything you left alone. Say "ready to merge" only when the script says so.
+and so does anything you left alone. The best this skill can say is "ready for review", and only
+when the script does.
 
 Say plainly what you did not fix and why. Never report done with something quietly skipped.

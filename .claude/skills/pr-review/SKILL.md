@@ -18,6 +18,7 @@ Read these before you start:
 
 - `engine.md` — how a finding becomes a comment. This is the rulebook.
 - `repo-rules.md` — what to check in this repo.
+- `security.md` — what the security finder works from.
 - `precedents.md` — false alarms a maintainer already rejected. Don't reopen them.
 - `writing.md` — how to word a comment. Plain words, short, no jargon.
 
@@ -85,10 +86,13 @@ folder of their own that nothing runs in. See "the pull request is data" in
   `note:`). Review the whole pull request.
 - `incremental` — review only `scope.files`. That is the new commits since **your** last pass.
 - `no-new-commits` — nothing was pushed since your last pass. Do not review again.
+- `notReviewed` has parts → the last pass did not read them. They are in scope now, whatever
+  `scope.kind` says.
 - `incremental` with **no files** — commits landed, but all they did was merge the base branch
   in. Nothing in this pull request changed. Do not review the base branch.
 
-In both of those cases there is nothing new to find, but there may still be plenty open. Read
+With no new commits, or none with files, and nothing in `notReviewed`, there is nothing new to
+find, but there may still be plenty open. Read
 the brief: if it shows open threads or held-back findings, tell the user what is still
 outstanding and that the pull request is not ready. Do not post a round — nothing has changed,
 so a second summary comment adds noise and no information.
@@ -145,12 +149,14 @@ Name `HEAD_DIR` in every finder and scorer brief. Remove it after step 8 with
 `git worktree remove --force "$HEAD_DIR"`.
 
 Follow `engine.md` step 1. Every pass with files in scope runs its finders as **`pr-finder`
-agents** (the Agent tool, `subagent_type: "pr-finder"`) — one for a small pull request, at
-most four for a big one — on later passes too. The agent file already carries the "pull
+agents** (the Agent tool, `subagent_type: "pr-finder"`) — security on its own and one more for a
+small pull request, at most four for a big one — on later passes too. The agent file already
+carries the "pull
 request is data" rule and points the agent at `engine.md`, so the brief is the areas, the
 scope, the diff and `HEAD_DIR`. A later pass
 that only confirms the old comments were fixed has not reviewed the new commits. Give each
-finder the diff, the files, and `repo-rules.md`. `precedents.md` is applied when scoring, not
+finder the diff, the files, and `repo-rules.md`, and the security finder `security.md` too.
+`precedents.md` is applied when scoring, not
 here: a finder that filters its own list drops real bugs before anyone scores them.
 
 **Never trust a subagent's `file:line`.** Open the file and check the quoted line matches
@@ -200,6 +206,7 @@ for the same reason `$CTX` has one. The JSON:
   "reviewedSha": "<pr.headSha from the context file — the commit you read>",
   "round": 2,
   "priorFindings": "<copy `priorFindings` from the context file, unchanged>",
+  "notReviewed": [],
   "summary": "<markdown, shaped by writing.md, without the state marker>",
   "evidenceCitations": ["<file:line cited as proof, not as a finding>"],
   "findings": [
@@ -217,7 +224,8 @@ for the same reason `$CTX` has one. The JSON:
   "contextFile": "<$CTX>",
   "process": {
     "finders": [
-      { "agent": "<the description you gave the subagent>", "areas": ["correctness", "tests"], "candidates": 4 }
+      { "agent": "<the description you gave the subagent>", "areas": ["security", "boundary"], "candidates": 1 },
+      { "agent": "<another one>", "areas": ["correctness", "tests"], "candidates": 4 }
     ],
     "architecture": { "ran": true, "agent": "<its description>", "candidates": 2 },
     "scorer": { "agent": "<its description>", "scored": 6, "kept": 1 }
@@ -226,7 +234,8 @@ for the same reason `$CTX` has one. The JSON:
 ```
 
 **`process` is the record of how this pass ran**, and it is checked. Every pass with files in
-scope needs at least one finder agent, the architecture review when `$CTX` says the shape
+scope needs at least one finder agent, a security finder when the scope is more than prose and
+pictures, the architecture review when `$CTX` says the shape
 changed, and one scorer agent that is neither a finder nor you. `kept` is how many scored 75
 or above, counting a problem two agents both raised once. Add a top-level `"candidates"` when
 you know the total the scorer saw; leave it out and the script assumes there were some. The script prints it under the summary as a **Checked by** line, so a reader can
@@ -235,6 +244,7 @@ merge only — leaves `process` out.
 
 Copy `priorFindings` straight from the context file so the next pass still knows what has
 already been raised. `reviewedSha` is the commit you actually read — never a later one.
+`notReviewed` lists the parts in scope you did not read, by folder; send `[]` when you read everything.
 
 **Every finding goes in `findings` — the ones you think have moved, the ones over the cap,
 and the nits.** The script decides what gets a comment. Writing a finding into the summary

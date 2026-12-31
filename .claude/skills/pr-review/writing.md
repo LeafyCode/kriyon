@@ -82,8 +82,8 @@ is a finding, and findings go in `findings` — never here.
 
 Write this part only. The script adds the rest: the comments it posted, **Additional
 findings** for anything it could not anchor, **Held back** for the findings over the cap and
-the nits, **Still open from earlier passes** for threads nobody has resolved, **Fixed this
-pass** and **Written off** where they apply, and the verdict at the very end. Do not write
+the nits, **Still open from earlier passes** for threads nobody has resolved, **Not read yet**, **Fixed
+this pass** and **Written off** where they apply, and the verdict at the very end. Do not write
 those sections yourself and do not pre-empt them — you do not know which findings anchored
 until the script has run.
 

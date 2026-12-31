@@ -25,6 +25,7 @@ Read, in the repo:
 2. `.claude/skills/pr-review/precedents.md`: arguments already settled. Do not reopen them.
 3. `.claude/skills/pr-review/repo-rules.md` and the root `AGENTS.md`: the written rules a
    finding may score on.
+4. `.claude/skills/pr-review/security.md`, when a finding says the change can be abused.
 
 ## How you score
 
