@@ -1,7 +1,7 @@
 # ADR 0044 — Agent governance for a public repo
 
 **Date:** 2026-10-15
-**Status:** Accepted
+**Status:** Accepted (updated by ADR 0071)
 **Updates:** ADR 0001 (three-layer agent governance)
 
 ## Context

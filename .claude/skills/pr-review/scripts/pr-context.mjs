@@ -20,8 +20,12 @@ import {
   ciState,
   countPasses,
   myLatestState,
+  othersOpen,
   ownFilesOnly,
   prChecks,
+  reviewThreads,
+  scopeWithLeftovers,
+  uncommentedPriorFindings,
 } from "./review-state.mjs";
 
 const [, , prNumber] = process.argv;
@@ -57,14 +61,11 @@ function gh(args, { json = false, allowFail = false } = {}) {
  * Every page of a list endpoint, flattened.
  *
  * `--slurp` returns one array per page, and it cannot be combined with `--jq`,
- * so the shaping happens here instead.
+ * so the shaping happens here instead. A failed call stops the script: an
+ * empty list would read as a pull request with nothing in it to review.
  */
 function ghList(path) {
-  const pages = gh(["api", path, "--paginate", "--slurp"], {
-    json: true,
-    allowFail: true,
-  });
-  return Array.isArray(pages) ? pages.flat() : [];
+  return gh(["api", path, "--paginate", "--slurp"], { json: true }).flat();
 }
 
 /** owner/name of the repo the PR lives in. */
@@ -76,12 +77,11 @@ function repoSlug() {
 }
 
 /**
- * Review threads opened by this reviewer, with resolution state. `null` when
- * the answer cannot be trusted: a failed query or a second page we did not
- * read. Treating either as "no open threads" would hide the comments an
- * earlier pass is still waiting on.
+ * Every review thread, with resolution state. `null` when the answer cannot be
+ * trusted: a failed query or a second page we did not read. Treating either as
+ * "no open threads" would hide the comments an earlier pass is waiting on.
  */
-function myThreads(owner, name, viewer) {
+function readThreads(owner, name) {
   const query = `
     query($owner:String!,$repo:String!,$pr:Int!){
       repository(owner:$owner,name:$repo){
@@ -112,25 +112,7 @@ function myThreads(owner, name, viewer) {
     { json: true, allowFail: true }
   );
 
-  const page = result?.data?.repository?.pullRequest?.reviewThreads;
-  if (!page?.nodes || page.pageInfo?.hasNextPage) {
-    return null;
-  }
-  return page.nodes
-    .map((n) => {
-      const first = n.comments?.nodes?.[0];
-      return {
-        id: n.id,
-        isResolved: n.isResolved,
-        isOutdated: n.isOutdated,
-        path: n.path,
-        line: n.line,
-        databaseId: first?.databaseId ?? null,
-        author: first?.author?.login ?? null,
-        body: first?.body ?? "",
-      };
-    })
-    .filter((t) => t.author === viewer);
+  return reviewThreads(result);
 }
 
 const WHITESPACE = /\s+/;
@@ -273,10 +255,13 @@ if (state.reviewedSha && state.reviewedSha !== pr.headRefOid) {
   };
 }
 
+scope = scopeWithLeftovers(scope, state.notReviewed, files);
+
 const local = localState(pr.headRefName, pr.headRefOid);
-const threadsOrNull = myThreads(owner, name, viewer);
+const threadsOrNull = readThreads(owner, name);
 const threadsUnreadable = threadsOrNull === null;
-const threads = threadsOrNull ?? [];
+const threads = (threadsOrNull ?? []).filter((t) => t.author === viewer);
+const othersOpenCount = othersOpen(threadsOrNull, viewer).length;
 const failedChecks = prChecks({
   title: pr.title,
   baseRef: pr.baseRefName,
@@ -291,7 +276,7 @@ const ci = ciState(readChecks(prNumber));
 const passNumber = countPasses(comments) + 1;
 
 const openThreads = threads.filter((t) => !t.isResolved);
-const heldBack = state.priorFindings.filter((f) => f.heldBack).length;
+const waiting = uncommentedPriorFindings(state).length;
 
 /** What the reviewer needs at a glance, so nobody has to poke at the JSON. */
 function briefLine() {
@@ -330,8 +315,17 @@ function briefLine() {
   }
   if (state.priorFindings.length > 0) {
     parts.push(
-      `${state.priorFindings.length} prior finding(s)${heldBack ? `, ${heldBack} held back` : ""}`
+      `${state.priorFindings.length} prior finding(s)${waiting ? `, ${waiting} waiting for a comment` : ""}`
     );
+  }
+  if (othersOpenCount > 0) {
+    parts.push(`${othersOpenCount} open thread(s) from other reviewers`);
+  }
+  if (state.ready === false) {
+    parts.push("last verdict: not ready");
+  }
+  if (state.notReviewed.length > 0) {
+    parts.push(`${state.notReviewed.length} part(s) not read last pass`);
   }
   return parts.join(" · ");
 }
@@ -378,12 +372,17 @@ const payload = JSON.stringify(
     round: state.round + 1,
     reviewedSha: state.reviewedSha,
     priorFindings: state.priorFindings,
+    // Parts the last pass did not read. They are in scope for this one.
+    notReviewed: state.notReviewed,
     priorSummaryCommentId: state.commentId,
     // True when this reviewer worked on the PR before the skill existed.
     hasEarlierManualReview: state.round === 0 && myEarlierReviews > 0,
     myEarlierReviews,
     threads,
     threadsUnreadable,
+    othersOpenThreads: othersOpenCount,
+    lastVerdictReady: state.ready,
+    ownFixes: state.ownFixes,
     scope,
     allFiles: files.map((f) => ({
       path: f.filename,

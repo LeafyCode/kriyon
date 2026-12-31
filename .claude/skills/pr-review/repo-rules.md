@@ -88,6 +88,25 @@ ADR 0021.
   failure.
 - A git command built from user input without `--` before paths.
 
+## Remote access — `crates/kriyon-remote*`, `kriyon-relay-client`, `kriyon-push*`, `src-tauri/src/remote_*`, `mobile/app`
+
+ADR 0057 and the ones after it. A paired Controller has a full shell, so these are the most
+exposed rules in the repo.
+
+- A message from a device acted on before `authorize`, or a terminal write that skips
+  `recheck_at_write`. A rule that lives only in the phone or desktop UI protects nothing.
+- A Viewer able to type, resize, start a session, browse folders or ask for a sign-in.
+- A device trusted by anything but pairing in person: an account, a relay or a saved address.
+- A network listener opened while Remote access is off.
+- A folder path from a device used without `check_folder` against the home folder (ADR 0068).
+- A protocol message changed or reordered. Tags are append-only and pinned by a test.
+- Something new leaving the host beyond screens, session status and readable entries, or a
+  readable entry or digest sent without redaction.
+- An audit record that holds typed text, a code, a token, a path or an address (ADR 0070).
+- The push sender writing to disk, or logging a token or an address.
+- `kriyon-remote` reaching for the network, tokio or IO; a BisBig hostname or key in an app or crate.
+- Logic in a Swift or Kotlin module, or a call added to one and not the other.
+
 ## Saved data — the store, settings, anything persisted
 
 - A stored field renamed or removed, or its meaning changed, within one minor release. A

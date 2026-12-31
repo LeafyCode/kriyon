@@ -5,7 +5,7 @@ description: Use when implementing any Kriyon feature or fix — the idea→ship
 
 # Engineering workflow
 
-The loop for every change in Kriyon. Keep it lean — build the simplest thing that meets v1.
+The loop for every change in Kriyon. Keep it lean — build the simplest thing that does what was asked.
 
 1. **Understand.** Read the relevant spec/plan section and the surrounding code. Confirm the domain
    term exists in the glossary (`CONTEXT.md` indexes `docs/context/`). If touching a library API,

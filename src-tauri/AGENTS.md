@@ -5,7 +5,8 @@ in `crates/kriyon-ptyd`), file watcher, commands, persistence, notifications. **
 
 ## The one right way to add a Tauri command
 
-1. Put the command in `commands.rs` as `#[tauri::command]`.
+1. Put the command in the `*_cmd.rs` file for its area as `#[tauri::command]` (`commands.rs` holds
+   the session and terminal ones).
 2. Register it in `lib.rs` inside `tauri::generate_handler![…]`.
 3. **Validate every input** — it crossed the trust boundary from the webview.
 4. Keep the decision logic in `kriyon-core` and unit-test it there; the command is just glue.

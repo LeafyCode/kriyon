@@ -71,7 +71,7 @@ How people work with AI here is in `docs/AI.md`.
 |---|---|
 | No direct commits to `dev`/`main`/`master` | lefthook `protect-base-branches` |
 | Conventional commit messages | commitlint (`commit-msg`) |
-| No `--no-verify`, force push, `reset --hard`, branch deletion or `tauri dev` from an agent | `.claude/hooks/guard-bash.mjs` (PreToolUse) |
+| No skipping git hooks, force push, push to `dev`/`main`, discarding work, branch deletion or `tauri dev` from an agent | `.claude/hooks/guard-bash.mjs` (PreToolUse) |
 | Format + JS/TS lint | lefthook `frontend-format-lint` (Ultracite) |
 | Types compile | lefthook `typecheck` (tsc) |
 | Rust format + lint | lefthook `rust-fmt` / `rust-clippy` |

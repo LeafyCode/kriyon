@@ -39,6 +39,18 @@ export function parseState(body) {
 }
 
 /**
+ * The state as the hidden block that ends a summary comment. Angle brackets
+ * are escaped, so a title holding `-->` cannot close the block early. JSON
+ * reads them back unchanged.
+ */
+export function stateBlock(state) {
+  const json = JSON.stringify(state)
+    .replaceAll("<", "\\u003c")
+    .replaceAll(">", "\\u003e");
+  return `<!-- ${STATE_MARKER}\n${json}\n-->`;
+}
+
+/**
  * The reviewer's own most recent bookmark.
  *
  * Scoped to one person on purpose. The author running `pr-fix` and a reviewer
@@ -51,7 +63,15 @@ export function myLatestState(comments, viewer) {
     (c) => c.user?.login === viewer && c.body?.includes(STATE_MARKER)
   );
   if (mine.length === 0) {
-    return { round: 0, reviewedSha: null, priorFindings: [], commentId: null };
+    return {
+      round: 0,
+      reviewedSha: null,
+      priorFindings: [],
+      notReviewed: [],
+      ready: null,
+      ownFixes: false,
+      commentId: null,
+    };
   }
 
   const latest = mine.reduce((a, b) => (a.created_at > b.created_at ? a : b));
@@ -61,6 +81,11 @@ export function myLatestState(comments, viewer) {
     // `lastSha` is the name the first version wrote; keep reading it.
     reviewedSha: state?.reviewedSha ?? state?.lastSha ?? null,
     priorFindings: state?.findings ?? [],
+    // Parts the last pass said it had not read. The next one starts there.
+    notReviewed: state?.notReviewed ?? [],
+    // The last verdict. Null in a comment written before it was recorded.
+    ready: state?.ready ?? null,
+    ownFixes: state?.ownFixes ?? false,
     commentId: latest.id,
   };
 }
@@ -267,6 +292,39 @@ export function uncommentedPriorFindings({
 }
 
 /**
+ * Every review thread out of a `reviewThreads` GraphQL result, or `null` when
+ * the answer cannot be trusted.
+ *
+ * It fails closed. Reading an error as "no open threads" would let a network
+ * blip print the one sentence the verdict exists to withhold. A second page is
+ * the same problem: threads nobody fetched are threads nobody can vouch for.
+ */
+export function reviewThreads(result) {
+  const threads = result?.data?.repository?.pullRequest?.reviewThreads;
+  if (!threads?.nodes || threads.pageInfo?.hasNextPage) {
+    return null;
+  }
+  return threads.nodes.map((node) => {
+    const first = node.comments?.nodes?.[0];
+    return {
+      id: node.id,
+      isResolved: node.isResolved,
+      isOutdated: node.isOutdated,
+      path: node.path,
+      line: node.line,
+      databaseId: first?.databaseId ?? null,
+      author: first?.author?.login ?? null,
+      body: first?.body ?? "",
+    };
+  });
+}
+
+/** What other reviewers still have open: theirs to settle, but not clean. */
+export function othersOpen(threads, viewer) {
+  return (threads ?? []).filter((t) => t.author !== viewer && !t.isResolved);
+}
+
+/**
  * Whether the pull request is clean, worked out from what is actually open.
  *
  * The reviewer never writes this line. A pass that finds nothing new is not a
@@ -277,20 +335,28 @@ export function uncommentedPriorFindings({
  * author — not just what this pass happened to find.
  *
  * Nits never block. Everything else does: an open comment thread from any
- * pass, a finding the cap held back, and a finding with no line to sit on.
+ * pass or any reviewer, a finding the cap held back, a finding with no line to
+ * sit on, a part nobody read, and commits that landed after the read.
  */
 export function verdict({
   openThreads = [],
+  othersOpen: othersThreads = [],
   heldBack = [],
   unanchored = [],
+  notReviewed = [],
+  unreviewedCommits = 0,
   threadsUnreadable = false,
   prChecks: failedChecks = [],
   ci = { state: "none", failing: [] },
 } = {}) {
   const blockers = {
     openThreads: openThreads.length,
+    othersOpen: othersThreads.length,
     heldBack: heldBack.filter((f) => f.severity !== "nit").length,
     unanchored: unanchored.length,
+    notReviewed: notReviewed.length,
+    // Forty commits nobody read are one thing to do, not forty.
+    unreviewedCommits: unreviewedCommits > 0 ? 1 : 0,
     prChecks: failedChecks.length,
     ci: ci.state === "failing" || ci.state === "pending" ? 1 : 0,
   };
@@ -304,27 +370,38 @@ export function verdict({
     ready: total === 0 && !threadsUnreadable && !ciUnreadable,
     total,
     blockers,
+    unreviewedCommits,
     threadsUnreadable,
     ciUnreadable,
     ci,
   };
 }
 
-/** The verdict as the one line that ends the summary. */
-export function verdictLine(result) {
+/**
+ * The verdict as the one line that ends the summary.
+ *
+ * `ownFixes` marks a `pr-fix` pass. Nobody else has read those fixes yet, so
+ * that pass never says "ready to merge".
+ */
+export function verdictLine(result, { ownFixes = false } = {}) {
   if (result.threadsUnreadable) {
     return "**Cannot say whether this is ready.** The review threads could not be read, so there is no way to tell what is still open. Run this again.";
   }
   if (result.ciUnreadable && result.total === 0) {
     return "**Cannot say whether this is ready.** The CI status could not be read. Run this again.";
   }
+  if (result.ready && ownFixes) {
+    return "**Ready for review.** Nothing is open from the author's own pass. Somebody else still has to look.";
+  }
   if (result.ready) {
     return "**Ready to merge, as far as this review can see.** Nothing is open from this pass or any pass before it.";
   }
   const {
     openThreads,
+    othersOpen: othersThreads,
     unanchored,
     heldBack,
+    notReviewed,
     prChecks: checks,
   } = result.blockers;
   const parts = [];
@@ -338,6 +415,15 @@ export function verdictLine(result) {
   }
   if (openThreads > 0) {
     parts.push(`${openThreads} comment thread(s) still open`);
+  }
+  if (othersThreads > 0) {
+    parts.push(`${othersThreads} comment thread(s) open from other reviewers`);
+  }
+  if (notReviewed > 0) {
+    parts.push(`${notReviewed} part(s) not read yet`);
+  }
+  if (result.unreviewedCommits > 0) {
+    parts.push(`${result.unreviewedCommits} commit(s) not reviewed`);
   }
   if (unanchored > 0) {
     parts.push(`${unanchored} finding(s) with no line to sit on`);
@@ -375,6 +461,51 @@ export function mergeFindings({ prior = [], current = [], round }) {
 export function ownFilesOnly(rangeFiles = [], prPaths = new Set()) {
   const paths = prPaths instanceof Set ? prPaths : new Set(prPaths);
   return rangeFiles.filter((f) => paths.has(f.filename));
+}
+
+const TRAILING_SLASH = /\/+$/;
+
+/**
+ * The scope with the parts the last pass did not read added to it.
+ *
+ * They count as ordinary files in scope, so a pass that only reads leftovers
+ * answers to the same checks as any other. They come with their whole patch,
+ * since nobody has read any of it. A part that matches no file could be
+ * anything, so then every file is in scope.
+ */
+export function scopeWithLeftovers(scope, notReviewed = [], files = []) {
+  if (notReviewed.length === 0) {
+    return scope;
+  }
+  const inPart = (part) => {
+    const folder = part.replace(TRAILING_SLASH, "");
+    return files.filter(
+      ({ filename }) => filename === folder || filename.startsWith(`${folder}/`)
+    );
+  };
+  const matches = notReviewed.map(inPart);
+  const unread = new Set(
+    matches.some((found) => found.length === 0) ? files : matches.flat()
+  );
+  const unreadNames = new Set([...unread].map((f) => f.filename));
+  return {
+    ...scope,
+    kind: scope.kind === "no-new-commits" ? "incremental" : scope.kind,
+    files: [
+      ...scope.files.filter((f) => !unreadNames.has(f.filename)),
+      ...unread,
+    ],
+  };
+}
+
+/**
+ * Whether the pull request holds `pr-fix` fixes that only their author has
+ * read. It stays true through that account's later passes, which read only what
+ * is new. A review from another account has its own state and starts clean. So
+ * does a full review here, which happens only when a rebase loses the bookmark.
+ */
+export function holdsOwnFixes({ scopeKind, processKind, before = false }) {
+  return processKind === "fix-recheck" || (before && scopeKind !== "full");
 }
 
 /**
@@ -446,6 +577,20 @@ export function architectureReviewNeeded(scope = {}) {
   return { required: reasons.length > 0, reasons };
 }
 
+// Prose and pictures can't be abused. Everything else can: code, packages and
+// lockfiles, workflows, app permissions.
+const PROSE_OR_IMAGE = /\.(md|mdx|txt|pdf|png|jpe?g|gif|svg|webp|ico)$/i;
+// Files an AI agent obeys. They are prose, and they decide what it may do.
+const AGENT_FILE = /(^|\/)(\.claude\/|(AGENTS|CLAUDE)\.md$)/;
+
+/** Whether this pass has to ask who could abuse the change (security.md). */
+export function securityReviewNeeded(scope = {}) {
+  return (scope.files ?? []).some(
+    ({ filename }) =>
+      AGENT_FILE.test(filename) || !PROSE_OR_IMAGE.test(filename)
+  );
+}
+
 const MAIN = "main session";
 const isMain = (agent) => (agent ?? "").trim().toLowerCase() === MAIN;
 
@@ -469,6 +614,30 @@ function finderProblems(process, finders) {
     );
   }
   return problems;
+}
+
+// What the security finder may cover. Given more, it looks less hard at each.
+const SECURITY_AREAS = new Set(["security", "boundary"]);
+
+function securityProblems(scope, finders) {
+  if (!securityReviewNeeded(scope)) {
+    return [];
+  }
+  const areasOf = (f) => (f.areas ?? []).map((a) => a.trim().toLowerCase());
+  const finder = finders.find(
+    (f) => !isMain(f.agent) && areasOf(f).includes("security")
+  );
+  if (!finder) {
+    return [
+      'the security check did not run: this pass needs a finder agent with the "security" area, working from security.md',
+    ];
+  }
+  const extra = areasOf(finder).filter((a) => !SECURITY_AREAS.has(a));
+  return extra.length > 0
+    ? [
+        `the security finder also covered ${extra.join(", ")}: it may take "boundary" and nothing else`,
+      ]
+    : [];
 }
 
 function architectureProblems(scope, arch, finderAgents) {
@@ -551,6 +720,7 @@ export function reviewProcessProblems({
   const scoredNow = findings.filter((f) => !earlier.has(f.fp));
   return [
     ...finderProblems(process, finders),
+    ...securityProblems(scope, finders),
     ...architectureProblems(scope, arch, finderAgents),
     ...scorerProblems({
       process,

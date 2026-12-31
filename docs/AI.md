@@ -20,11 +20,11 @@ The rules that apply to everyone are in [CONTRIBUTING.md](../CONTRIBUTING.md#usi
 
 | When | Model | Effort |
 | --- | --- | --- |
-| Everyday work | Opus 5.5 | medium |
-| Hard bugs, reviews, design | Opus 5.5 | high |
+| Everyday work | Opus 5.6 | medium |
+| Hard bugs, reviews, design | Opus 5.6 | high |
 | Quick searches | Haiku (the `code-lookup` agent) | — |
 
-Medium on Opus 5.5 matches the previous Opus at high. **Avoid max**: it costs a lot and tends
+Medium is the default for Opus 5.6. **Avoid max**: it costs a lot and tends
 to overthink. Set yours with `/model`, or with `model` and `effortLevel` in your own
 `~/.claude/settings.json`. The review agents set their own (below), so reviews come out the
 same for everyone.
@@ -32,7 +32,8 @@ same for everyone.
 ## What is in the repo
 
 **Rules.** [AGENTS.md](../AGENTS.md) is the one rulebook for every tool, with folder rules in
-`src/`, `src-tauri/` and `crates/`. `CLAUDE.md` imports it and adds the five mistakes agents
+`src/`, `src-tauri/`, `crates/` and `mobile/app/`. `CLAUDE.md` imports it and adds the five
+mistakes agents
 make most here. [CONTEXT.md](../CONTEXT.md) is the glossary: an index of `docs/context/`.
 
 **Skills** (`.claude/skills/`):
@@ -40,8 +41,9 @@ make most here. [CONTEXT.md](../CONTEXT.md) is the glossary: an index of `docs/c
 | Skill | What it does | Who starts it |
 | --- | --- | --- |
 | `engineering-workflow` | The loop from idea to merged PR: test first, keep green, ship. | Claude, when it starts a change |
-| `pr-review` | Reviews a pull request and posts line comments. Never edits, never approves. Re-running checks only new commits. | Anyone, by asking |
+| `pr-review` | Reviews a pull request, with a separate security check, and posts line comments. Never edits, never approves. Re-running checks only new commits. | Anyone, by asking |
 | `pr-fix` | Reviews your own pull request, fixes the findings, re-checks, commits and pushes. | Only by typing `/pr-fix` |
+| `release` | Cuts a release: version, changelog entry, release pull requests, publishing. | Maintainers, `/release` |
 | `triage` | Reads a new issue, drafts a reply asking for what's missing, suggests labels. Never closes. | Maintainers, `/triage` |
 
 **Agents** (`.claude/agents/`), all read-only:
@@ -53,8 +55,10 @@ make most here. [CONTEXT.md](../CONTEXT.md) is the glossary: an index of `docs/c
 | `code-lookup` | Haiku | Quick "where is X" searches |
 
 **Safety hook.** `.claude/hooks/guard-bash.mjs` runs before every shell command the agent
-starts. It blocks `--no-verify`, `git push --force`, `git reset --hard`, deleting branches, and
-`tauri dev`, and it blocks the command if the guard itself fails. It also trims the output of a
+starts. It blocks skipping the git hooks, `git push --force`, a push straight to `dev` or `main`,
+throwing away uncommitted or stashed work, deleting branches, and `tauri dev`, and it blocks the
+command if the guard itself fails. It catches mistakes; it is not a wall. It also trims the
+output of a
 full test run to the failures and the summary.
 
 **Settings.** `.claude/settings.json` is shared and holds only the hook. Your own approvals go
@@ -71,7 +75,7 @@ Only people with write access can start it, and it doesn't run on pull requests 
   review.
 - **Keep the `Co-Authored-By: Claude` line** that Claude Code adds to commits. It is the honest
   record that AI helped. When AI wrote most of the change, tick the AI box in the PR template
-too.
+  too.
 - **One session, one task.** A fresh session per task keeps the context clean and the cost
   down. Plan before a big change: ask for the plan, read it, then let it build.
 - **Merging, labels and GitHub settings are yours.** Agents ask first.

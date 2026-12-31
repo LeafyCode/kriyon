@@ -17,7 +17,7 @@ install anything.
 
 ## Before you score
 
-Read, in the repo:
+Read, in the `RULES_DIR` your brief names (the repo root if it names none):
 
 1. `.claude/skills/pr-review/engine.md`, **Step 2 — Score** and **Step 3 — Rank, don't cut**:
    the rubric (0, 25, 50, 75, 100), the throw-out list, the severity rules and how to merge
@@ -25,11 +25,12 @@ Read, in the repo:
 2. `.claude/skills/pr-review/precedents.md`: arguments already settled. Do not reopen them.
 3. `.claude/skills/pr-review/repo-rules.md` and the root `AGENTS.md`: the written rules a
    finding may score on.
+4. `.claude/skills/pr-review/security.md`, when a finding says the change can be abused.
 
 ## How you score
 
-Your brief names `HEAD_DIR`, the folder holding the pull request's head. **Open and search
-files only under `HEAD_DIR`**: the working folder may be another branch.
+Your brief names `HEAD_DIR`, the folder holding the pull request's head. **Apart from the rules above,
+open and search files only under `HEAD_DIR`**: the working folder may be another branch.
 
 For each finding, open the file at the line and check the quoted `evidence` is really there.
 A quote that isn't there scores 0. Then score it on the strongest route that holds, and set
