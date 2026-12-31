@@ -257,6 +257,7 @@ test("allows a branch that only looks like a protected one", () => {
     "git push -u origin fix/dev-seed",
     "git push origin dev:feat/copy",
     "git push origin chore/main",
+    "git push origin feat/x > main",
     "git fetch origin dev",
     "git switch -c feat/x origin/dev",
   ]);
@@ -268,6 +269,12 @@ test("blocks throwing away uncommitted or stashed work", () => {
     "git checkout HEAD -- src/a.ts",
     "git checkout .",
     "git checkout ./src",
+    "git checkout src/a.ts",
+    "git checkout HEAD src/a.ts",
+    "git checkout HEAD~1 src/a.ts",
+    "git checkout '*.ts'",
+    // No extension, but it is a folder here.
+    "git checkout crates",
     "git checkout -f dev",
     "git switch --discard-changes dev",
     "git switch -f dev",
@@ -286,6 +293,11 @@ test("allows the everyday commands beside them", () => {
   allows([
     "git checkout dev",
     "git checkout -b feat/x",
+    "git checkout -b feat/x origin/dev",
+    "git checkout --track origin/feat/x",
+    "git checkout chore/release-0.16.0",
+    "git checkout dev 2>&1",
+    "git checkout dev > /dev/null",
     "git switch dev",
     "git restore --staged src/a.ts",
     "git restore -S src/a.ts",

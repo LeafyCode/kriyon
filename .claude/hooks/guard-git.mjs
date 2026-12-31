@@ -19,6 +19,7 @@
  * command. Team-wide git policy lives in lefthook.yml; this guards the
  * assistant itself, because a git hook cannot guard against its own bypass.
  */
+import { existsSync } from "node:fs";
 import { commands, programName } from "./shell-words.mjs";
 
 // git's own options that take the next word as their value: `git -C dir reset`.
@@ -44,7 +45,10 @@ const PROTECTED_BRANCHES = new Set(["dev", "main", "master"]);
 const ENV_ASSIGNMENT = /^\w+=/;
 const LEFTHOOK_OFF = /^LEFTHOOK(?:=(?:0|false)$|_EXCLUDE=.)/;
 const HOOKS_PATH = /^core\.hookspath(?:=|$)/i;
-const REDIRECTION = /^\d*[<>]/;
+const REDIRECTION = /^(?:\d*|&)[<>]/;
+// `> file`: the target is the next word.
+const REDIRECTION_ALONE = /^(?:\d*|&)[<>]+$/;
+const LOOKS_LIKE_A_FILE = /\*|\.[a-z]{1,5}$/i;
 const SHORT_FLAGS = /^-[A-Za-z]/;
 const HEADS_PREFIX = /^refs\/heads\//;
 
@@ -143,13 +147,22 @@ function hooksOffReason(call) {
   return skipsVerify ? NO_VERIFY_MESSAGE : null;
 }
 
+/** The words of `args` that are no option, option value or redirection. */
+function plainWords(args, optionsWithValue = new Set()) {
+  return args.filter((arg, i) => {
+    const previous = args[i - 1] ?? "";
+    return !(
+      arg.startsWith("-") ||
+      REDIRECTION.test(arg) ||
+      REDIRECTION_ALONE.test(previous) ||
+      optionsWithValue.has(previous)
+    );
+  });
+}
+
 /** The refspecs of a push: its plain words after the remote. */
 function pushRefspecs(args) {
-  const plain = args.filter(
-    (arg, i) =>
-      !(arg.startsWith("-") || PUSH_OPTIONS_WITH_VALUE.has(args[i - 1]))
-  );
-  return plain.slice(1);
+  return plainWords(args, PUSH_OPTIONS_WITH_VALUE).slice(1);
 }
 
 function pushesProtectedBranch(refspec) {
@@ -181,6 +194,31 @@ function pushReason(args) {
     : null;
 }
 
+/**
+ * Whether a checkout names files, not only a branch: `-- a.ts`, `HEAD a.ts`,
+ * `a.ts`. A lone word can be either, so it is a file when it looks like one or
+ * is there on disk.
+ */
+function checksOutFiles(args) {
+  const separator = args.indexOf("--");
+  if (separator !== -1) {
+    return separator < args.length - 1;
+  }
+  const makesBranch =
+    args.some((arg) => arg === "--track" || arg === "--orphan") ||
+    hasShortFlag(args, "b") ||
+    hasShortFlag(args, "B") ||
+    hasShortFlag(args, "t");
+  if (makesBranch) {
+    return false;
+  }
+  const words = plainWords(args);
+  return (
+    words.length > 1 ||
+    words.some((word) => LOOKS_LIKE_A_FILE.test(word) || existsSync(word))
+  );
+}
+
 /** Whether the call replaces files in the working tree with older ones. */
 function discardsFiles({ subcommand, args }) {
   // Picking a side of a merge conflict is not discarding work.
@@ -195,13 +233,7 @@ function discardsFiles({ subcommand, args }) {
     return worktree || !staged;
   }
   if (subcommand === "checkout") {
-    const separator = args.indexOf("--");
-    const namesPaths = separator !== -1 && separator < args.length - 1;
-    return (
-      forced ||
-      namesPaths ||
-      args.some((arg) => arg === "." || arg.startsWith("./"))
-    );
+    return forced || checksOutFiles(args);
   }
   return (
     subcommand === "switch" && (forced || args.includes("--discard-changes"))
