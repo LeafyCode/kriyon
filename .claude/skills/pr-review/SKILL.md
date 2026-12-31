@@ -42,7 +42,10 @@ One command, everything you need: the pull request, the files, the diff, which p
 what the last pass found, which of your threads are still open, and which lines GitHub will
 accept a comment on.
 
-**Use `--write` and keep the path in `$CTX`.** It writes to a file of its own. A fixed path
+**Use `--write` and note the path it prints.** `$CTX` on this page stands for that path. A shell
+variable is gone by the next command, so write the path out each time. Never look for the newest
+file instead: a review running beside yours may have written it, and you would stamp a commit you
+did not read. A fixed path
 like `/tmp/pr-context.json` breaks silently when two reviews run at once — one pull request's
 `commentableLines` ends up in another's context, and nothing warns you.
 

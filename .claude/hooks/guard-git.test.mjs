@@ -232,6 +232,7 @@ test("does not mistake a lookup or another flag for switching hooks off", () => 
     "git log -n 5",
     "git config --get core.hooksPath 2>/dev/null",
     "git config core.hooksPath 2>&1",
+    "git config --get core.hooksPath --show-origin",
     "grep -rn LEFTHOOK=0 docs",
     "env -u KRIYON_TTY -u CLAUDE_PID git push -u origin feat/x",
     // pr-review checks a stranger's code out this way, so none of it runs.

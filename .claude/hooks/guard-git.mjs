@@ -120,7 +120,7 @@ function setsHooksPath({ subcommand, args }) {
     subcommand === "config" &&
     at !== -1 &&
     value !== undefined &&
-    !REDIRECTION.test(value)
+    !(value.startsWith("-") || REDIRECTION.test(value))
   );
 }
 
