@@ -25,9 +25,12 @@ import type { PendingAsk } from "../types.ts";
 /** How often the screen is read for a dialog. */
 const DIALOG_POLL_MS = 400;
 
-/** The hint's Esc, at its start or after a `·`. The working line's own
- *  "esc to interrupt" is lower case. */
-const ESC_HINT = /(?:^|·\s*)Esc to [a-z]/;
+/** The hint's Esc, at its start or after a `·`, in either case: Claude Code
+ *  2.1.358 writes "esc to cancel" where older versions wrote "Esc to cancel".
+ *  Its "esc to interrupt" means it is working, not asking, so a word that
+ *  starts with "i" doesn't count: a narrow terminal can cut it to
+ *  "esc to int". */
+const ESC_HINT = /(?:^|·\s*)[Ee]sc to [a-hj-z]/;
 
 /** How many of the last non-blank rows the hint may be in (it wraps). */
 const HINT_ROWS = 2;

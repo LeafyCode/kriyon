@@ -49,7 +49,7 @@ Part of the Kriyon glossary. The index and the naming rule are in [`CONTEXT.md`]
   screens in `scripts/dialog-screens.json`) — Claude Code asking for keys in its own terminal: a question, a permission, a
   plan to approve, an MCP form, or the menu a slash command opens (`/mcp`, `/model`, `/config`,
   `/resume`, `/usage`, …). Known from the screen, where each one ends in a key hint ("… · Esc to
-  cancel") or, for a slash command's pane, starts with a rule of `▔` across the terminal,
+  cancel", in either case; "esc to interrupt" is Claude working, not asking) or, for a slash command's pane, starts with a rule of `▔` across the terminal,
   read once per beat per session however many watch it; or from a question's or plan's [Pending
   ask] (a permission's ask stays open while the approved tool runs, so it isn't used). The [Structured view]
   doesn't draw it: the session's own terminal shows over the view, in the Raw view's box, until the

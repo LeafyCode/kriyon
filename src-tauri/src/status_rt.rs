@@ -47,6 +47,28 @@ fn session_display(store: &StoreState, session_id: &SessionId) -> (String, Strin
         )
 }
 
+/// A dialog appeared on `session_id`'s own screen, or went. Before any hook,
+/// it is Claude Code asking whether to trust the folder (ADR-0064): told at
+/// once, since the loading overlay covers the question until the status moves.
+pub fn note_screen_dialog<R: tauri::Runtime>(
+    app: &tauri::AppHandle<R>,
+    session_id: &SessionId,
+    open: bool,
+) {
+    {
+        let state = app.state::<AppState>();
+        let mut runtimes = state.runtimes.lock();
+        let Some(runtime) = runtimes.get_mut(session_id) else {
+            return;
+        };
+        if runtime.is_hook_driven() {
+            return;
+        }
+        runtime.note_screen_dialog(open);
+    }
+    recompute_and_emit(app, session_id);
+}
+
 /// Recompute a session's status + summary from its runtime and emit a
 /// `session-status` event if either changed. A no-op if the session has no
 /// runtime (already closed, or never started).
@@ -575,6 +597,46 @@ mod tests {
 
         std::fs::write(&spool, "live line\n").expect("write");
         assert_eq!(seed_lines_or(&spool, kept), ["live line"]);
+    }
+
+    /// The folder trust question sits under the loading overlay, which goes
+    /// when the status moves: it must move with the dialog, not a tick later.
+    #[test]
+    fn a_dialog_before_any_hook_is_told_at_once_and_hooks_decide_after() {
+        use tauri::{Listener as _, Manager as _};
+        let app = tauri::test::mock_app();
+        app.manage(AppState::default());
+        app.manage(StoreState(Mutex::new(
+            Store::open_in_memory().expect("store"),
+        )));
+        let handle = app.handle();
+        let state = app.state::<AppState>();
+        *state.notify_pref.lock() = kriyon_core::status::NotifyPreference::None;
+        let id = SessionId("s1".to_string());
+        crate::session_registry::ensure_runtime(&state, &id);
+        let seen = std::sync::Arc::new(Mutex::new(Vec::<String>::new()));
+        let heard = seen.clone();
+        handle.listen("session-status", move |e| {
+            let update: serde_json::Value = serde_json::from_str(e.payload()).expect("json");
+            heard
+                .lock()
+                .push(update["status"].as_str().expect("status").to_string());
+        });
+
+        super::note_screen_dialog(handle, &id, true);
+        super::note_screen_dialog(handle, &id, false);
+        assert_eq!(*seen.lock(), ["waiting", "idle"]);
+
+        let hook = kriyon_core::hooks::HookEvent {
+            event: "SessionStart".to_string(),
+            session_id: Some("main".to_string()),
+            ..kriyon_core::hooks::HookEvent::default()
+        };
+        if let Some(runtime) = state.runtimes.lock().get_mut(&id) {
+            runtime.note_hook_event(&hook);
+        }
+        super::note_screen_dialog(handle, &id, true);
+        assert_eq!(seen.lock().len(), 2, "hooks say what the status is now");
     }
 
     fn row(id: &str, project_id: &str, title: &str) -> SessionRow {

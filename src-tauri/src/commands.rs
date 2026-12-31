@@ -360,6 +360,9 @@ pub(crate) async fn open_session(
                 }
             }
             kriyon_core::daemon::DaemonEvent::Busy(busy) => busy_slot.busy(busy),
+            kriyon_core::daemon::DaemonEvent::Dialog(dialog) => {
+                crate::status_rt::note_screen_dialog(&output_app, &output_id, dialog.open);
+            }
             _ => {}
         }
     };

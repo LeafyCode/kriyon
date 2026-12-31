@@ -11,10 +11,12 @@ use std::sync::LazyLock;
 
 use regex::Regex;
 
-/// The hint's Esc, at its start or after a `·`. The working line's own
-/// "esc to interrupt" is lower case.
+/// The hint's Esc, at its start or after a `·`, in either case: Claude Code
+/// 2.1.358 writes "esc to cancel" where older versions wrote "Esc to cancel".
+/// Its "esc to interrupt" means it is working, not asking, so a word that
+/// starts with "i" doesn't count: a narrow terminal can cut it to "esc to int".
 static ESC_HINT: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"(?:^|·\s*)Esc to [a-z]").expect("valid regex"));
+    LazyLock::new(|| Regex::new(r"(?:^|·\s*)[Ee]sc to [a-hj-z]").expect("valid regex"));
 
 /// How many of the last non-blank rows the hint may be in (it wraps).
 pub const HINT_ROWS: usize = 2;
