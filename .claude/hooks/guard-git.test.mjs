@@ -7,7 +7,7 @@ const NO_VERIFY_MESSAGE = /no-verify/;
 
 test("allows a plain push", () => {
   assert.equal(denialReason("git push"), null);
-  assert.equal(denialReason("git push origin main"), null);
+  assert.equal(denialReason("git push origin feat/x"), null);
 });
 
 test("allows --force-with-lease", () => {
@@ -184,4 +184,119 @@ test("still judges the commands after a heredoc", () => {
     "\n"
   );
   assert.match(denialReason(command) ?? "", RESET_MESSAGE);
+});
+
+const HOOKS_MESSAGE = /git hooks/;
+const PULL_REQUEST_MESSAGE = /pull request/;
+const DISCARD_MESSAGE = /uncommitted/;
+
+function blocks(message, commandList) {
+  for (const command of commandList) {
+    assert.match(denialReason(command) ?? "", message, command);
+  }
+}
+
+function allows(commandList) {
+  for (const command of commandList) {
+    assert.equal(denialReason(command), null, command);
+  }
+}
+
+test("blocks every spelling of a force push", () => {
+  blocks(FORCE_MESSAGE, [
+    "git push -fu origin feat/x",
+    "git push origin +feat/x",
+    // git lets a plain --force win over the lease.
+    "git push --force --force-with-lease",
+  ]);
+});
+
+test("blocks switching the git hooks off", () => {
+  blocks(HOOKS_MESSAGE, [
+    "git commit -nm x",
+    "git commit -anm x",
+    "LEFTHOOK=0 git commit -m x",
+    "env -u KRIYON_TTY LEFTHOOK=false git push",
+    "export LEFTHOOK=0",
+    "LEFTHOOK_EXCLUDE=tests git push",
+    "git -c core.hooksPath=/dev/null commit -m x",
+    "git config core.hooksPath /dev/null",
+    "git config set --local core.hookspath none",
+  ]);
+});
+
+test("does not mistake a lookup or another flag for switching hooks off", () => {
+  allows([
+    "git commit -uno -mfinal",
+    "git commit --amend --no-edit",
+    "git log -n 5",
+    "git config --get core.hooksPath 2>/dev/null",
+    "git config core.hooksPath 2>&1",
+    "grep -rn LEFTHOOK=0 docs",
+    "env -u KRIYON_TTY -u CLAUDE_PID git push -u origin feat/x",
+    // pr-review checks a stranger's code out this way, so none of it runs.
+    "git -c core.hooksPath=/dev/null worktree add --detach /tmp/x abc123",
+  ]);
+});
+
+test("blocks a push straight to a protected branch", () => {
+  blocks(PULL_REQUEST_MESSAGE, [
+    "git push origin dev",
+    "git push origin HEAD:main",
+    "git push -u origin feat/x:refs/heads/dev",
+    "git push -o ci.skip origin master",
+    "git push --all",
+    "git push --mirror origin",
+    "(cd website && git push origin dev)",
+  ]);
+});
+
+test("allows a branch that only looks like a protected one", () => {
+  allows([
+    "git push -u origin fix/dev-seed",
+    "git push origin dev:feat/copy",
+    "git push origin chore/main",
+    "git fetch origin dev",
+    "git switch -c feat/x origin/dev",
+  ]);
+});
+
+test("blocks throwing away uncommitted or stashed work", () => {
+  blocks(DISCARD_MESSAGE, [
+    "git checkout -- src/a.ts",
+    "git checkout HEAD -- src/a.ts",
+    "git checkout .",
+    "git checkout ./src",
+    "git checkout -f dev",
+    "git switch --discard-changes dev",
+    "git switch -f dev",
+    "git restore src/a.ts",
+    "git restore --staged --worktree src/a.ts",
+    "git restore -SW src/a.ts",
+    "git clean -fd",
+    "git clean -xdf",
+    "git clean --force",
+    "git stash drop",
+    "git stash clear",
+  ]);
+});
+
+test("allows the everyday commands beside them", () => {
+  allows([
+    "git checkout dev",
+    "git checkout -b feat/x",
+    "git switch dev",
+    "git restore --staged src/a.ts",
+    "git restore -S src/a.ts",
+    // Picking a side of a merge conflict.
+    "git checkout --theirs -- pnpm-lock.yaml",
+    "git restore --ours pnpm-lock.yaml",
+    "git clean -nfd",
+    "git clean --dry-run",
+    "git stash push -u -m wip",
+    "git stash pop",
+    "git stash list",
+    "git worktree remove --force /tmp/x",
+    "git diff -- src/checkout.ts",
+  ]);
 });
