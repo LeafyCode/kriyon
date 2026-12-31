@@ -29,9 +29,11 @@ showed when we read them again:
 3. **One finding covers the whole rule,** and `pr-fix` fixes every case with the smallest change.
 4. **"Ready" also needs** no open thread from another reviewer, nothing in `notReviewed`, and no
    commit after the one that was read. Unread parts are in scope for the next pass, under the
-   same checks. A `pr-fix` pass says at best "Ready for review".
+   same checks. A `pr-fix` pass says at best "Ready for review", and so do
+   that person's later passes until one reads the whole pull request again.
 5. **A change to the review skills is judged by the version on the base branch,** checked out
-   beside the pull request for the pass.
+   beside the pull request for the pass. The `pr-finder` and `pr-scorer` agent files are the
+   exception: Claude Code loads those from the folder it runs in.
 6. **The guard also refuses** every spelling of a plain force push, switching the git hooks off,
    a push that names `dev`, `main` or `master`, and throwing away uncommitted or stashed work.
    `--force-with-lease` stays allowed, and so does `core.hooksPath` on `git worktree`, which is

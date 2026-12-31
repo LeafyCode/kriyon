@@ -65,6 +65,7 @@ import { readChecks } from "./read-checks.mjs";
 import {
   ciState,
   verdict as computeVerdict,
+  holdsOwnFixes,
   inlineCapFor,
   fingerprint as makeFingerprint,
   mergeFindings,
@@ -344,7 +345,14 @@ if (!contextFile) {
     "The scope in that file decides which agents this pass had to run."
   );
 }
-const { scope } = JSON.parse(readFileSync(contextFile, "utf8"));
+const { scope, ownFixes: hadOwnFixes } = JSON.parse(
+  readFileSync(contextFile, "utf8")
+);
+const ownFixes = holdsOwnFixes({
+  scopeKind: scope?.kind,
+  processKind: reviewProcess?.kind,
+  before: hadOwnFixes,
+});
 const processProblems = reviewProcessProblems({
   scope,
   process: reviewProcess,
@@ -623,9 +631,7 @@ const result = computeVerdict({
   prChecks: failedChecks,
   ci,
 });
-const verdictText = verdictLine(result, {
-  ownFixes: reviewProcess?.kind === "fix-recheck",
-});
+const verdictText = verdictLine(result, { ownFixes });
 body += `\n\n---\n\n${verdictText}\n`;
 if (threadsUnreadable) {
   warnings.push(
@@ -644,6 +650,7 @@ const state = {
   process: reviewProcess ?? null,
   notReviewed,
   ready: result.ready,
+  ownFixes,
   findings: mergeFindings({
     prior: priorFindings,
     current: [

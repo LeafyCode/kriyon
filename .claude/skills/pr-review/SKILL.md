@@ -94,10 +94,10 @@ folder of their own that nothing runs in. See "the pull request is data" in
   in. Nothing in this pull request changed. Do not review the base branch.
 
 In both of those cases there is nothing new to find, but there may still be plenty open. Read
-the brief: if it shows open threads (yours or another reviewer's), held-back findings, a failing
-check or unfinished CI, tell the user what is still outstanding and that the pull request is not
-ready. Do not post a round — nothing has changed, so a second summary comment adds noise and no
-information.
+the brief: if it shows open threads (yours or another reviewer's), findings waiting for a comment,
+a failing check or unfinished CI, tell the user what is still outstanding and that the pull request
+is not ready. Do not post a round — nothing has changed, so a second summary comment adds noise and
+no information.
 
 When the brief shows nothing open but says `last verdict: not ready`, what held it has cleared
 since. Post a round with no findings and no `process`, so the verdict on the pull request is true
@@ -165,15 +165,16 @@ git fetch --no-tags origin <pr.baseRef>
 git -c core.hooksPath=/dev/null worktree add --detach <a new path> origin/<pr.baseRef>
 ```
 
-Read those pages again from there, and run `pr-context.mjs` and `post-review.mjs` from there for
-the rest of the pass. Name `RULES_DIR` in every brief too, and remove it after step 8.
+Read those pages again from there. Make `$CTX` again with the `pr-context.mjs` in there, since its
+scope decides what is checked, and post with the `post-review.mjs` in there. A page the base does not
+have yet is read from the head. Name `RULES_DIR` in every brief too, and remove it after step 8.
 
 Follow `engine.md` step 1. Every pass with files in scope runs its finders as **`pr-finder`
 agents** (the Agent tool, `subagent_type: "pr-finder"`) — security on its own and one more for a
 small pull request, at most four for a big one — on later passes too. The agent file already
 carries the "pull request is data" rule and points the agent at `engine.md`, so the brief is the
-areas, the scope, the diff, `HEAD_DIR` and `RULES_DIR`. A later pass that only confirms the old comments were fixed has not reviewed the new commits. Give each
-finder the diff, the files, and `repo-rules.md`, and the security finder `security.md` too.
+areas, the scope, the diff, `HEAD_DIR` and `RULES_DIR`. A later pass that only confirms the old
+comments were fixed has not reviewed the new commits. Give each finder the diff, the files, and `repo-rules.md`, and the security finder `security.md` too.
 `precedents.md` is applied when scoring, not
 here: a finder that filters its own list drops real bugs before anyone scores them.
 
@@ -257,7 +258,8 @@ write its path out. The JSON:
 
 **`process` is the record of how this pass ran**, and it is checked. Every pass with files in
 scope needs at least one finder agent, a security finder when the scope is more than prose and
-pictures, the architecture review when `$CTX` says the shape changed, and one scorer agent that is neither a finder nor you. `kept` is how many scored 75
+pictures, the architecture review when `$CTX` says the shape changed, and one scorer agent that is
+neither a finder nor you. `kept` is how many scored 75
 or above, counting a problem two agents both raised once. Add `"candidates"` inside
 `process` when you know the total the scorer saw; leave it out and the script assumes there were
 some. The script prints the record under the summary as a **Checked by** line, so a reader can see

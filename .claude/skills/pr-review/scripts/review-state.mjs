@@ -69,6 +69,7 @@ export function myLatestState(comments, viewer) {
       priorFindings: [],
       notReviewed: [],
       ready: null,
+      ownFixes: false,
       commentId: null,
     };
   }
@@ -84,6 +85,7 @@ export function myLatestState(comments, viewer) {
     notReviewed: state?.notReviewed ?? [],
     // The last verdict. Null in a comment written before it was recorded.
     ready: state?.ready ?? null,
+    ownFixes: state?.ownFixes ?? false,
     commentId: latest.id,
   };
 }
@@ -494,6 +496,15 @@ export function scopeWithLeftovers(scope, notReviewed = [], files = []) {
       ...unread,
     ],
   };
+}
+
+/**
+ * Whether the pull request holds `pr-fix` fixes that only their author has
+ * read. It stays true through later passes, which read only what is new, until
+ * a review reads the whole pull request.
+ */
+export function holdsOwnFixes({ scopeKind, processKind, before = false }) {
+  return processKind === "fix-recheck" || (before && scopeKind !== "full");
 }
 
 /**

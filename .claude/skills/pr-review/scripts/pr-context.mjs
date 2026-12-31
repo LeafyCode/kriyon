@@ -25,6 +25,7 @@ import {
   prChecks,
   reviewThreads,
   scopeWithLeftovers,
+  uncommentedPriorFindings,
 } from "./review-state.mjs";
 
 const [, , prNumber] = process.argv;
@@ -278,7 +279,7 @@ const ci = ciState(readChecks(prNumber));
 const passNumber = countPasses(comments) + 1;
 
 const openThreads = threads.filter((t) => !t.isResolved);
-const heldBack = state.priorFindings.filter((f) => f.heldBack).length;
+const waiting = uncommentedPriorFindings(state).length;
 
 /** What the reviewer needs at a glance, so nobody has to poke at the JSON. */
 function briefLine() {
@@ -317,7 +318,7 @@ function briefLine() {
   }
   if (state.priorFindings.length > 0) {
     parts.push(
-      `${state.priorFindings.length} prior finding(s)${heldBack ? `, ${heldBack} held back` : ""}`
+      `${state.priorFindings.length} prior finding(s)${waiting ? `, ${waiting} waiting for a comment` : ""}`
     );
   }
   if (othersOpenCount > 0) {
@@ -384,6 +385,7 @@ const payload = JSON.stringify(
     threadsUnreadable,
     othersOpenThreads: othersOpenCount,
     lastVerdictReady: state.ready,
+    ownFixes: state.ownFixes,
     scope,
     allFiles: files.map((f) => ({
       path: f.filename,

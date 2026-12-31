@@ -147,7 +147,8 @@ shape of the code, and you are the last one to judge whether it is the right sha
 
 **Score** with a fresh agent, as `engine.md` step 2 requires: finder and scorer are never the
 same agent, and you wrote these fixes, so you are the last one to judge them. Hand every
-candidate finding to **one** `pr-scorer` agent in a single call. Found nothing to hand over →
+candidate finding to **one** `pr-scorer` agent in a single call, naming `HEAD_DIR` and `RULES_DIR`
+as in step 2. Found nothing to hand over →
 no scorer needed.
 
 Read past your own diff while you do it, the same as in `engine.md`: for anything you changed
@@ -197,6 +198,9 @@ CTX=$(node .claude/skills/pr-review/scripts/pr-context.mjs <number> --write)
 ```
 
 Then post a round, using `.claude/skills/pr-review/scripts/post-review.mjs`.
+
+When `RULES_DIR` is not the repo root, run both scripts from it instead, and remove it once the
+round is posted.
 
 **Everything you found goes in, whether or not you fixed it.** There are two lists and the
 difference matters:

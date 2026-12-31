@@ -8,6 +8,7 @@ import {
   citationsIn,
   countPasses,
   fingerprint,
+  holdsOwnFixes,
   inlineCapFor,
   mergeFindings,
   myLatestState,
@@ -89,6 +90,7 @@ test("no bookmark of my own means this is my first pass", () => {
     priorFindings: [],
     notReviewed: [],
     ready: null,
+    ownFixes: false,
     commentId: null,
   });
 });
@@ -1299,4 +1301,28 @@ test("the next pass knows what the last verdict was", () => {
     },
   ];
   assert.equal(myLatestState(comments, "me").ready, false);
+});
+
+test("fixes nobody else has read stay so until a whole review reads them", () => {
+  const own = (scopeKind, processKind, before) =>
+    holdsOwnFixes({ scopeKind, processKind, before });
+  assert.equal(own("full", "fix-recheck", false), true);
+  // A round posted only because CI went green read nothing.
+  assert.equal(own("no-new-commits", undefined, true), true);
+  // A review of later commits did not read the fixes before them.
+  assert.equal(own("incremental", "review", true), true);
+  assert.equal(own("full", "review", true), false);
+  assert.equal(own("incremental", "review", false), false);
+});
+
+test("the next pass knows it follows the author's own fixes", () => {
+  const comments = [
+    {
+      id: 1,
+      user: { login: "me" },
+      created_at: "08:00",
+      body: marker({ round: 1, reviewedSha: "aaa", ownFixes: true }),
+    },
+  ];
+  assert.equal(myLatestState(comments, "me").ownFixes, true);
 });
