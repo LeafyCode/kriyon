@@ -215,21 +215,31 @@ fn install_hook(source: &Path, dest: &Path) -> std::io::Result<()> {
         .zip(std::fs::read(source).ok())
         .is_some_and(|(old, new)| old == new);
     if same {
-        return Ok(());
+        return make_runnable(dest);
     }
     let partial = dest.with_extension("partial");
     std::fs::copy(source, &partial)?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt as _;
-        std::fs::set_permissions(&partial, std::fs::Permissions::from_mode(0o700))?;
-    }
+    make_runnable(&partial)?;
     if let Err(e) = std::fs::rename(&partial, dest) {
         let _ = std::fs::remove_file(&partial);
         if !cfg!(windows) || !dest.is_file() {
             return Err(e);
         }
     }
+    Ok(())
+}
+
+/// Let the owner, and nobody else, run `program`.
+#[cfg(unix)]
+fn make_runnable(program: &Path) -> std::io::Result<()> {
+    use std::os::unix::fs::PermissionsExt as _;
+    std::fs::set_permissions(program, std::fs::Permissions::from_mode(0o700))
+}
+
+/// Windows has no execute bit to set.
+#[cfg(not(unix))]
+#[allow(clippy::unnecessary_wraps)]
+fn make_runnable(_program: &Path) -> std::io::Result<()> {
     Ok(())
 }
 
@@ -404,6 +414,23 @@ mod tests {
         // Again: nothing changes, nothing fails.
         write_scripts_from(home.path(), Some(&built_hook())).unwrap();
         assert!(installed.is_file());
+    }
+
+    /// Older versions took the execute bit off the installed program at every
+    /// start; the next start puts it back even when the program is unchanged.
+    #[cfg(unix)]
+    #[test]
+    fn an_installed_hook_that_lost_its_execute_bit_gets_it_back() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let home = tempfile::tempdir().unwrap();
+        write_scripts_from(home.path(), Some(&built_hook())).unwrap();
+        let installed = hook_binary(home.path());
+        std::fs::set_permissions(&installed, std::fs::Permissions::from_mode(0o600)).unwrap();
+
+        write_scripts_from(home.path(), Some(&built_hook())).unwrap();
+
+        let mode = std::fs::metadata(&installed).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o700);
     }
 
     /// The status-line wrapper, run as Claude runs it, keeps the session's

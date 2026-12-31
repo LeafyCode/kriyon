@@ -119,9 +119,11 @@ pub fn write_private(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     Ok(())
 }
 
-/// Set every folder under `root` (and `root`) to `0700` and every regular file
-/// to `0600`. Symlinks are never followed or changed. Best-effort per entry:
-/// one unreadable entry does not stop the rest.
+/// Make every folder under `root` (and `root`) `0700`, and take everyone but
+/// the owner's access away from every regular file. What the owner may do with
+/// a file stays: the hook program lives in there and must stay runnable.
+/// Symlinks are never followed or changed. Best-effort per entry: one
+/// unreadable entry does not stop the rest.
 ///
 /// # Errors
 /// Only when `root` itself can't be read; a missing `root` is fine.
@@ -131,9 +133,11 @@ pub fn lock_down(_root: &Path) -> std::io::Result<()> {
     Ok(())
 }
 
-/// Set every folder under `root` (and `root`) to `0700` and every regular file
-/// to `0600`. Symlinks are never followed or changed. Best-effort per entry:
-/// one unreadable entry does not stop the rest.
+/// Make every folder under `root` (and `root`) `0700`, and take everyone but
+/// the owner's access away from every regular file. What the owner may do with
+/// a file stays: the hook program lives in there and must stay runnable.
+/// Symlinks are never followed or changed. Best-effort per entry: one
+/// unreadable entry does not stop the rest.
 ///
 /// # Errors
 /// Only when `root` itself can't be read; a missing `root` is fine.
@@ -156,7 +160,11 @@ pub fn lock_down(root: &Path) -> std::io::Result<()> {
         if kind.is_dir() {
             let _ = lock_down(&entry.path());
         } else if kind.is_file() {
-            let _ = std::fs::set_permissions(entry.path(), std::fs::Permissions::from_mode(0o600));
+            let Ok(meta) = entry.metadata() else {
+                continue;
+            };
+            let mode = meta.permissions().mode() & 0o700;
+            let _ = std::fs::set_permissions(entry.path(), std::fs::Permissions::from_mode(mode));
         }
     }
     Ok(())
@@ -198,6 +206,20 @@ mod tests {
         assert_eq!(mode(&events), 0o700);
         assert_eq!(mode(&file), 0o600);
         assert_eq!(mode(&outside), 0o644, "a symlink's target is left alone");
+    }
+
+    /// The hook program lives under a locked-down folder: without its execute
+    /// bit every Claude Code hook fails with "Permission denied".
+    #[test]
+    fn lock_down_keeps_a_program_runnable_by_its_owner_only() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let program = tmp.path().join("program");
+        std::fs::write(&program, "x").expect("file");
+        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+
+        lock_down(tmp.path()).expect("locks down");
+
+        assert_eq!(mode(&program), 0o700);
     }
 
     #[test]
