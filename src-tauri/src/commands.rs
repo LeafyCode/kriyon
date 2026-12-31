@@ -360,6 +360,9 @@ pub(crate) async fn open_session(
                 }
             }
             kriyon_core::daemon::DaemonEvent::Busy(busy) => busy_slot.busy(busy),
+            kriyon_core::daemon::DaemonEvent::Dialog(_) => {
+                crate::status_rt::dialog_moved(&output_app, &output_id);
+            }
             _ => {}
         }
     };

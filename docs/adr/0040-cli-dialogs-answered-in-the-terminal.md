@@ -102,3 +102,11 @@ the window may be hidden or closed, so the desktop's screen read is not enough.
   attaching client's screen is looked at as it is sent, so the two agree.
   Measured (release, 200x50 screen): about 5 µs a look against about 55 µs to
   emulate one 8 KB read. A dialog can go unseen for up to 50 ms.
+
+## Update 2026-12-31 — the hint in either case
+
+Claude Code 2.1.358 writes its key hints in lower case ("enter to confirm · esc to
+cancel"), and shows "· esc to interrupt" in the footer while it works. The rule counted
+only a capital "Esc", so it missed every dialog that has no `▔` rule, the folder trust
+question among them. The hint now counts in either case, except before a word that starts
+with "i": "interrupt" is Claude working, and a narrow terminal can cut it short.

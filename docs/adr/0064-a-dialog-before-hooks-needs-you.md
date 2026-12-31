@@ -31,3 +31,11 @@ Idle. The person's decision: the trust prompt counts as Needs you everywhere.
 - The desktop list, the command center, the tray badge, alerts and every remote device's
   list show the trust prompt as Needs you, from the one status.
 - A session whose hooks are off still reads Unknown: with hooks off no status is claimed.
+
+## Update 2026-12-31 — told at once
+
+The loading overlay covers the terminal until the status moves or 20 s pass, so the trust
+question waited under it. The status now moves when the daemon says a dialog appeared or
+went (`status_rt::dialog_moved`). The 2 s tick stays for the rest: a dialog that was on
+screen before the session's runtime existed, and a session adopted from a daemon that
+outlived the app, whose client only serves remote devices.

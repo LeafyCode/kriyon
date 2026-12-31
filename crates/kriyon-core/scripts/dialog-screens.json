@@ -160,6 +160,61 @@
     ]
   },
   {
+    "name": "folder trust (2.1.358): lower-case hint",
+    "dialog": true,
+    "rows": [
+      "──────────────────────────────────────────────────────────────",
+      " Trust this folder?",
+      "",
+      " /Users/me/new-project",
+      "",
+      " Files here can run code without asking. Learn more: https://code.claude.com/docs/en/permissions",
+      "",
+      " ❯ No, exit",
+      "   Yes, I trust this folder",
+      "",
+      " enter to confirm · esc to cancel"
+    ]
+  },
+  {
+    "name": "/mcp (2.1.358): lower-case hint",
+    "dialog": true,
+    "rows": [
+      "  ❯ ✔ claude.ai Sentry    8 tools",
+      "",
+      " ↑/↓ to navigate · enter to view · esc to close"
+    ]
+  },
+  {
+    "name": "permission: lower-case hint opens the row",
+    "dialog": true,
+    "rows": ["   ❯ 1. Yes", "     2. No", "", " esc to cancel · tab to amend"]
+  },
+  {
+    "name": "working (2.1.358): esc to interrupt in the footer",
+    "dialog": false,
+    "rows": [
+      "✻ Brewing…",
+      "",
+      "──────────────────────────────────────────────────────────────",
+      "❯ ",
+      "──────────────────────────────────────────────────────────────",
+      "  ⏵⏵ auto mode on (shift+tab to cycle) · esc to interrupt · ← for agents"
+    ]
+  },
+  {
+    "name": "working: the footer cut short in a narrow terminal",
+    "dialog": false,
+    "rows": [
+      "✻ Brewing…",
+      "",
+      "──────────────────────────────────────────────────────────────",
+      "❯ ",
+      "──────────────────────────────────────────────────────────────",
+      "  ⏵⏵ auto mode on · esc to int"
+    ]
+  },
+  {
     "name": "working: lower-case esc to interrupt",
     "dialog": false,
     "rows": [
