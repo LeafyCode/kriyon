@@ -61,14 +61,11 @@ function gh(args, { json = false, allowFail = false } = {}) {
  * Every page of a list endpoint, flattened.
  *
  * `--slurp` returns one array per page, and it cannot be combined with `--jq`,
- * so the shaping happens here instead.
+ * so the shaping happens here instead. A failed call stops the script: an
+ * empty list would read as a pull request with nothing in it to review.
  */
 function ghList(path) {
-  const pages = gh(["api", path, "--paginate", "--slurp"], {
-    json: true,
-    allowFail: true,
-  });
-  return Array.isArray(pages) ? pages.flat() : [];
+  return gh(["api", path, "--paginate", "--slurp"], { json: true }).flat();
 }
 
 /** owner/name of the repo the PR lives in. */

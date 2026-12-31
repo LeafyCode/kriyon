@@ -30,11 +30,12 @@ showed when we read them again:
 4. **"Ready" also needs** no open thread from another reviewer, nothing in `notReviewed`, and no
    commit after the one that was read. Unread parts are in scope for the next pass, under the
    same checks. A `pr-fix` pass says at best "Ready for review", and so do
-   that person's later passes until one reads the whole pull request again.
+   later passes from the same account. This is on purpose: a review from another account is what
+   gets to "Ready to merge".
 5. **A change to the review skills is judged by the version on the base branch,** checked out
-   beside the pull request for the pass. The `pr-finder` and `pr-scorer` agent files are the
-   exception: Claude Code loads those from the folder it runs in.
-6. **The guard also refuses** every spelling of a plain force push, switching the git hooks off,
+   beside the pull request for the pass. The `pr-finder` and `pr-scorer` agent files are a
+   likely exception: Claude Code should load those from the folder it runs in. We have not tested it.
+6. **The guard also refuses** the usual spellings of a plain force push, switching the git hooks off,
    a push that names `dev`, `main` or `master`, and throwing away uncommitted or stashed work.
    `--force-with-lease` stays allowed, and so does `core.hooksPath` on `git worktree`, which is
    how a review checks out a stranger's code without running it.

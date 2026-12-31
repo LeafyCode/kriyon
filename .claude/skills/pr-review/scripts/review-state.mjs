@@ -500,8 +500,9 @@ export function scopeWithLeftovers(scope, notReviewed = [], files = []) {
 
 /**
  * Whether the pull request holds `pr-fix` fixes that only their author has
- * read. It stays true through later passes, which read only what is new, until
- * a review reads the whole pull request.
+ * read. It stays true through that account's later passes, which read only what
+ * is new. A review from another account has its own state and starts clean. So
+ * does a full review here, which happens only when a rebase loses the bookmark.
  */
 export function holdsOwnFixes({ scopeKind, processKind, before = false }) {
   return processKind === "fix-recheck" || (before && scopeKind !== "full");

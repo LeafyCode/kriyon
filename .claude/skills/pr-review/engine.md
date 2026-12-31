@@ -385,6 +385,7 @@ ready. Ready is counted, and it needs all of this to be true:
 
 Nits do not block. Everything else does. The script reads the checks and CI at post time,
 so a title fixed or a run finished during the pass counts. A `pr-fix` pass says at best "Ready for
-review": nobody but the author has read those fixes yet.
+review": nobody but the author has read those fixes yet. The author's later passes say the same. A
+review from another account is what gets to "Ready to merge".
 
 Never approve and never request changes. The script posts; the human decides.

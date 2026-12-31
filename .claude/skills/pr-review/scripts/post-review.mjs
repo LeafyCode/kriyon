@@ -115,10 +115,29 @@ if (!(prNumber && reviewedSha && round)) {
   fail("input needs prNumber, reviewedSha and round");
 }
 // Asked for every time: leaving it out would forget what the last pass skipped.
-if (!Array.isArray(notReviewed)) {
+// Checked item by item: the next pass reads this list back from the comment.
+if (
+  !(
+    Array.isArray(notReviewed) &&
+    notReviewed.every((part) => typeof part === "string" && part.trim())
+  )
+) {
   fail(
     'input needs "notReviewed", a list of the parts in scope nobody has read yet',
-    "Send [] when everything was read. The context file has the last pass's list."
+    "Each one is a folder path. Send [] when everything was read. The context file has the last pass's list."
+  );
+}
+if (!contextFile) {
+  fail(
+    'input needs "contextFile", the path pr-context.mjs --write printed',
+    "The scope in that file decides which agents this pass had to run."
+  );
+}
+const context = JSON.parse(readFileSync(contextFile, "utf8"));
+if (context.pr?.number !== Number(prNumber)) {
+  fail(
+    `the context file is for pull request ${context.pr?.number}, not ${prNumber}`,
+    "Another review may have written it. Use the path pr-context.mjs printed for this one."
   );
 }
 
@@ -339,15 +358,7 @@ if (wroteVerdict.length > 0) {
 
 // How the pass was run is checked against what it had to review, which comes
 // from the file pr-context.mjs wrote — not from the reviewer's own account.
-if (!contextFile) {
-  fail(
-    'input needs "contextFile", the path pr-context.mjs --write printed',
-    "The scope in that file decides which agents this pass had to run."
-  );
-}
-const { scope, ownFixes: hadOwnFixes } = JSON.parse(
-  readFileSync(contextFile, "utf8")
-);
+const { scope, ownFixes: hadOwnFixes } = context;
 const ownFixes = holdsOwnFixes({
   scopeKind: scope?.kind,
   processKind: reviewProcess?.kind,
