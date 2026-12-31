@@ -31,7 +31,8 @@ change uses them.
 
 **Remote access** (`crates/kriyon-remote`, `kriyon-remote-link`, `src-tauri/src/remote_*`)
 - Every message from a device passes `authorize`, and a write to a terminal is checked again by
-  `recheck_at_write`. A new message needs its own arm there, and a test that a Viewer is refused.
+  `recheck_at_write`. A new message needs its own arm there, and a test for what a Viewer gets:
+  refused, if it types, starts or changes anything.
 - **Access ends when it should.** After a device is removed or made a Viewer, or Remote access is
   turned off, check its open streams, waiting asks, push token and anything queued for it.
 - An account, a relay or BisBig can ask to pair. Only the person at the host can say yes, and the yes
@@ -56,9 +57,11 @@ change uses them.
 - Opening a repository runs nothing from it that the person didn't agree to.
 
 **Secrets**
-- A device key, relay pass or access token stays in the keychain or keyring: never in a file, a log,
-  an error, a debug print or the frontend.
-- Stored or sent session text goes through `kriyon_core::redact`.
+- A device key, relay pass or access token stays in the keychain or keyring, or sealed by the
+  system where that is a file: never in the clear in a file, a log, an error, a debug print or the
+  frontend.
+- Activity, readable entries and digests go through `kriyon_core::redact`. The screen does not: a
+  Viewer sees what is printed there, and the consent page says so (ADR 0057).
 - The push sender keeps nothing and logs no token or address.
 - A missing setting stops the feature. It never turns a check off.
 
@@ -68,16 +71,17 @@ change uses them.
   or typed value straight into `run:`.
 - Anything that changes how an update is signed, checked or fetched.
 - A change to `.claude/`, an `AGENTS.md`, a hook, `lefthook.yml` or an install script: what can it now
-  make an agent or a developer's machine do? Say so in the summary's **Notes** even when it is fine,
-  so a person looks.
+  make an agent or a developer's machine do? Say so in your `notes:` line even when it is fine, so a
+  person looks.
 
 ## How to report it
 
 - Say who gets what in one or two plain sentences. No working exploit: the repository is public.
-- **Tell the user first, and don't post the round, when it is a live secret or a hole that is already
-  in a released version.** `SECURITY.md` keeps those private until a fix ships. The user decides. The
-  script can't count what it wasn't given, so a round posted without it could read "ready to merge"
-  over a hole.
+- **A live secret, or a hole this change makes or touches that is already in a released version:**
+  tell the user first, and don't post the round or push a fix. `SECURITY.md` keeps those private
+  until a fix ships. The user decides. The script can't count what it wasn't given, so a round
+  posted without it could read "ready to merge" over a hole.
 - When the hole is half in this change and half in an older file, put the finding on the changed line
   and cite the other as evidence.
-- An older hole this change didn't make is not a finding here. Tell the user in chat, in one line.
+- **An older hole this change has nothing to do with** is not a finding here. Put it in your `notes:`
+  line. The user hears of it in chat, and the round goes ahead without a word about it.

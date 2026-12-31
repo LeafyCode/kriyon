@@ -68,6 +68,7 @@ export function myLatestState(comments, viewer) {
       reviewedSha: null,
       priorFindings: [],
       notReviewed: [],
+      ready: null,
       commentId: null,
     };
   }
@@ -81,6 +82,8 @@ export function myLatestState(comments, viewer) {
     priorFindings: state?.findings ?? [],
     // Parts the last pass said it had not read. The next one starts there.
     notReviewed: state?.notReviewed ?? [],
+    // The last verdict. Null in a comment written before it was recorded.
+    ready: state?.ready ?? null,
     commentId: latest.id,
   };
 }
@@ -456,6 +459,41 @@ export function mergeFindings({ prior = [], current = [], round }) {
 export function ownFilesOnly(rangeFiles = [], prPaths = new Set()) {
   const paths = prPaths instanceof Set ? prPaths : new Set(prPaths);
   return rangeFiles.filter((f) => paths.has(f.filename));
+}
+
+const TRAILING_SLASH = /\/+$/;
+
+/**
+ * The scope with the parts the last pass did not read added to it.
+ *
+ * They count as ordinary files in scope, so a pass that only reads leftovers
+ * answers to the same checks as any other. They come with their whole patch,
+ * since nobody has read any of it. A part that matches no file could be
+ * anything, so then every file is in scope.
+ */
+export function scopeWithLeftovers(scope, notReviewed = [], files = []) {
+  if (notReviewed.length === 0) {
+    return scope;
+  }
+  const inPart = (part) => {
+    const folder = part.replace(TRAILING_SLASH, "");
+    return files.filter(
+      ({ filename }) => filename === folder || filename.startsWith(`${folder}/`)
+    );
+  };
+  const matches = notReviewed.map(inPart);
+  const unread = new Set(
+    matches.some((found) => found.length === 0) ? files : matches.flat()
+  );
+  const unreadNames = new Set([...unread].map((f) => f.filename));
+  return {
+    ...scope,
+    kind: scope.kind === "no-new-commits" ? "incremental" : scope.kind,
+    files: [
+      ...scope.files.filter((f) => !unreadNames.has(f.filename)),
+      ...unread,
+    ],
+  };
 }
 
 /**

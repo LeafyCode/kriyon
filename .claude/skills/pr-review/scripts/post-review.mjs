@@ -509,7 +509,9 @@ const resolvedNow = new Set(resolveThreadIds);
 const openThreads = (threadsNow ?? []).filter(
   (t) => t.author === viewer && !t.isResolved
 );
-const othersThreads = othersOpen(threadsNow, viewer);
+const othersThreads = othersOpen(threadsNow, viewer).filter(
+  (t) => !(dryRun && resolvedNow.has(t.id))
+);
 
 // A dry run has to predict the real run, not flatter it. Nothing was posted,
 // so this round's comments have no thread yet — count the ones that would have
@@ -641,6 +643,7 @@ const state = {
   // quick look.
   process: reviewProcess ?? null,
   notReviewed,
+  ready: result.ready,
   findings: mergeFindings({
     prior: priorFindings,
     current: [

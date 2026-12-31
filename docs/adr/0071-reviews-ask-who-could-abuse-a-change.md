@@ -28,10 +28,12 @@ showed when we read them again:
    into a public comment, as `SECURITY.md` asks of everyone else.
 3. **One finding covers the whole rule,** and `pr-fix` fixes every case with the smallest change.
 4. **"Ready" also needs** no open thread from another reviewer, nothing in `notReviewed`, and no
-   commit after the one that was read. A `pr-fix` pass says at best "Ready for review".
-5. **A change to the review skills is judged by the version on the base branch.**
+   commit after the one that was read. Unread parts are in scope for the next pass, under the
+   same checks. A `pr-fix` pass says at best "Ready for review".
+5. **A change to the review skills is judged by the version on the base branch,** checked out
+   beside the pull request for the pass.
 6. **The guard also refuses** every spelling of a plain force push, switching the git hooks off,
-   a push to `dev`, `main` or `master`, and throwing away uncommitted or stashed work.
+   a push that names `dev`, `main` or `master`, and throwing away uncommitted or stashed work.
    `--force-with-lease` stays allowed, and so does `core.hooksPath` on `git worktree`, which is
    how a review checks out a stranger's code without running it.
 7. **The team default is Opus 5.6** at medium effort, high for hard bugs and reviews.

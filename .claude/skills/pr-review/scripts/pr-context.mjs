@@ -20,9 +20,11 @@ import {
   ciState,
   countPasses,
   myLatestState,
+  othersOpen,
   ownFilesOnly,
   prChecks,
   reviewThreads,
+  scopeWithLeftovers,
 } from "./review-state.mjs";
 
 const [, , prNumber] = process.argv;
@@ -77,12 +79,11 @@ function repoSlug() {
 }
 
 /**
- * Review threads opened by this reviewer, with resolution state. `null` when
- * the answer cannot be trusted: a failed query or a second page we did not
- * read. Treating either as "no open threads" would hide the comments an
- * earlier pass is still waiting on.
+ * Every review thread, with resolution state. `null` when the answer cannot be
+ * trusted: a failed query or a second page we did not read. Treating either as
+ * "no open threads" would hide the comments an earlier pass is waiting on.
  */
-function myThreads(owner, name, viewer) {
+function readThreads(owner, name) {
   const query = `
     query($owner:String!,$repo:String!,$pr:Int!){
       repository(owner:$owner,name:$repo){
@@ -113,7 +114,7 @@ function myThreads(owner, name, viewer) {
     { json: true, allowFail: true }
   );
 
-  return reviewThreads(result)?.filter((t) => t.author === viewer) ?? null;
+  return reviewThreads(result);
 }
 
 const WHITESPACE = /\s+/;
@@ -256,10 +257,13 @@ if (state.reviewedSha && state.reviewedSha !== pr.headRefOid) {
   };
 }
 
+scope = scopeWithLeftovers(scope, state.notReviewed, files);
+
 const local = localState(pr.headRefName, pr.headRefOid);
-const threadsOrNull = myThreads(owner, name, viewer);
+const threadsOrNull = readThreads(owner, name);
 const threadsUnreadable = threadsOrNull === null;
-const threads = threadsOrNull ?? [];
+const threads = (threadsOrNull ?? []).filter((t) => t.author === viewer);
+const othersOpenCount = othersOpen(threadsOrNull, viewer).length;
 const failedChecks = prChecks({
   title: pr.title,
   baseRef: pr.baseRefName,
@@ -315,6 +319,12 @@ function briefLine() {
     parts.push(
       `${state.priorFindings.length} prior finding(s)${heldBack ? `, ${heldBack} held back` : ""}`
     );
+  }
+  if (othersOpenCount > 0) {
+    parts.push(`${othersOpenCount} open thread(s) from other reviewers`);
+  }
+  if (state.ready === false) {
+    parts.push("last verdict: not ready");
   }
   if (state.notReviewed.length > 0) {
     parts.push(`${state.notReviewed.length} part(s) not read last pass`);
@@ -372,6 +382,8 @@ const payload = JSON.stringify(
     myEarlierReviews,
     threads,
     threadsUnreadable,
+    othersOpenThreads: othersOpenCount,
+    lastVerdictReady: state.ready,
     scope,
     allFiles: files.map((f) => ({
       path: f.filename,

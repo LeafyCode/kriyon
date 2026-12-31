@@ -69,7 +69,8 @@ find, score, rank.
 
 `HEAD_DIR` (`pr-review` step 6) is the repo root here, always: step 1 put you on the pull
 request's branch at its head, and your fixes land there, so every agent in every pass reads
-the code as it now stands. Never make a separate checkout for `pr-fix`.
+the code as it now stands. Never make a separate checkout of the head for `pr-fix`. When the pull
+request changes the rules, `RULES_DIR` still comes from the base branch, as step 6 there says.
 
 Four changes for this skill:
 
@@ -87,6 +88,10 @@ Four changes for this skill:
   severity. Step 7 needs it. Without it nobody can tell afterwards what was found or fixed.
 
 ## Step 3 — Fix
+
+**Stop and ask first when a finding is a live secret or a hole in a released version**
+(`security.md`). A pushed fix is public the moment it lands, and so is a line under **Fixed this
+pass**.
 
 Work through the findings, worst first. For each one:
 

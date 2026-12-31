@@ -20,6 +20,7 @@ import {
   reviewProcessProblems,
   reviewThreads,
   STATE_MARKER,
+  scopeWithLeftovers,
   securityReviewNeeded,
   splitByCap,
   stateBlock,
@@ -87,6 +88,7 @@ test("no bookmark of my own means this is my first pass", () => {
     reviewedSha: null,
     priorFindings: [],
     notReviewed: [],
+    ready: null,
     commentId: null,
   });
 });
@@ -1237,4 +1239,64 @@ test("the security finder takes the boundary area and nothing else", () => {
     securityProblemsFor(processWith(["security", "correctness"])).join(),
     SECURITY_SHARED
   );
+});
+
+const prFiles = [
+  { filename: "src-tauri/src/lib.rs", status: "modified", patch: "+whole" },
+  { filename: "src/a.ts", status: "modified", patch: "+whole" },
+  { filename: "docs/AI.md", status: "modified", patch: "+whole" },
+];
+const nothingNew = { kind: "no-new-commits", aheadBy: 0, files: [] };
+const names = (scope) => scope.files.map((f) => f.filename);
+
+test("parts the last pass left unread are in scope for this one", () => {
+  const scope = scopeWithLeftovers(nothingNew, ["src-tauri/"], prFiles);
+  assert.equal(scope.kind, "incremental");
+  assert.deepEqual(names(scope), ["src-tauri/src/lib.rs"]);
+  // The point of it: such a pass cannot skip the agents and call itself clean.
+  assert.match(
+    reviewProcessProblems({ scope, process: undefined }).join(),
+    NEEDS_PROCESS
+  );
+});
+
+test("unread code is checked for security even when the new commits are prose", () => {
+  const docsOnly = {
+    kind: "incremental",
+    aheadBy: 1,
+    files: [{ filename: "docs/AI.md", status: "modified", patch: "+new" }],
+  };
+  const scope = scopeWithLeftovers(docsOnly, ["src"], prFiles);
+  assert.deepEqual(names(scope), ["docs/AI.md", "src/a.ts"]);
+  assert.equal(securityReviewNeeded(scope), true);
+});
+
+test("a part that matches no file puts the whole pull request in scope", () => {
+  const scope = scopeWithLeftovers(nothingNew, ["the big screens"], prFiles);
+  assert.equal(scope.files.length, prFiles.length);
+});
+
+test("a file both new and unread is read whole, once", () => {
+  const changed = {
+    kind: "incremental",
+    files: [{ filename: "src/a.ts", status: "modified", patch: "+new" }],
+  };
+  const scope = scopeWithLeftovers(changed, ["src/"], prFiles);
+  assert.deepEqual(scope.files, [prFiles[1]]);
+});
+
+test("nothing left unread leaves the scope alone", () => {
+  assert.equal(scopeWithLeftovers(nothingNew, [], prFiles), nothingNew);
+});
+
+test("the next pass knows what the last verdict was", () => {
+  const comments = [
+    {
+      id: 1,
+      user: { login: "me" },
+      created_at: "08:00",
+      body: marker({ round: 1, reviewedSha: "aaa", ready: false }),
+    },
+  ];
+  assert.equal(myLatestState(comments, "me").ready, false);
 });

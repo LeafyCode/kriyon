@@ -100,8 +100,8 @@ exposed rules in the repo.
 - A network listener opened while Remote access is off.
 - A folder path from a device used without `check_folder` against the home folder (ADR 0068).
 - A protocol message changed or reordered. Tags are append-only and pinned by a test.
-- Something new leaving the host beyond screens, session status and readable entries, or stored
-  text sent without redaction.
+- Something new leaving the host beyond screens, session status and readable entries, or a
+  readable entry or digest sent without redaction.
 - An audit record that holds typed text, a code, a token, a path or an address (ADR 0070).
 - The push sender writing to disk, or logging a token or an address.
 - `kriyon-remote` reaching for the network, tokio or IO; a BisBig hostname or key in an app or crate.

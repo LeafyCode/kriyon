@@ -19,7 +19,7 @@ build or install anything.
 
 ## Before you start
 
-Read these, in the repo:
+Read these, in the `RULES_DIR` your brief names (the repo root if it names none):
 
 1. `.claude/skills/pr-review/engine.md`, **Step 1 — Find**: the finder areas, how far to read
    past the diff, the architecture review and the fields every finding needs.
@@ -27,8 +27,8 @@ Read these, in the repo:
 3. `.claude/skills/pr-review/security.md`, when security is one of your areas.
 
 Your brief names your areas (or the architecture review), the scope, the diff, and
-`HEAD_DIR`: the folder holding the pull request's head. **Open and search files only under
-`HEAD_DIR`.** The working folder may be another branch, so a file read there is the wrong
+`HEAD_DIR`: the folder holding the pull request's head. **Apart from the rules above, open
+and search files only under `HEAD_DIR`.** The working folder may be another branch, so a file read there is the wrong
 version.
 
 ## How you work
@@ -44,7 +44,7 @@ version.
 
 ## What you return
 
-A JSON array, worst first, and nothing else. Each item:
+A JSON array, worst first. Each item:
 
 ```json
 { "path": "src/x.ts", "line": 42, "evidence": "<the line, verbatim>",
@@ -54,3 +54,6 @@ A JSON array, worst first, and nothing else. Each item:
 
 A finding without real `evidence` and a concrete `failure` is dropped here, by you. An empty
 array is a fine answer.
+
+The security finder may add one line after the array, starting `notes:`, for the two things
+`security.md` asks for that are not findings: changes to agent files, and older holes.
