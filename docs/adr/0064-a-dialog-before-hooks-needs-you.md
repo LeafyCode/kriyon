@@ -36,5 +36,6 @@ Idle. The person's decision: the trust prompt counts as Needs you everywhere.
 
 The loading overlay covers the terminal until the status moves or 20 s pass, so the trust
 question waited under it. The status now moves when the daemon says a dialog appeared or
-went (`status_rt::note_screen_dialog`). The 2 s tick stays, for a dialog that was on screen
-before the session's runtime existed.
+went (`status_rt::dialog_moved`). The 2 s tick stays for the rest: a dialog that was on
+screen before the session's runtime existed, and a session adopted from a daemon that
+outlived the app, whose client only serves remote devices.

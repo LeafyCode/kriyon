@@ -251,6 +251,13 @@ impl DaemonClient {
                                 }
                             };
                             reader_accepted.store(true, Ordering::Relaxed);
+                            // Before the listeners, who may read it back.
+                            if let Frame::Dialog { open, generation } = &frame {
+                                *reader_dialog.lock() = Some(DialogState {
+                                    open: *open,
+                                    generation: *generation,
+                                });
+                            }
                             // Every listener first, in the order the frames
                             // came, before the webview's pacing can wait.
                             if let Some(event) = DaemonEvent::of(&frame) {
@@ -289,9 +296,6 @@ impl DaemonClient {
                                 Frame::Hello { .. } => {
                                     reader_outlet.delivery.lock().gate.expect_screens();
                                     reader_hello.store(true, Ordering::Relaxed);
-                                }
-                                Frame::Dialog { open, generation } => {
-                                    *reader_dialog.lock() = Some(DialogState { open, generation });
                                 }
                                 _ => {}
                             }
@@ -651,6 +655,32 @@ mod tests {
             heard.lock().expect("lock").as_slice(),
             ["hello 3", "output 3"]
         );
+    }
+
+    /// Whoever hears of a dialog may read it back at once, from any thread.
+    #[test]
+    fn a_dialog_is_kept_before_its_listener_hears_of_it() {
+        let (mut daemon, app) = UnixStream::pair().expect("pair");
+        let (told, listener) = std::sync::mpsc::channel();
+        let (release, held) = std::sync::mpsc::channel::<()>();
+        let client = DaemonClient::adopt_with(app, SessionId("s".into()), move |event| {
+            if matches!(event, DaemonEvent::Dialog(_)) {
+                let _ = told.send(());
+                let _ = held.recv_timeout(Duration::from_secs(5));
+            }
+        })
+        .expect("client");
+        let frame = Frame::Dialog {
+            open: true,
+            generation: 7,
+        };
+        std::io::Write::write_all(&mut daemon, &frame.encode()).expect("write");
+        listener
+            .recv_timeout(Duration::from_secs(5))
+            .expect("the listener heard");
+        let kept = client.dialog();
+        let _ = release.send(());
+        assert_eq!(kept.map(|d| d.generation), Some(7));
     }
 
     #[test]

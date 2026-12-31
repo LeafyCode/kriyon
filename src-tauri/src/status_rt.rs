@@ -47,26 +47,34 @@ fn session_display(store: &StoreState, session_id: &SessionId) -> (String, Strin
         )
 }
 
-/// A dialog appeared on `session_id`'s own screen, or went. Before any hook,
-/// it is Claude Code asking whether to trust the folder (ADR-0064): told at
-/// once, since the loading overlay covers the question until the status moves.
-pub fn note_screen_dialog<R: tauri::Runtime>(
-    app: &tauri::AppHandle<R>,
-    session_id: &SessionId,
-    open: bool,
-) {
-    {
-        let state = app.state::<AppState>();
-        let mut runtimes = state.runtimes.lock();
-        let Some(runtime) = runtimes.get_mut(session_id) else {
-            return;
-        };
-        if runtime.is_hook_driven() {
-            return;
+/// The daemon said a dialog on `session_id`'s own screen appeared, changed or
+/// went: tell its status at once, since the loading overlay covers the folder
+/// trust question until the status moves (ADR-0064). On a thread of its own:
+/// telling it waits for the main thread, which joins the caller (the client's
+/// reader) when the app quits.
+pub fn dialog_moved<R: tauri::Runtime>(app: &tauri::AppHandle<R>, session_id: &SessionId) {
+    let (app, id) = (app.clone(), session_id.clone());
+    std::thread::spawn(move || {
+        note_screen_dialogs(&app);
+        recompute_and_emit(&app, &id);
+    });
+}
+
+/// Tell each session's runtime whether a dialog shows on its own screen now:
+/// before any hook, that is Claude Code asking whether to trust the folder
+/// (ADR-0064). Each is read and told under the one lock, so a pass that read
+/// earlier can't put an older answer over a newer one.
+pub fn note_screen_dialogs<R: tauri::Runtime>(app: &tauri::AppHandle<R>) {
+    let state = app.state::<AppState>();
+    // Outlives the lock below: dropping a closed session's last client joins
+    // its reader thread, which may be waiting for that lock.
+    let engines = crate::session_registry::live_engines(&state);
+    let mut runtimes = state.runtimes.lock();
+    for (id, engine) in &engines {
+        if let Some(runtime) = runtimes.get_mut(id) {
+            runtime.note_screen_dialog(engine.dialog().is_some_and(|dialog| dialog.open));
         }
-        runtime.note_screen_dialog(open);
     }
-    recompute_and_emit(app, session_id);
 }
 
 /// Recompute a session's status + summary from its runtime and emit a
@@ -94,6 +102,7 @@ pub fn recompute_and_emit<R: tauri::Runtime>(app: &tauri::AppHandle<R>, session_
         preference: *state.notify_pref.lock(),
     };
     debug_assert_eq!(on_screen_now, env.on_screen());
+    let order = state.status_order.lock();
     let outcome = {
         let mut runtimes = state.runtimes.lock();
         let Some(runtime) = runtimes.get_mut(session_id) else {
@@ -101,7 +110,7 @@ pub fn recompute_and_emit<R: tauri::Runtime>(app: &tauri::AppHandle<R>, session_
         };
         runtime.observe(now, &env)
     };
-    if let Some(change) = outcome.change {
+    if let Some(change) = &outcome.change {
         let payload = StatusUpdate {
             seeded: false,
             session_id: session_id.0.clone(),
@@ -109,7 +118,10 @@ pub fn recompute_and_emit<R: tauri::Runtime>(app: &tauri::AppHandle<R>, session_
             summary: change.summary.clone(),
         };
         let _ = app.emit("session-status", payload);
-
+    }
+    // Let go before the badge, which waits for the main thread.
+    drop(order);
+    if let Some(change) = outcome.change {
         // Leaving an attention state (the user answered the prompt, or Claude
         // resumed on its own) makes any banner shown for it stale — pull it.
         // The pending fire was already cancelled inside the fold.
@@ -497,6 +509,7 @@ pub fn seed_from_history<R: tauri::Runtime>(
         return;
     }
 
+    let order = state.status_order.lock();
     {
         let mut runtimes = state.runtimes.lock();
         match runtimes.get(session_id) {
@@ -530,6 +543,7 @@ pub fn seed_from_history<R: tauri::Runtime>(
             summary,
         },
     );
+    drop(order);
     crate::refresh_needs_you_badge(app);
 }
 
@@ -599,44 +613,128 @@ mod tests {
         assert_eq!(seed_lines_or(&spool, kept), ["live line"]);
     }
 
-    /// The folder trust question sits under the loading overlay, which goes
-    /// when the status moves: it must move with the dialog, not a tick later.
-    #[test]
-    fn a_dialog_before_any_hook_is_told_at_once_and_hooks_decide_after() {
+    /// A mock app with session "s1", its client's daemon end, and every
+    /// status told since. The client tells [`super::dialog_moved`] of each
+    /// dialog, as an opened session's does.
+    #[allow(clippy::type_complexity)]
+    fn app_with_dialogs() -> (
+        tauri::App<tauri::test::MockRuntime>,
+        kriyon_core::uds::UnixStream,
+        std::sync::mpsc::Receiver<String>,
+    ) {
         use tauri::{Listener as _, Manager as _};
         let app = tauri::test::mock_app();
         app.manage(AppState::default());
         app.manage(StoreState(Mutex::new(
             Store::open_in_memory().expect("store"),
         )));
-        let handle = app.handle();
         let state = app.state::<AppState>();
         *state.notify_pref.lock() = kriyon_core::status::NotifyPreference::None;
         let id = SessionId("s1".to_string());
         crate::session_registry::ensure_runtime(&state, &id);
-        let seen = std::sync::Arc::new(Mutex::new(Vec::<String>::new()));
-        let heard = seen.clone();
-        handle.listen("session-status", move |e| {
+        let (told, statuses) = std::sync::mpsc::channel();
+        app.handle().listen("session-status", move |e| {
             let update: serde_json::Value = serde_json::from_str(e.payload()).expect("json");
-            heard
-                .lock()
-                .push(update["status"].as_str().expect("status").to_string());
+            let _ = told.send(update["status"].as_str().expect("status").to_string());
         });
+        let (daemon, client) = kriyon_core::uds::UnixStream::pair().expect("pair");
+        let (to, of) = (app.handle().clone(), id.clone());
+        let engine =
+            crate::daemon_client::DaemonClient::adopt_with(client, id.clone(), move |event| {
+                if matches!(event, kriyon_core::daemon::DaemonEvent::Dialog(_)) {
+                    super::dialog_moved(&to, &of);
+                }
+            })
+            .expect("client");
+        state.sessions.lock().insert(
+            id,
+            crate::Session::new(std::sync::Arc::new(engine), None, false),
+        );
+        (app, daemon, statuses)
+    }
 
-        super::note_screen_dialog(handle, &id, true);
-        super::note_screen_dialog(handle, &id, false);
-        assert_eq!(*seen.lock(), ["waiting", "idle"]);
+    fn say_dialog(daemon: &mut kriyon_core::uds::UnixStream, open: bool, generation: u64) {
+        use std::io::Write as _;
+        daemon
+            .write_all(&kriyon_core::wire::Frame::Dialog { open, generation }.encode())
+            .expect("write");
+    }
 
-        let hook = kriyon_core::hooks::HookEvent {
-            event: "SessionStart".to_string(),
-            session_id: Some("main".to_string()),
-            ..kriyon_core::hooks::HookEvent::default()
+    const SOON: std::time::Duration = std::time::Duration::from_secs(5);
+
+    /// The folder trust question sits under the loading overlay, which goes
+    /// when the status moves: it must move with the dialog, with no tick.
+    #[test]
+    fn a_dialog_the_daemon_reports_moves_the_status_without_a_tick() {
+        let (_app, mut daemon, statuses) = app_with_dialogs();
+        say_dialog(&mut daemon, true, 1);
+        assert_eq!(statuses.recv_timeout(SOON).as_deref(), Ok("waiting"));
+        say_dialog(&mut daemon, false, 2);
+        assert_eq!(statuses.recv_timeout(SOON).as_deref(), Ok("idle"));
+    }
+
+    /// Two threads can move one session's status back to back. The later one
+    /// waits until the earlier is told, or the window could hear them the wrong
+    /// way round and keep the older: no tick tells an unchanged status again.
+    #[test]
+    fn a_status_is_told_before_the_next_one_is_decided() {
+        use tauri::{Listener as _, Manager as _};
+        let app = tauri::test::mock_app();
+        app.manage(AppState::default());
+        app.manage(StoreState(Mutex::new(
+            Store::open_in_memory().expect("store"),
+        )));
+        let state = app.state::<AppState>();
+        *state.notify_pref.lock() = kriyon_core::status::NotifyPreference::None;
+        let id = SessionId("s1".to_string());
+        crate::session_registry::ensure_runtime(&state, &id);
+        let (telling, told) = std::sync::mpsc::channel();
+        let (release, held) = std::sync::mpsc::channel::<()>();
+        let held = Mutex::new(held);
+        app.handle().listen("session-status", move |_| {
+            let _ = telling.send(());
+            let _ = held.lock().recv_timeout(SOON);
+        });
+        let set = |open: bool| {
+            let (app, id) = (app.handle().clone(), id.clone());
+            std::thread::spawn(move || {
+                if let Some(runtime) = app.state::<AppState>().runtimes.lock().get_mut(&id) {
+                    runtime.note_screen_dialog(open);
+                }
+                super::recompute_and_emit(&app, &id);
+            })
         };
-        if let Some(runtime) = state.runtimes.lock().get_mut(&id) {
-            runtime.note_hook_event(&hook);
-        }
-        super::note_screen_dialog(handle, &id, true);
-        assert_eq!(seen.lock().len(), 2, "hooks say what the status is now");
+        let decided = || state.runtimes.lock().get(&id).expect("runtime").status();
+
+        let first = set(true);
+        told.recv_timeout(SOON).expect("the first is being told");
+        let second = set(false);
+        std::thread::sleep(std::time::Duration::from_millis(200));
+        let meanwhile = decided();
+        drop(release);
+        first.join().expect("first");
+        second.join().expect("second");
+
+        assert_eq!(meanwhile, kriyon_core::session::SessionStatus::Waiting);
+        assert_eq!(decided(), kriyon_core::session::SessionStatus::Idle);
+    }
+
+    /// Quitting joins the reader thread from the main thread, and telling a
+    /// status waits for the main thread: the reader must never do the telling.
+    #[test]
+    fn a_moved_dialog_never_holds_up_the_thread_that_reports_it() {
+        use tauri::Manager as _;
+        let (app, _daemon, _statuses) = app_with_dialogs();
+        let state = app.state::<AppState>();
+        let held = state.runtimes.lock();
+        let (done, returned) = std::sync::mpsc::channel();
+        let handle = app.handle().clone();
+        std::thread::spawn(move || {
+            super::dialog_moved(&handle, &SessionId("s1".to_string()));
+            let _ = done.send(());
+        });
+        assert!(returned.recv_timeout(SOON).is_ok(), "it waited for a lock");
+        drop(held);
     }
 
     fn row(id: &str, project_id: &str, title: &str) -> SessionRow {

@@ -14,8 +14,9 @@
 //! the list complete. This module is that list's single home, so "what does a
 //! session own" has one answer and one test rather than a review.
 //!
-//! **The locks stay fine-grained.** `AppState` documents that no two of its
-//! locks are ever held at once and that the engine is `Arc`-wrapped so a
+//! **The locks stay fine-grained.** No two of `AppState`'s locks are held at
+//! once, but for `status_order`, taken before `runtimes` while a status is
+//! sent; and the engine is `Arc`-wrapped so a
 //! blocking socket write happens with every lock released; one coarse lock over
 //! all of it would put a wedged daemon in front of every status read. So this
 //! is a lifecycle module, not a gatekeeper: the read paths still take the one
