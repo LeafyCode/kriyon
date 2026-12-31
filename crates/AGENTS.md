@@ -51,7 +51,7 @@ Read the root `AGENTS.md` first. These crates live here:
   a default. Claude Code changes formats without notice.
 - **Return errors; don't panic.** Use `Result` (`thiserror` in `kriyon-core`). A panic in the
   daemon kills the user's session. (`expect` is fine in tests.)
-- **Clippy `pedantic` is on** for both crates. Fix the lint rather than allowing it, and give a
+- **Clippy `pedantic` is on** for every crate. Fix the lint rather than allowing it, and give a
   reason in a comment when an `#[allow]` is truly needed.
 - **After changing `kriyon-ptyd`, rebuild the sidecar** with `node scripts/sidecar-ptyd.mjs`.
   The app runs the copy in `src-tauri/binaries/`, not `target/`, and a fresh worktree has none.

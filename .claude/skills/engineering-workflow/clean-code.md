@@ -7,7 +7,7 @@
 - **Real error handling.** Rust: `Result` + `thiserror`; no `.unwrap()`/`.expect()` in command handlers.
   TS: typed errors, never swallow — no empty `catch`, no fallback that hides a failure.
 - **Tolerant at the edges.** The transcript parser degrades unknown input to `Unknown`, never panics.
-- **YAGNI.** Build for v1, not a hypothetical. No speculative abstraction: `SessionEngine` stays the
+- **YAGNI.** Build what was asked, not a hypothetical. No speculative abstraction: `SessionEngine` stays the
   documented engine contract, and a second engine (`ApiEngine`) waits until it is actually built (ADR 0013).
 - **Respect the boundaries.** Frontend never does IO; components never hold business logic; no design
   literals outside `theme/tokens.ts`; all IPC via `src/ipc/bridge.ts`.
